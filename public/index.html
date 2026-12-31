@@ -93,6 +93,8 @@ try {
         <div class="actions">
           <button id="btnBatchStart" class="btn">Пакетный перевод</button>
           <button id="btnBatchFromLib" class="btn secondary" type="button">Заполнить из библиотеки</button>
+          <button id="btnBatchStop" class="btn secondary" type="button" title="Остановить очередь: текущая игра — после текущего шага, ждущие будут отменены">Остановить</button>
+          <button id="btnBatchClear" class="btn secondary" type="button" title="Убрать завершённые и отменённые игры из списка статуса">Очистить список</button>
           <span id="batchMsg" class="hint"></span>
         </div>
         <div id="batchStatus" class="out scroll-280"></div>
@@ -311,6 +313,11 @@ try {
             <input type="text" id="glossaryBatchReplace" placeholder="Заменить на">
             <button type="submit" class="btn">Пакетная замена</button>
           </form>
+        </div>
+        <div class="actions">
+          <button id="btnGlossaryExport" class="btn secondary" type="button" title="Скачать словарь (глобальный или выбранной игры) в JSON">Экспорт словаря</button>
+          <button id="btnGlossaryImport" class="btn secondary" type="button" title="Добавить термины из JSON-файла в словарь (глобальный или выбранной игры)">Импорт словаря</button>
+          <input type="file" id="glossaryImportFile" accept=".json,application/json" hidden>
         </div>
         <div id="glossaryMsg" class="hint"></div>
       </div>
@@ -588,6 +595,7 @@ try {
           <button id="btnMapperReset" class="btn secondary">Сбросить дефолты</button>
           <span id="mapperMsg" class="hint"></span>
         </div>
+        <div id="mapperConflicts" class="hint"></div>
         <div class="table-wrap">
           <table class="grid" id="mapperTable">
             <thead><tr><th>Действие</th><th>Клавиша</th><th>Геймпад</th><th>Оси</th><th>Устройство</th><th></th></tr></thead>
@@ -808,7 +816,11 @@ try {
           <label class="field"><span>Активный движок</span>
             <select id="setEngine"><option value="google">google (бесплатный)</option><option value="openai">openai (свой сервер)</option></select>
           </label>
+          <label class="field"><span>Резервный движок</span>
+            <select id="setFallbackEngine"><option value="">нет</option><option value="google">google (бесплатный)</option><option value="openai">openai (свой сервер)</option></select>
+          </label>
         </div>
+        <p class="hint">Если основной движок недоступен или вернул ошибку (ключ, лимит, сеть), перевод пойдёт через резервный, если он выбран.</p>
       </div>
       <div class="card">
         <h2>Движок google</h2>

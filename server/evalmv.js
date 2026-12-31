@@ -29,7 +29,8 @@ const DEFAULTS = {
   maxCodeLen: 200000,  // максимум символов кода одной команды (снимки читов большие)
   maxResultLen: 400000, // максимум символов JSON-результата (снимок читов ~100 КБ)
   maxErrorLen: 2000,   // максимум символов текста ошибки
-  maxPoll: 20          // максимум команд за один опрос хука
+  maxPoll: 20,         // максимум команд за один опрос хука
+  ttlMs: 60000         // : неотданная команда старше TTL выбрасывается
 };
 
 function clampResult(v, maxLen) {
@@ -53,6 +54,7 @@ class EvalMvQueue {
     this.maxResultLen = o.maxResultLen > 0 ? o.maxResultLen : DEFAULTS.maxResultLen;
     this.maxErrorLen = o.maxErrorLen > 0 ? o.maxErrorLen : DEFAULTS.maxErrorLen;
     this.maxPoll = o.maxPoll > 0 ? o.maxPoll : DEFAULTS.maxPoll;
+    this.ttlMs = o.ttlMs > 0 ? o.ttlMs : DEFAULTS.ttlMs;
     this.seq = 0;
     this.queues = new Map();  // key -> [{id, code, t}]
     this.sent = new Map();    // id -> {gameExe, t} (отдано хуку, ждём результат)
@@ -73,6 +75,11 @@ class EvalMvQueue {
     const key = normExe(gameExe);
     let q = this.queues.get(key);
     if (!q) { q = []; this.queues.set(key, q); }
+    // : протухшие команды (хук не отвечал) не должны забивать очередь.
+    {
+      const now = Date.now();
+      while (q.length && (now - q[0].t) > this.ttlMs) q.shift();
+    }
     if (q.length >= this.maxQueue) {
       const e = new Error('очередь команд переполнена (' + this.maxQueue + ')'); e.status = 429; throw e;
     }

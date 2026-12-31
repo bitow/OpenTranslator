@@ -81,7 +81,7 @@ using MelonLoader;
 // синхронный POST без зависимостей (HttpClient тянул бы асинхронщину/параллелизм).
 #pragma warning disable SYSLIB0014
 
-[assembly: MelonInfo(typeof(OpenTranslator.OtHook), "OpenTranslator Hook", "0.3.0", "OpenTranslator", null)]
+[assembly: MelonInfo(typeof(OpenTranslator.OtHook), "OpenTranslator Hook", "0.85", "OpenTranslator", null)]
 [assembly: MelonGame(null, null)]
 
 namespace OpenTranslator

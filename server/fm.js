@@ -345,6 +345,69 @@ class Fm {
     return { ok: true, file: t.rel, trashedTo: TRASH_DIR + '/' + path.basename(dest) };
   }
 
+  // --- копирование файла (без перезаписи) -------------------------------------
+  copy(req, from, to) {
+    const r = req || {};
+    const root = this.rootFor(r.gameExe, r.root);
+    const a = safePath(root, from);
+    const b = safePath(root, to);
+    if (!a.rel) throw fmError('invalid', 'нужен исходный путь');
+    if (!b.rel) throw fmError('invalid', 'нужен новый путь');
+    if (a.rel === TRASH_DIR || a.rel.startsWith(TRASH_DIR + '/')) throw fmError('invalid', 'из .trash копировать нельзя');
+    if (b.rel === TRASH_DIR || b.rel.startsWith(TRASH_DIR + '/')) throw fmError('invalid', 'в .trash копировать нельзя');
+    if (!fs.existsSync(a.abs)) throw fmError('not_found', 'не найдено: ' + a.rel);
+    const st = fs.statSync(a.abs);
+    if (st.isDirectory()) throw fmError('invalid', 'копирование папок не поддерживается: ' + a.rel);
+    if (st.size > this.maxWrite) throw fmError('too_large', 'файл ' + st.size + ' байт больше лимита ' + this.maxWrite);
+    if (fs.existsSync(b.abs)) throw fmError('exists', 'уже существует: ' + b.rel);
+    fs.mkdirSync(path.dirname(b.abs), { recursive: true });
+    fs.copyFileSync(a.abs, b.abs);
+    return { ok: true, from: a.rel, to: b.rel, size: st.size };
+  }
+
+  // --- восстановление файла из бэкапа <file>.otbak ----------------------------
+  // Возвращает исходному файлу содержимое бэкапа; после успешной
+  // записи .otbak удаляется (бэкап израсходован).
+  restoreBackup(req, file) {
+    const r = req || {};
+    const root = this.rootFor(r.gameExe, r.root);
+    const t = safePath(root, file);
+    if (!t.rel) throw fmError('invalid', 'нужен файл');
+    if (t.rel.endsWith(BACKUP_EXT)) throw fmError('invalid', 'укажите исходный файл без ' + BACKUP_EXT);
+    const bak = t.abs + BACKUP_EXT;
+    if (!fs.existsSync(bak)) throw fmError('not_found', 'бэкап не найден: ' + t.rel + BACKUP_EXT);
+    const st = fs.statSync(bak);
+    if (st.size > this.maxWrite) throw fmError('too_large', 'бэкап ' + st.size + ' байт больше лимита ' + this.maxWrite);
+    if (fs.existsSync(t.abs)) {
+      const cur = fs.statSync(t.abs);
+      if (cur.isDirectory()) throw fmError('invalid', 'это каталог: ' + t.rel);
+    }
+    fs.mkdirSync(path.dirname(t.abs), { recursive: true });
+    fs.copyFileSync(bak, t.abs);
+    try { fs.unlinkSync(bak); } catch (e) { /* noop */ }
+    return { ok: true, file: t.rel, restored: true, size: st.size };
+  }
+
+  // --- восстановление файла из корзины .trash ---------------------------------
+  // trashed — имя записи в .trash (как вернул remove: '1234567890-Имя'
+  // или '.trash/1234567890-1-Имя'). Исходное имя — без префикса метки.
+  restoreTrash(req, trashed) {
+    const r = req || {};
+    const root = this.rootFor(r.gameExe, r.root);
+    let name = String(trashed || '').replace(/\\/g, '/');
+    if (name.startsWith(TRASH_DIR + '/')) name = name.slice(TRASH_DIR.length + 1);
+    if (!name || name.indexOf('/') >= 0 || name === TRASH_DIR) throw fmError('traversal', 'нужно имя файла из .trash');
+    const t = safePath(root, TRASH_DIR + '/' + name);
+    if (!fs.existsSync(t.abs)) throw fmError('not_found', 'в корзине нет: ' + name);
+    const base = name.replace(/^\d+(-\d+)?-/, '');
+    if (!base) throw fmError('invalid', 'не удалось определить исходное имя');
+    const dst = safePath(root, base);
+    if (!dst.rel) throw fmError('invalid', 'не удалось определить исходное имя');
+    if (fs.existsSync(dst.abs)) throw fmError('exists', 'файл уже существует: ' + dst.rel);
+    fs.renameSync(t.abs, dst.abs);
+    return { ok: true, trashed: t.rel, restoredTo: dst.rel };
+  }
+
   // --- поиск по имени (рекурсивно, с лимитом) ---------------------------------
   search(req, q, opts) {
     const r = req || {};

@@ -33,7 +33,7 @@ using BepInEx;
 
 namespace OpenTranslator
 {
-    [BepInPlugin("ru.opentranslator.unityhook", "OpenTranslator Hook", "0.2.0")]
+    [BepInPlugin("ru.opentranslator.unityhook", "OpenTranslator Hook", "0.85")]
     public class OtHookPlugin : BaseUnityPlugin
     {
         private void Awake()

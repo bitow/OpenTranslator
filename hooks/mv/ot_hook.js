@@ -849,6 +849,9 @@
       x.send(JSON.stringify({ text: text, gameExe: GAME_EXE }));
       if (x.status === 200) {
         var j = JSON.parse(x.responseText || '{}');
+        // : ошибка движка — не кэшируем оригинал как «перевод», иначе
+        // строка залипнет навсегда (до перезапуска страницы).
+        if (j && j.error) return text;
         var d = (j && j.translated) || '';
         if (d && d !== text) { cache[text] = d; return d; }
         cache[text] = text;           // нет перевода — не дёргаем повторно
@@ -1028,6 +1031,9 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text: text, gameExe: GAME_EXE })
       }).then(function (r) { return r.json(); }).then(function (j) {
+        // : ошибка движка (j.error) — не кэшируем оригинал как перевод,
+        // иначе строка залипнет до перезапуска (негативный кэш с TTL нет).
+        if (j && j.error) { overlayPush(text); return; }
         var dst = (j && j.translated) || text;
         cache[text] = dst;
         overlayPush(dst);

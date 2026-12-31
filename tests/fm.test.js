@@ -493,6 +493,46 @@ const Q = 'gameExe=' + enc(exe);
     assert.strictEqual(r.code, 400, 'archive traversal -> 400');
     r = await req(port, 'GET', '/api/fm/archive/read?' + Q + '&archive=' + enc('data.xp3') + '&entry=' + enc('нет.ks'));
     assert.strictEqual(r.code, 404, 'нет записи -> 404');
+
+    // copy / restore-backup / restore-trash.
+    r = await req(port, 'POST', '/api/fm/copy', { gameExe: exe, from: 'sub/note2.txt', to: 'copy-note.txt' });
+    assert.strictEqual(r.code, 200, JSON.stringify(r.json));
+    assert.strictEqual(r.json.to, 'copy-note.txt');
+    r = await req(port, 'GET', '/api/fm/read?' + Q + '&file=' + enc('copy-note.txt'));
+    assert.strictEqual(r.json.text, 'note one');
+    r = await req(port, 'POST', '/api/fm/copy', { gameExe: exe, from: 'sub/note2.txt', to: 'copy-note.txt' });
+    assert.strictEqual(r.code, 409, 'копирование поверх -> 409');
+    r = await req(port, 'POST', '/api/fm/copy', { gameExe: exe, from: 'sub', to: 'sub2' });
+    assert.strictEqual(r.code, 400, 'папку копировать нельзя');
+    r = await req(port, 'POST', '/api/fm/copy', { gameExe: exe, from: '../outside.txt', to: 'x.txt' });
+    assert.strictEqual(r.code, 400, 'copy traversal -> 400');
+    // Восстановление из .otbak: дважды пишем → бэкап хранит 'first'.
+    await req(port, 'POST', '/api/fm/write', { gameExe: exe, file: 'rest.txt', content: 'first' });
+    r = await req(port, 'POST', '/api/fm/write', { gameExe: exe, file: 'rest.txt', content: 'second' });
+    assert.strictEqual(r.json.backup, 'rest.txt.otbak');
+    r = await req(port, 'POST', '/api/fm/restore-backup', { gameExe: exe, file: 'rest.txt' });
+    assert.strictEqual(r.code, 200, JSON.stringify(r.json));
+    assert.strictEqual(r.json.restored, true);
+    r = await req(port, 'GET', '/api/fm/read?' + Q + '&file=' + enc('rest.txt'));
+    assert.strictEqual(r.json.text, 'first', 'восстановлено из .otbak');
+    assert.ok(!fs.existsSync(path.join(root, 'rest.txt.otbak')), '.otbak израсходован');
+    r = await req(port, 'POST', '/api/fm/restore-backup', { gameExe: exe, file: 'rest.txt' });
+    assert.strictEqual(r.code, 404, 'бэкапа нет -> 404');
+    r = await req(port, 'POST', '/api/fm/restore-backup', { gameExe: exe, file: 'rest.txt.otbak' });
+    assert.strictEqual(r.code, 400, 'имя бэкапа вместо файла -> 400');
+    // Восстановление из .trash.
+    r = await req(port, 'POST', '/api/fm/delete', { gameExe: exe, file: 'copy-note.txt' });
+    assert.strictEqual(r.code, 200);
+    const trashed = r.json.trashedTo;
+    r = await req(port, 'POST', '/api/fm/restore-trash', { gameExe: exe, file: path.basename(trashed) });
+    assert.strictEqual(r.code, 200, JSON.stringify(r.json));
+    assert.strictEqual(r.json.restoredTo, 'copy-note.txt');
+    r = await req(port, 'GET', '/api/fm/read?' + Q + '&file=' + enc('copy-note.txt'));
+    assert.strictEqual(r.json.text, 'note one', 'файл восстановлен из корзины');
+    r = await req(port, 'POST', '/api/fm/restore-trash', { gameExe: exe, file: 'нет-такого' });
+    assert.strictEqual(r.code, 404);
+    r = await req(port, 'POST', '/api/fm/restore-trash', { gameExe: exe, file: '../outside.txt' });
+    assert.strictEqual(r.code, 400, 'restore-trash traversal -> 400');
   } finally {
     app.server.close();
   }

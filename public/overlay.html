@@ -137,6 +137,12 @@ setInterval(pollOverlayState, 500);
 // : первичная загрузка настроек + периодический опрос (2 с).
 loadOverlaySettings();
 setInterval(loadOverlaySettings, 2000);
+// Смена разрешения/DPI/размера окна: плашка flex-раскладки пересчитывается
+// сразу (позиция/шрифт/подложка переприменяются без ожидания опроса).
+window.addEventListener('resize', function () { applyOverlaySettings(); });
+if (window.visualViewport && window.visualViewport.addEventListener) {
+  window.visualViewport.addEventListener('resize', function () { applyOverlaySettings(); });
+}
 // Присутствие окна программы: оверлей — тоже окно OpenTranslator, пока оно
 // открыто, сервер не останавливается (heartbeat, см. /api/ui/* в server/index.js).
 (function () {

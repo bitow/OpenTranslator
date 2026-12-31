@@ -135,6 +135,31 @@ _str = lambda do |o, m|
     ''
   end
 end
+# : параметры/состояния/навыки актёра (кнопки Param/State/Skill в MCenter).
+_params = lambda do |a|
+  begin
+    arr = []
+    (0..7).each do |pi|
+      v = nil
+      begin
+        v = a.param(pi) if a.respond_to?(:param)
+      rescue Exception
+        v = nil
+      end
+      arr << v
+    end
+    arr
+  rescue Exception
+    []
+  end
+end
+_names_of = lambda do |list|
+  begin
+    (list || []).map { |x| x.respond_to?(:name) ? x.name.to_s : x.to_s }
+  rescue Exception
+    []
+  end
+end
 h['gold'] = begin
   ($game_party && $game_party.respond_to?(:gold)) ? $game_party.gold.to_i : 0
 rescue Exception
@@ -306,6 +331,9 @@ h['actors'] = begin
                 'exp' => _num.call(_a, :exp), 'hp' => _num.call(_a, :hp), 'mhp' => _num.call(_a, :mhp),
                 'mp' => _num.call(_a, :mp), 'mmp' => _num.call(_a, :mmp),
                 'tp' => _num.call(_a, :tp), 'mtp' => _num.call(_a, :max_tp),
+                'params' => _params.call(_a),
+                'states' => _names_of.call((_a.respond_to?(:states) ? (_a.states rescue []) : [])),
+                'skills' => _names_of.call((_a.respond_to?(:skills) ? (_a.skills rescue []) : [])),
                 'inParty' => _plist.include?(_aid) ? true : false }
     end
   end

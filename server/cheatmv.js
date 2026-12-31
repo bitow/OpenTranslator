@@ -257,7 +257,9 @@ var out = {
   maps: [],
   mapEvents: [],
   flags: {},
-  speed: {}
+  speed: {},
+  god: null,
+  autosave: null
 };
 
 // --- движок ('mv' | 'mz') -----------------------------------
@@ -520,6 +522,7 @@ out.actors = (function () {
       }
 
       var level = null, exp = null, hp = null, mhp = null, mp = null, mmp = null, tp = null, mtp = null;
+      var params = null, states = null, skills = null;
       if (actor) {
         level = S(function () {
           if (actor._level != null) return actor._level;
@@ -541,6 +544,40 @@ out.actors = (function () {
         mmp = S(function () { return (actor.mmp != null) ? actor.mmp : ((actor._mmp != null) ? actor._mmp : null); }, null);
         tp = S(function () { return (actor.tp != null) ? actor.tp : ((actor._tp != null) ? actor._tp : null); }, null);
         mtp = S(function () { return (actor.mtp != null) ? actor.mtp : null; }, null);
+        // : параметры/состояния/навыки для кнопок Param/State/Skill.
+        params = S(function () {
+          var ps = [];
+          for (var pi = 0; pi < 8; pi++) ps.push(N((typeof actor.param === 'function') ? actor.param(pi) : null, null));
+          return ps;
+        }, null);
+        states = S(function () {
+          var ids = (actor._states && actor._states.length != null) ? actor._states : [];
+          var ds = G('$dataStates') || [];
+          var arr = [];
+          for (var si = 0; si < ids.length; si++) {
+            var st = ds[ids[si]];
+            arr.push({ id: ids[si], name: st ? T(st.name) : String(ids[si]) });
+          }
+          return arr;
+        }, null);
+        skills = S(function () {
+          var arr = [];
+          var sk = (typeof actor.skills === 'function') ? actor.skills() : null;
+          if (sk && sk.length != null) {
+            for (var ki = 0; ki < sk.length; ki++) {
+              var s2 = sk[ki];
+              if (s2 && s2.name != null) arr.push(T(s2.name));
+              else if (s2 != null) arr.push(String(s2));
+            }
+          } else if (actor._skills && actor._skills.length != null) {
+            var ds2 = G('$dataSkills') || [];
+            for (var kj = 0; kj < actor._skills.length; kj++) {
+              var s3 = ds2[actor._skills[kj]];
+              arr.push(s3 ? T(s3.name) : String(actor._skills[kj]));
+            }
+          }
+          return arr;
+        }, null);
       }
 
       arr.push({
@@ -558,6 +595,9 @@ out.actors = (function () {
         mmp: N(mmp, null),
         tp: N(tp, null),
         mtp: N(mtp, null),
+        params: params,
+        states: states,
+        skills: skills,
         inParty: !!inParty
       });
     }
@@ -706,6 +746,29 @@ out.speed = (function () {
   try { var f = Number(W.__otFontSizeDelta); s.fontSize = isFinite(f) ? f : 0; } catch (e) {}
   try { s.alwaysSpeedUp = !!W.__otAlwaysSpeedUp; } catch (e) {}
   return s;
+})();
+
+// : активные GodMode и AutoSave (чтобы UI восстанавливал состояние после
+// перезагрузки страницы, а не показывал «выключено» при живых таймерах).
+out.god = (function () {
+  try {
+    var g = W.__otGod;
+    if (!g || typeof g !== 'object') return null;
+    var o = {};
+    for (var k in g) {
+      if (Object.prototype.hasOwnProperty.call(g, k) && g[k] && typeof g[k] === 'object') {
+        o[k] = { on: !!g[k].on, value: N(g[k].value, 0), max: !!g[k].max };
+      }
+    }
+    return o;
+  } catch (e) { return null; }
+})();
+out.autosave = (function () {
+  try {
+    var a = W.__otAutoSave;
+    if (!a || typeof a !== 'object') return null;
+    return { enable: !!a.enable, min: N(a.min, 5) };
+  } catch (e) { return null; }
 })();
 
 // --- сканер значений (Data Lock): залоченные записи -----------
@@ -1046,6 +1109,8 @@ try {
 } catch (e) {}
 var mapId = 0;
 try { mapId = (map && typeof map.mapId === 'function') ? map.mapId() : 0; } catch (e) { mapId = 0; }
+// : выбор карты из списка (A.mapId) — телепорт на выбранную карту.
+if (A.mapId != null && isFinite(Number(A.mapId)) && Number(A.mapId) > 0) mapId = Math.floor(Number(A.mapId));
 player.reserveTransfer(mapId, x, y, 0, 0);
 return 'ok';`);
 
@@ -1080,6 +1145,8 @@ if (x == null || y == null) return { ok: false, error: 'событие #' + id +
 if (mapId == null) {
   try { mapId = (map && typeof map.mapId === 'function') ? map.mapId() : 0; } catch (e) { mapId = 0; }
 }
+// : выбор карты из списка (A.mapId) имеет приоритет.
+if (A.mapId != null && isFinite(Number(A.mapId)) && Number(A.mapId) > 0) mapId = Math.floor(Number(A.mapId));
 player.reserveTransfer(mapId, Math.round(Number(x) || 0), Math.round(Number(y) || 0), 0, 0);
 return 'ok';`);
 

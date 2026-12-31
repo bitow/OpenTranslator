@@ -79,7 +79,15 @@ async function translateGoogleBatch(texts, from, to, opts) {
 }
 
 // --- openai-совместимый ------------------------------------------------------
+// : кэш резолва модели (пустая model = спросить /models): раньше /models
+// дёргался на каждый перевод строки. Сбрасывается по TTL 5 мин / ошибке.
+const MODEL_CACHE_TTL = 5 * 60 * 1000;
+const modelCache = new Map();
+
 async function resolveModel(baseUrl, apiKey, fetchImpl, timeoutMs) {
+  const key = String(baseUrl).replace(/\/+$/, '') + '|' + (apiKey || '');
+  const c = modelCache.get(key);
+  if (c && (Date.now() - c.t) < MODEL_CACHE_TTL) return c.id;
   // Таймаут: недоступный/зависший сервер не должен вешать запрос навсегда.
   const res = await withTimeout(signal => fetchImpl(String(baseUrl).replace(/\/+$/, '') + '/models', {
     signal,
@@ -89,8 +97,11 @@ async function resolveModel(baseUrl, apiKey, fetchImpl, timeoutMs) {
   const j = await res.json();
   const first = j && Array.isArray(j.data) && j.data[0];
   if (!first || !first.id) throw new Error('openai: /models вернул пустой список');
+  modelCache.set(key, { id: first.id, t: Date.now() });
   return first.id;
 }
+// : сброс кэша модели (смена настроек движка).
+function resetModelCache() { modelCache.clear(); }
 
 // Один запрос к OpenAI-совместимому /chat/completions: messages -> текст
 // ответа модели. Используется и движком перевода, и AI-помощником.
@@ -175,10 +186,52 @@ async function aiAsk(text, history, enginesCfg, opts) {
 // --- диспетчер ----------------------------------------------------------------
 async function translate(text, from, to, engineId, enginesCfg, opts) {
   const cfg = (enginesCfg || {})[engineId] || {};
+  // : отключённый в настройках движок не используется (раньше флаг enabled
+  // игнорировался и отключённый провайдер продолжал ходить в сеть).
+  if (cfg.enabled === false) throw new Error('движок отключён в настройках: ' + engineId);
   const o = Object.assign({}, opts, { engine: cfg });
   if (engineId === 'google') return translateGoogle(text, from, to, o);
   if (engineId === 'openai') return translateOpenAI(text, from, to, o);
   throw new Error('неизвестный движок: ' + engineId);
 }
 
-module.exports = { translate, translateGoogle, translateGoogleBatch, translateOpenAI, chatCompletions, aiAsk, AI_SYSTEM_PROMPT, resolveModel, langName };
+// --- перевод имени переменной (для локализации названий в UI) -------------
+// Короткий машинный перевод имени/подписи: google — как обычный текст,
+// openai — отдельным промптом «верни только короткую метку».
+const VARNAME_SYSTEM_PROMPT =
+  'Ты переводишь технические имена переменных и подписей из игр (RPG Maker, Ren\'Py и др.) ' +
+  'на язык интерфейса. Верни только короткую понятную подпись (2–5 слов), без пояснений, ' +
+  'без кавычек, без точки в конце. Не добавляй лишних слов. Если имя — технический ' +
+  'идентификатор без смысла, верни его как есть.';
+
+function scriptLangOf(text) {
+  const s = String(text || '');
+  if (/[\u3040-\u30ff]/.test(s)) return 'ja';
+  if (/[\u4e00-\u9fff]/.test(s)) return 'zh';
+  if (/[\u0400-\u04ff]/.test(s)) return 'ru';
+  return 'en';
+}
+
+async function translateVarName(name, to, engineId, enginesCfg, opts) {
+  const o = opts || {};
+  const text = String(name == null ? '' : name).trim();
+  if (!text) throw new Error('varname: пустое имя');
+  const from = o.from || scriptLangOf(text);
+  if (from === to) return text;
+  const cfg = ((enginesCfg || {})[engineId]) || {};
+  if (engineId === 'openai') {
+    const messages = [
+      { role: 'system', content: VARNAME_SYSTEM_PROMPT + ' Язык ответа: ' + langName(to) + '.' },
+      { role: 'user', content: text }
+    ];
+    const out = await chatCompletions(messages, cfg, Object.assign({}, o, { temperature: 0.1 }));
+    const line = String(out).split(/\r?\n/).map(x => x.trim()).filter(Boolean)[0] || '';
+    const clean = line.replace(/^["'«»]+|["'«».]+$/g, '').slice(0, 120);
+    if (!clean) throw new Error('varname: пустой ответ модели');
+    return clean;
+  }
+  // google и прочие — обычный текст.
+  return translate(text, from, to, engineId || 'google', enginesCfg, o);
+}
+
+module.exports = { translate, translateGoogle, translateGoogleBatch, translateOpenAI, chatCompletions, aiAsk, AI_SYSTEM_PROMPT, resolveModel, resetModelCache, langName, translateVarName, scriptLangOf };

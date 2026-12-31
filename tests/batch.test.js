@@ -55,7 +55,7 @@ function waitIdle(runner, timeoutMs) {
       const s = runner.status();
       const done = s.items.length && s.items.every(i => i.status === 'done' || i.status === 'error');
       if (!s.running && done) { clearInterval(iv); resolve(s); }
-      else if (Date.now() - t0 > (timeoutMs || 8000)) { clearInterval(iv); reject(new Error('timeout ожидания очереди')); }
+      else if (Date.now() - t0 > (timeoutMs || 8000)) { clearInterval(iv); reject(new Error('timeout ожидания очереди: ' + JSON.stringify(s.items.map(i => ({ st: i.status, step: i.step, err: i.error }))))); }
     }, 40);
   });
 }
@@ -256,8 +256,59 @@ function waitIdle(runner, timeoutMs) {
     assert.strictEqual(trsFiles.length, 1, 'кэш-файл создан');
     const cache = JSON.parse(fs.readFileSync(path.join(tmp, 'trs', trsFiles[0]), 'utf8'));
     assert.ok(cache['こんにちは'] && cache['こんにちは'].dst === '[RUS]こんにちは', 'кэш содержит перевод');
+    // API отмены/очистки очереди.
+    const stp = await req(port, 'POST', '/api/batch/stop', {});
+    assert.strictEqual(stp.code, 200);
+    assert.strictEqual(stp.json.ok, true);
+    const clr = await req(port, 'POST', '/api/batch/clear', {});
+    assert.strictEqual(clr.code, 200);
+    assert.ok(clr.json.removed >= 1);
   } finally {
     app.server.close();
+  }
+
+  // --- опции не протекают между enqueue; stop/clear/prune ---
+  {
+    const r6 = new BatchRunner(makeDeps());
+    r6.enqueue([mvExe], { launch: false, limit: 3, helloTimeoutMs: 100 });
+    await waitIdle(r6);
+    assert.strictEqual(r6.opts.limit, 3);
+    r6.enqueue([], {});
+    assert.strictEqual(r6.opts.launch, true, 'launch вернулся к дефолту');
+    assert.strictEqual(r6.opts.limit, 40, 'limit вернулся к дефолту');
+    assert.strictEqual(r6.opts.helloTimeoutMs, 15000);
+    r6.enqueue([mvExe], { launch: false });
+    await waitIdle(r6);
+    assert.strictEqual(r6.items.length, 2);
+    // clear: завершённые позиции убраны, новых нет.
+    const c = r6.clear();
+    assert.strictEqual(c.ok, true);
+    assert.strictEqual(c.removed, 2);
+    assert.strictEqual(r6.status().items.length, 0);
+    // prune: не больше MAX_FINISHED_ITEMS завершённых позиций.
+    for (let i = 0; i < 120; i++) r6.items.push({ exe: 'x' + i + '.exe', name: 'x', engine: '', status: 'done', step: '', steps: {}, error: null, startedAt: 0, finishedAt: 0 });
+    const pr = r6.prune();
+    assert.strictEqual(pr, 20, 'лишние 20 отброшены');
+    assert.strictEqual(r6.items.length, 100);
+    // stop: ждущие игры отменяются сразу, запущенная — на границе шага.
+    const r7 = new BatchRunner(makeDeps());
+    r7.enqueue([mvExe, mvExe2], { launch: false });
+    const sp = r7.stop();
+    assert.strictEqual(sp.ok, true);
+    assert.strictEqual(sp.cancelled, 2, 'обе ждущие отменены');
+    await new Promise(res => setTimeout(res, 150));
+    assert.ok(r7.status().items.every(i => i.status === 'cancelled'), 'очередь остановлена');
+    assert.strictEqual(r7.status().running, false);
+    // Новый enqueue после stop снова работает.
+    r7.enqueue([mvExe], { launch: false });
+    let last7 = null;
+    for (let i = 0; i < 120 && !last7; i++) {
+      const its = r7.status().items;
+      const it = its[its.length - 1];
+      if (it && it.status === 'done') last7 = it;
+      else await new Promise(res => setTimeout(res, 50));
+    }
+    assert.ok(last7, 'после stop очередь снова работает');
   }
 
   console.log('OK batch: очередь, экстракторы, эндпоинты');

@@ -27,6 +27,12 @@ const { BatchRunner } = require('./batch');
 const batchExports = require('./batch');
 const langdetect = require('./langdetect');
 const cheatsLib = require('./cheats');
+// : локализация названий игровых переменных для интерфейса (data/varloc/).
+const varlocLib = require('./varloc');
+// : история изменений и снимки состояния читов (data/cheats/*.hist.json).
+const cheathistLib = require('./cheathist');
+// : пользовательские пресеты читов (data/cheats/presets.json).
+const cheatPresetsLib = require('./cheatpresets');
 //  (6a): eval-мост MV/MZ — очередь live-команд + каталог mvlang-читов.
 const evalMvLib = require('./evalmv');
 // Читы живой игры (MCenter по скриншотам MTool): MV/MZ — server/cheatmv.js,
@@ -375,6 +381,13 @@ function createApp(opts) {
   // Живые игры = те, чей хук опрашивал /api/game/commands за последние 12 с.
   const cheatLive = cheatMvLib ? new cheatMvLib.LiveRegistry({ pruneMs: 12000 }) : null;
   const cheatLocks = cheatMvLib ? new cheatMvLib.LockStore(o.cheatsDir || path.join(DATA_DIR, 'cheats')) : null;
+  // : локализация названий переменных (data/varloc/<sha1(exe)>.json).
+  // Опция varlocDir — для тестов, чтобы не трогать рабочий data/.
+  const varloc = new varlocLib.VarLocStore(o.varlocDir || path.join(DATA_DIR, 'varloc'));
+  // : история/снимки читов (data/cheats/<sha1>.hist.json).
+  const cheathist = new cheathistLib.CheatHistoryStore(o.cheatsDir || path.join(DATA_DIR, 'cheats'));
+  // : пользовательские пресеты читов (data/cheats/presets.json).
+  const cheatPresets = new cheatPresetsLib.CheatPresetStore(path.join(o.cheatsDir || path.join(DATA_DIR, 'cheats'), 'presets.json'));
   // Движок игры для читов: карта data/engine-scan.json (by[engine] = [{exe,name}])
   // + эвристика по файлам игры (MV/MZ, Ren'Py, NW.js, RGSS).
   const cheatEngByExe = new Map();
@@ -397,7 +410,8 @@ function createApp(opts) {
       const gp = path.join(d, 'game');
       if (fs.existsSync(gp) && fs.readdirSync(gp).some(x => /\.rpy$/i.test(x))) return 'renpy';
       if (fs.existsSync(path.join(d, 'package.json'))) return 'nw';
-      if (fs.existsSync(path.join(d, 'Data', 'Scripts.rvdata2')) || fs.existsSync(path.join(d, 'Data', 'Scripts.rxdata'))) return 'rgss';
+      // : VX (RGSS2) хранит Scripts.rvdata — без него движок не определялся.
+      if (fs.existsSync(path.join(d, 'Data', 'Scripts.rvdata2')) || fs.existsSync(path.join(d, 'Data', 'Scripts.rvdata')) || fs.existsSync(path.join(d, 'Data', 'Scripts.rxdata'))) return 'rgss';
     } catch (e) { /* noop */ }
     return '';
   }
@@ -405,6 +419,72 @@ function createApp(opts) {
     if (eng === 'rgss') return cheatRgssLib;
     if (eng === 'mv' || eng === 'mz') return cheatMvLib;
     return null;
+  }
+  // --- : очередь машинного перевода неизвестных словарю названий ---
+  // Офлайн-словарь (server/varloc.js) отвечает сразу и без сети; сюда
+  // попадают только имена, которых в словаре нет. Один запрос — не больше
+  // VAR_AUTO_PER_REQ имён; одинаковые имена не отправляются повторно
+  // (varlocInflight). При ошибке движка запись не создаётся — интерфейс
+  // продолжает показывать оригинальное имя.
+  const VAR_AUTO_PER_REQ = 6;
+  const VAR_AUTO_MAX_INFLIGHT = 24;
+  const varlocInflight = new Set();   // key: lang|engine|name
+  const varlocQueue = [];             // [{exe, lang, engine, name, kind}]
+  let varlocDrainBusy = false;
+  function varAutoEngineOk(engineId) {
+    const cfg = (config.get('engines') || {})[engineId || ''];
+    if (!cfg) return false;
+    if (engineId === 'openai') return cfg.enabled !== false && !!String(cfg.url || '').trim();
+    return cfg.enabled !== false;
+  }
+  function varAutoPending(exe, lang) {
+    let n = 0;
+    const k = String(exe || '').toLowerCase().replace(/\//g, '\\');
+    for (const x of varlocQueue) if (String(x.exe || '').toLowerCase().replace(/\//g, '\\') === k && x.lang === lang) n++;
+    for (const key of varlocInflight) {
+      // ключ не содержит exe; считаем общий счётчик для индикации
+      if (key.indexOf('|' + lang + '|') >= 0) n++;
+    }
+    return n;
+  }
+  function scheduleVarLocAuto(exe, lang, engine, unknown) {
+    if (!Array.isArray(unknown) || !unknown.length) return 0;
+    let added = 0;
+    for (const it of unknown) {
+      if (added >= VAR_AUTO_PER_REQ) break;
+      const name = String(it && it.name != null ? it.name : '').trim();
+      if (!name) continue;
+      const key = lang + '|' + (engine || '') + '|' + name;
+      if (varlocInflight.has(key)) continue;
+      if (varlocQueue.length + varlocInflight.size >= VAR_AUTO_MAX_INFLIGHT) break;
+      varlocInflight.add(key);
+      varlocQueue.push({ exe: exe, lang: lang, engine: engine || '', name: name, kind: (it && it.kind) || '', key: key });
+      added++;
+    }
+    if (added) varlocDrain();
+    return added;
+  }
+  async function varlocDrain() {
+    if (varlocDrainBusy) return;
+    varlocDrainBusy = true;
+    try {
+      while (varlocQueue.length) {
+        const job = varlocQueue.shift();
+        try {
+          if (!varAutoEngineOk(job.engine)) continue;
+          const label = await engines.translateVarName(job.name, job.lang, job.engine, config.get('engines'), { fetch: fetchImpl });
+          if (label && String(label).trim()) {
+            varloc.putAuto(job.exe, job.lang, job.engine, job.name, String(label).trim());
+          }
+        } catch (e) {
+          // Движок недоступен/ошибка — молча оставляем оригинал (без записи).
+        } finally {
+          varlocInflight.delete(job.key);
+        }
+      }
+    } finally {
+      varlocDrainBusy = false;
+    }
   }
   // Результат eval-команды с ожиданием (хук опрашивает очередь раз в ~1.5 с).
   function waitEvalResult(id, ms) {
@@ -419,6 +499,54 @@ function createApp(opts) {
       };
       tick();
     });
+  }
+  // : живой снимок игры (общий для /api/cheat/state и снимков состояния).
+  async function liveSnapshotFor(exe) {
+    const eng = cheatEngineOf(exe);
+    const cl = cheatLibFor(eng);
+    if (!cl) return { ok: false, error: 'читы для движка не поддерживаются: ' + (eng || 'неизвестный') };
+    try {
+      const entry = mveval.enqueue(exe, cl.snapshotCode());
+      const r = await waitEvalResult(entry.id, 5000);
+      if (!r.ok) return { ok: false, error: r.error || 'ошибка снимка' };
+      // : обрезанный JSON (слишком большой снимок) приходит строкой —
+      // не отдаём его как «снимок», иначе панель читов зависала бы навсегда.
+      if (!r.result || typeof r.result !== 'object') return { ok: false, error: 'снимок игры не JSON (слишком большой?)' };
+      return { ok: true, engine: eng, snapshot: r.result };
+    } catch (e) {
+      return { ok: false, error: String(e && e.message || e) };
+    }
+  }
+  // : выполнить план штатных act-действий пачками (восстановление снимка).
+  // Каждая пачка ставится в очередь сразу и ждётся параллельно — так хук
+  // забирает до 20 команд за один опрос (~1.5 с), а не по одной.
+  async function applyActPlan(exe, plan) {
+    const eng = cheatEngineOf(exe);
+    const cl = cheatLibFor(eng);
+    if (!cl) return { ok: false, error: 'читы для движка не поддерживаются: ' + (eng || 'неизвестный') };
+    const list = Array.isArray(plan) ? plan : [];
+    let applied = 0;
+    const errors = [];
+    for (let i = 0; i < list.length; i += cheathistLib.RESTORE_CHUNK) {
+      const chunk = list.slice(i, i + cheathistLib.RESTORE_CHUNK);
+      const entries = [];
+      for (const item of chunk) {
+        try {
+          const code = cl.actCode(item.act, item.args || {});
+          entries.push({ item: item, entry: mveval.enqueue(exe, code) });
+        } catch (e) {
+          errors.push(item.act + ': ' + String(e && e.message || e));
+        }
+      }
+      const results = await Promise.all(entries.map(x => waitEvalResult(x.entry.id, 20000)));
+      for (let k = 0; k < entries.length; k++) {
+        const r = results[k];
+        if (r && r.ok) applied++;
+        else errors.push(entries[k].item.act + ': ' + ((r && r.error) || 'ошибка'));
+      }
+      if (errors.length >= 12) break;
+    }
+    return { ok: errors.length === 0, applied: applied, total: list.length, errors: errors.slice(0, 20) };
   }
   // : глоссарий терминов (аналог Noun Correction оригинала) —
   // data/glossary/_global.json + data/glossary/<sha1(exe)>.json.
@@ -485,7 +613,13 @@ function createApp(opts) {
   const uiSweepTimer = setInterval(uiSweep, uiSweepMs);
   if (uiSweepTimer.unref) uiSweepTimer.unref();
   // : оверлей-«плашка» — последняя переведённая строка от хуков.
-  const overlay = new OverlayStore();
+  // Состояние сохраняется рядом с конфигом (data/overlay.json; в тестах
+  // configFile во временном каталоге — рабочий data/ не трогается).
+  const overlay = new OverlayStore(o.overlayFile !== undefined
+    ? o.overlayFile
+    : path.join(path.dirname(o.configFile || path.join(DATA_DIR, 'config.json')), 'overlay.json'));
+  // Один фоновый процесс закрепления окна оверлея (POST /api/overlay/topmost).
+  let overlayTopmost = null;
   //  (6d): live-редактор переменных Ren'Py — REST-очередь команд
   // (set/inc/dec/get) + последний снимок store от хука игры.
   const renpyVars = new renpyvarsLib.RenpyVars();
@@ -612,6 +746,40 @@ function createApp(opts) {
   // : глоссарий (Noun Correction) накладывается пост-обработкой —
   // в кэше хранится «сырой» перевод движка, поэтому правки glossary
   // видны сразу, без перевода строк и без сброса кэша игры.
+  // : перевод с повтором и резервным провайдером.
+  // Порядок: основной движок (до 2 попыток на сетевых/5xx/таймауте,
+  // 4xx не повторяем — это ключ/лимит/формат), затем fallbackEngine,
+  // если он задан в настройках и включён. Ошибка обоих — наверх.
+  async function translateWithFallback(text, from, to, engineId) {
+    const enginesCfg = config.get('engines') || {};
+    const primary = String(engineId || 'google');
+    const fb = String(config.get('fallbackEngine') || '').trim();
+    const order = [primary];
+    if (fb && fb !== primary && enginesCfg[fb] && enginesCfg[fb].enabled !== false) order.push(fb);
+    let lastErr = null;
+    for (let i = 0; i < order.length; i++) {
+      const id = order[i];
+      const tries = (i === 0) ? 2 : 1;
+      for (let attempt = 0; attempt < tries; attempt++) {
+        try {
+          const out = await engines.translate(text, from, to, id, enginesCfg, { fetch: fetchImpl });
+          return { translated: out, engine: id, fallback: i > 0, prevError: lastErr ? String(lastErr && lastErr.message || lastErr) : '' };
+        } catch (e) {
+          lastErr = e;
+          const msg = String(e && e.message || e);
+          // 4xx (ключ, лимит, формат) — повтор не поможет, сразу к резерву.
+          if (/HTTP 4\d\d/.test(msg)) break;
+          if (attempt + 1 < tries) await new Promise(r => setTimeout(r, 300));
+        }
+      }
+    }
+    throw lastErr || new Error('движок недоступен: ' + primary);
+  }
+
+  // : дедупликация одновременных одинаковых запросов перевода
+  // (sweepWindows/UI/реплика шлют один и тот же текст почти одновременно).
+  const translateInflight = new Map(); // eng|from|to|text -> Promise
+
   async function translateForGame(text, from, to, gameExe, engineId, opts) {
     const o = opts || {};
     const eng = engineId || config.get('engine');
@@ -622,20 +790,36 @@ function createApp(opts) {
       const map = trsBufFor(gameExe, from, to).map;
       const hit = ownProp(map, text) ? map[text] : null;
       if (hit && hit.from === from && hit.to === to) {
+        // : кэш-хиты тоже считаем в сессии (cached:true) — иначе счётчик
+        // «Calling count» не растёт после прогрева кэша.
+        session.record({ text: text, translated: hit.dst, engine: eng, cached: true });
         return { translated: glossary.apply(hit.dst, glossary.get(gameExe)), cached: true, engine: eng };
       }
     }
-    const translated = await engines.translate(text, from, to, eng, config.get('engines'), { fetch: fetchImpl });
-    if (gameExe) {
-      const b = trsBufFor(gameExe, from, to);
-      b.items.push({ src: text, dst: translated });
-      setMapEntry(b.map, text, { from: from, to: to, dst: translated, t: Date.now() });
-      b.n = (b.n || 0) + 1;
-      // Маленькие кэши пишем сразу (дёшево и предсказуемо), большие — пачкой.
-      if (b.items.length >= 200 || b.n <= 150) trsBufFlush(gameExe); else scheduleTrsFlush(gameExe);
+    const inflightKey = String(eng) + '|' + from + '|' + to + '|' + String(text);
+    if (!o.refresh && translateInflight.has(inflightKey)) {
+      return translateInflight.get(inflightKey);
     }
-    session.record({ text: text, translated: translated, engine: eng, cached: false });
-    return { translated: glossary.apply(translated, glossary.get(gameExe)), cached: false, engine: eng };
+    const job = (async () => {
+      const tr = await translateWithFallback(text, from, to, eng);
+      const translated = tr.translated;
+      if (gameExe) {
+        const b = trsBufFor(gameExe, from, to);
+        b.items.push({ src: text, dst: translated });
+        setMapEntry(b.map, text, { from: from, to: to, dst: translated, t: Date.now() });
+        b.n = (b.n || 0) + 1;
+        // Маленькие кэши пишем сразу (дёшево и предсказуемо), большие — пачкой.
+        if (b.items.length >= 200 || b.n <= 150) trsBufFlush(gameExe); else scheduleTrsFlush(gameExe);
+      }
+      session.record({ text: text, translated: translated, engine: tr.engine, cached: false, fallback: tr.fallback });
+      return { translated: glossary.apply(translated, glossary.get(gameExe)), cached: false, engine: tr.engine, fallback: tr.fallback };
+    })();
+    if (!o.refresh) {
+      translateInflight.set(inflightKey, job);
+      const cleanup = () => { if (translateInflight.get(inflightKey) === job) translateInflight.delete(inflightKey); };
+      job.then(cleanup, cleanup);
+    }
+    return job;
   }
 
   // Пакетный перевод строк (для прогрева кэша): google — пачками по 25 строк
@@ -901,6 +1085,7 @@ function createApp(opts) {
       if (p === '/api/config' && req.method === 'POST') {
         const patch = await readBody(req);
         config.mergePatch(patch);
+        try { engines.resetModelCache(); } catch (e) { /* noop */ }
         //  (6b): background нормализуем (клампы blur/opacity/strength,
         // валидация цвета/градиента/имени картинки) — как overlay-настройки.
         if (patch && patch.background !== undefined) {
@@ -917,7 +1102,7 @@ function createApp(opts) {
       // {forgetDevice: handle} — забыть handle-конфиг. Хук игры читает
       // таблицу через GET (hooks/mv/ot_hook.js).
       if (p === '/api/mapper' && req.method === 'GET') {
-        return sendJson(res, 200, { actions: mapperLib.ACTIONS, mappings: mapper.all(), devices: mapper.devicesList() });
+        return sendJson(res, 200, { actions: mapperLib.ACTIONS, mappings: mapper.all(), devices: mapper.devicesList(), conflicts: mapper.conflicts() });
       }
       if (p === '/api/mapper' && req.method === 'POST') {
         const b = await readBody(req);
@@ -940,7 +1125,7 @@ function createApp(opts) {
         } catch (e) {
           return sendJson(res, 400, { error: String(e && e.message || e) });
         }
-        return sendJson(res, 200, { actions: mapperLib.ACTIONS, mappings: mapper.all(), devices: mapper.devicesList() });
+        return sendJson(res, 200, { actions: mapperLib.ACTIONS, mappings: mapper.all(), devices: mapper.devicesList(), conflicts: mapper.conflicts() });
       }
       if (p === '/api/library' && req.method === 'GET') return sendJson(res, 200, library.list());
       if (p === '/api/library' && req.method === 'POST') {
@@ -1742,6 +1927,14 @@ function createApp(opts) {
       if (p === '/api/batch/status' && req.method === 'GET') {
         return sendJson(res, 200, batch.status());
       }
+      // : отмена очереди (текущая игра — до границы шага, ждущие —
+      // cancelled) и очистка завершённых позиций статуса.
+      if (p === '/api/batch/stop' && req.method === 'POST') {
+        return sendJson(res, 200, batch.stop());
+      }
+      if (p === '/api/batch/clear' && req.method === 'POST') {
+        return sendJson(res, 200, batch.clear());
+      }
       if (p === '/api/session' && req.method === 'GET') return sendJson(res, 200, session.status());
       if (p === '/api/session' && req.method === 'POST') {
         const b = await readBody(req);
@@ -1786,25 +1979,27 @@ function createApp(opts) {
       // POST /api/overlay/topmost — закрепить окно-оверлей поверх всех окон
       // (tools/overlay-topmost.ps1: SetWindowPos TOPMOST по точному тайтлу
       // «OpenTranslator Overlay»). UI зовёт при открытии оверлея.
+      // Скрипт работает постоянно (сам повторяет SetWindowPos каждые 2 с),
+      // поэтому держим ОДИН фоновый процесс: повторный вызов не плодит
+      // процессы, а сообщает, что закрепление уже работает.
       if (p === '/api/overlay/topmost' && req.method === 'POST') {
         if (process.platform !== 'win32') return sendJson(res, 400, { error: 'только Windows' });
         const ps1 = path.join(ROOT, 'tools', 'overlay-topmost.ps1');
         if (!fs.existsSync(ps1)) return sendJson(res, 404, { error: 'скрипт overlay-topmost.ps1 не найден' });
-        const r = await new Promise((resolve) => {
-          try {
-            const ch = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ps1], { windowsHide: true });
-            let out = '';
-            // Таймер-страховка снимается при завершении процесса (см. pick-exe).
-            let timer = null;
-            const done = (v) => { if (timer) { clearTimeout(timer); timer = null; } resolve(v); };
-            ch.stdout.on('data', c => { out += c.toString('utf8'); });
-            ch.on('error', () => done({ ok: false, out: out }));
-            ch.on('close', (code) => done({ ok: code === 0, out: out }));
-            timer = setTimeout(() => { try { ch.kill(); } catch (e) { /* noop */ } done({ ok: false, out: out }); }, 15000);
-            if (timer.unref) timer.unref();
-          } catch (e) { resolve({ ok: false, out: '' }); }
-        });
-        return sendJson(res, 200, { ok: !!r.ok, out: String(r.out || '').trim().slice(-200) });
+        if (overlayTopmost && overlayTopmost.exitCode === null && !overlayTopmost.killed) {
+          return sendJson(res, 200, { ok: true, running: true, already: true });
+        }
+        try {
+          overlayTopmost = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ps1, '-IntervalSec', '2'],
+            { windowsHide: true, stdio: 'ignore' });
+          try { overlayTopmost.unref(); } catch (e) { /* noop */ }
+          overlayTopmost.on('error', () => { overlayTopmost = null; });
+          overlayTopmost.on('exit', () => { /* процесс завершился — следующий вызов перезапустит */ });
+          return sendJson(res, 200, { ok: true, running: true, already: false });
+        } catch (e) {
+          overlayTopmost = null;
+          return sendJson(res, 200, { ok: false, error: String(e && e.message || e) });
+        }
       }
       // Мост для игровых хуков: {text, from?, to?, gameExe?} -> {translated, cached, active}
       if (p === '/api/krkr/translate' && req.method === 'POST') {
@@ -2155,7 +2350,7 @@ function createApp(opts) {
         try {
           // refresh: true — минуть кэш (действие translate-retry маппера).
           const r = await translateForGame(String(b.text || ''), from, to, b.gameExe || null, b.engine || null, { refresh: !!b.refresh });
-          return sendJson(res, 200, { translated: r.translated, cached: r.cached, engine: r.engine, active: session.active });
+          return sendJson(res, 200, { translated: r.translated, cached: r.cached, engine: r.engine, fallback: !!r.fallback, active: session.active });
         } catch (e) {
           // Движок недоступен — отдаём оригинал, чтобы игра не ломалась.
           session.record({ text: b.text, translated: null, engine: config.get('engine'), error: String(e && e.message || e) });
@@ -2512,6 +2707,21 @@ function createApp(opts) {
         }
         return sendJson(res, 200, { ok: true, changed: changed });
       }
+      // : экспорт/импорт глоссария (JSON). scope: без gameExe — глобальный
+      // словарь, с gameExe — словарь игры. Импорт мержит термины в scope.
+      if (p === '/api/glossary/export' && req.method === 'GET') {
+        const exe = u.searchParams.get('gameExe') || u.searchParams.get('exe') || '';
+        return sendJson(res, 200, glossary.exportDoc(exe));
+      }
+      if (p === '/api/glossary/import' && req.method === 'POST') {
+        const b = await readBody(req);
+        const exe = b.gameExe || b.exe || '';
+        const data = (b.data && typeof b.data === 'object') ? b.data : (b.terms && typeof b.terms === 'object' ? b : null);
+        if (!data) return sendJson(res, 400, { ok: false, error: 'нет terms' });
+        const r = glossary.importDoc(exe, data);
+        if (!r.ok) return sendJson(res, 400, r);
+        return sendJson(res, 200, Object.assign({ global: glossary.getOwn(''), game: exe ? glossary.getOwn(exe) : {} }, r));
+      }
       // --- Коллекции ( / 6e, аналог coll оригинала: collTypes,
       // collReplaceDetails, collReplaceAnalysis) ---
       // Хранилище: data/collections/<slug>.json. Типы: 'trs' — словарь пар
@@ -2650,6 +2860,12 @@ function createApp(opts) {
         if (b.preset) {
           const pr = cheatsLib.findPreset(b.preset);
           if (!pr) return sendJson(res, 400, { error: 'неизвестный пресет: ' + b.preset });
+          // : пресет чужого движка не применяем (команды не того языка
+          // исполнялись в игре с ошибкой, а UI рапортовал успех).
+          const gEng = cheatEngineOf(String(exe));
+          if (gEng && pr.engine && pr.engine !== gEng && !(pr.engine === 'mv' && (gEng === 'mv' || gEng === 'mz'))) {
+            return sendJson(res, 400, { error: 'пресет для движка ' + pr.engine + ' не подходит игре (' + gEng + ')' });
+          }
           doc = { preset: pr.id, engine: pr.engine, commands: pr.commands.slice(), t: Date.now() };
         } else if (Array.isArray(b.commands) && b.commands.length) {
           doc = { preset: '', engine: b.engine || 'custom', commands: b.commands.map(String), t: Date.now() };
@@ -2671,6 +2887,63 @@ function createApp(opts) {
         const exe = u.searchParams.get('gameExe') || u.searchParams.get('exe') || '';
         return sendJson(res, 200, { active: exe ? cheats.get(exe) : null });
       }
+      // --- : пользовательские пресеты читов (data/cheats/presets.json) ---
+      // GET /api/cheat/presets?gameExe= — список с флагом compatible
+      // (для gameExe проверяется движок игры; без gameExe compatible=true).
+      if (p === '/api/cheat/presets' && req.method === 'GET') {
+        const exe = u.searchParams.get('gameExe') || u.searchParams.get('exe') || '';
+        const gEng = exe ? cheatEngineOf(exe) : '';
+        const presets = cheatPresets.list().map(pr => Object.assign({}, pr, {
+          compatible: exe ? cheatPresetsLib.compatEngine(pr.engine, gEng) : true
+        }));
+        return sendJson(res, 200, { ok: true, presets: presets, engine: gEng });
+      }
+      // POST /api/cheat/presets — создать/обновить (id — обновление).
+      if (p === '/api/cheat/presets' && req.method === 'POST') {
+        const b = await readBody(req);
+        try {
+          const preset = cheatPresets.upsert(b);
+          return sendJson(res, 200, { ok: true, preset: preset });
+        } catch (e) {
+          return sendJson(res, 400, { ok: false, error: String(e && e.message || e) });
+        }
+      }
+      if (p === '/api/cheat/presets/delete' && req.method === 'POST') {
+        const b = await readBody(req);
+        if (!b.id) return sendJson(res, 400, { ok: false, error: 'нужен id' });
+        return sendJson(res, 200, { ok: true, deleted: cheatPresets.remove(String(b.id)) });
+      }
+      if (p === '/api/cheat/presets/export' && req.method === 'GET') {
+        return sendJson(res, 200, cheatPresets.exportDoc());
+      }
+      if (p === '/api/cheat/presets/import' && req.method === 'POST') {
+        const b = await readBody(req);
+        const data = (b.data && typeof b.data === 'object') ? b.data : (b.presets ? { presets: b.presets } : null);
+        if (!data) return sendJson(res, 400, { ok: false, error: 'нет presets' });
+        const r = cheatPresets.importDoc(data);
+        if (!r.ok) return sendJson(res, 400, r);
+        return sendJson(res, 200, Object.assign({ presets: cheatPresets.list() }, r));
+      }
+      // Применить пользовательский пресет: проверка движка/привязки к игре
+      // до записи файла читов (data/cheats/<sha1>.json).
+      if (p === '/api/cheat/presets/apply' && req.method === 'POST') {
+        const b = await readBody(req);
+        const exe = b.gameExe || b.exe || '';
+        if (!exe || !b.id) return sendJson(res, 400, { ok: false, error: 'нужен gameExe и id' });
+        const pr = cheatPresets.get(String(b.id));
+        if (!pr) return sendJson(res, 404, { ok: false, error: 'пресет не найден' });
+        if (!pr.enabled) return sendJson(res, 400, { ok: false, error: 'пресет отключён' });
+        const gEng = cheatEngineOf(String(exe));
+        if (!cheatPresetsLib.compatEngine(pr.engine, gEng)) {
+          return sendJson(res, 400, { ok: false, error: 'пресет для движка ' + pr.engine + ' не подходит игре (' + (gEng || 'неизвестный движок') + ')' });
+        }
+        if (pr.gameExe && cheatPresetsLib.normExe(pr.gameExe) !== cheatPresetsLib.normExe(exe)) {
+          return sendJson(res, 400, { ok: false, error: 'пресет привязан к другой игре' });
+        }
+        const doc = { preset: 'user:' + pr.id, engine: pr.engine, commands: pr.commands.slice(), t: Date.now() };
+        cheats.put(exe, doc);
+        return sendJson(res, 200, { ok: true, file: cheats.fileFor(exe), commands: doc.commands });
+      }
       // --- Читы живой игры: аналог MCenter (по скриншотам MTool) ---
       // GET /api/cheat/live — какие игры сейчас запущены (хук опрашивает очередь).
       if (p === '/api/cheat/live' && req.method === 'GET') {
@@ -2690,15 +2963,8 @@ function createApp(opts) {
       if (p === '/api/cheat/state' && req.method === 'GET') {
         const exe = u.searchParams.get('gameExe') || u.searchParams.get('exe') || '';
         if (!exe) return sendJson(res, 400, { ok: false, error: 'нужен gameExe' });
-        const eng = cheatEngineOf(exe);
-        const cl = cheatLibFor(eng);
-        if (!cl) return sendJson(res, 200, { ok: false, error: 'читы для движка не поддерживаются: ' + (eng || 'неизвестный') });
-        try {
-          const entry = mveval.enqueue(exe, cl.snapshotCode());
-          const r = await waitEvalResult(entry.id, 5000);
-          if (!r.ok) return sendJson(res, 200, { ok: false, error: r.error || 'ошибка снимка' });
-          return sendJson(res, 200, { ok: true, engine: eng, snapshot: r.result });
-        } catch (e) { return sendJson(res, 200, { ok: false, error: String(e && e.message || e) }); }
+        const r = await liveSnapshotFor(exe);
+        return sendJson(res, 200, r.ok ? { ok: true, engine: r.engine, snapshot: r.snapshot } : { ok: false, error: r.error });
       }
       // POST /api/cheat/act {gameExe, act, ...args} — действие в живой игре.
       if (p === '/api/cheat/act' && req.method === 'POST') {
@@ -2712,7 +2978,22 @@ function createApp(opts) {
           const code = cl.actCode(b.act, b);
           const entry = mveval.enqueue(exe, code);
           const r = await waitEvalResult(entry.id, 5000);
-          return sendJson(res, 200, r.ok ? { ok: true, result: r.result === undefined ? null : r.result } : { ok: false, error: r.error || 'ошибка' });
+          // : RGSS-хук возвращает строку; 'error: ...' и 'not supported'
+          // раньше приходили с ok:true и UI рапортовал «выполнено».
+          let ok = !!r.ok;
+          let actRes = r.result;
+          let err = r.ok ? '' : (r.error || 'ошибка');
+          if (ok && eng === 'rgss' && typeof actRes === 'string' && (/^error:/.test(actRes) || /not supported/i.test(actRes))) {
+            ok = false; err = actRes; actRes = null;
+          }
+          // : история изменений (только действия, меняющие состояние).
+          if (cheathistLib.isMutatingAct(b.act)) {
+            try {
+              const args = Object.assign({}, b); delete args.gameExe; delete args.exe; delete args.act;
+              cheathist.add(exe, { act: b.act, args: args, ok: ok, result: ok ? actRes : undefined, error: ok ? '' : err });
+            } catch (e) { /* история не должна ломать действие */ }
+          }
+          return sendJson(res, 200, ok ? { ok: true, result: actRes === undefined ? null : actRes } : { ok: false, error: err });
         } catch (e) { return sendJson(res, 200, { ok: false, error: String(e && e.message || e) }); }
       }
       // Lock-статусы (Save/Load Lock Status переключателей/переменных/предметов).
@@ -2731,6 +3012,202 @@ function createApp(opts) {
           cheatLocks.save(exe, b.kind, b.values || {});
           return sendJson(res, 200, { ok: true, locks: cheatLocks.all(exe) });
         } catch (e) { return sendJson(res, 400, { ok: false, error: String(e && e.message || e) }); }
+      }
+      // --- : история изменений и снимки состояния читов ---
+      // История пишется автоматически при каждом /api/cheat/act (кроме
+      // read-only). Снимки — только безопасно восстанавливаемые значения
+      // (переменные/переключатели/золото/предметы), восстановление идёт
+      // штатными act-действиями движка.
+      if (p === '/api/cheat/history' && req.method === 'GET') {
+        const exe = u.searchParams.get('gameExe') || u.searchParams.get('exe') || '';
+        if (!exe) return sendJson(res, 400, { ok: false, error: 'нужен gameExe' });
+        const h = cheathist.list(exe);
+        return sendJson(res, 200, { ok: true, entries: h.entries, snaps: h.snaps });
+      }
+      if (p === '/api/cheat/history/clear' && req.method === 'POST') {
+        const b = await readBody(req);
+        const exe = b.gameExe || b.exe || '';
+        if (!exe) return sendJson(res, 400, { ok: false, error: 'нужен gameExe' });
+        return sendJson(res, 200, { ok: true, cleared: cheathist.clear(exe) });
+      }
+      if (p === '/api/cheat/snapshot' && req.method === 'POST') {
+        const b = await readBody(req);
+        const exe = b.gameExe || b.exe || '';
+        if (!exe) return sendJson(res, 400, { ok: false, error: 'нужен gameExe' });
+        const live = await liveSnapshotFor(exe);
+        if (!live.ok) return sendJson(res, 200, { ok: false, error: live.error });
+        const state = cheathistLib.extractState(live.snapshot);
+        const snap = cheathist.saveSnap(exe, b.name, state);
+        return sendJson(res, 200, {
+          ok: true, id: snap.id, name: snap.name, t: snap.t, truncated: !!state.truncated,
+          counts: { variables: Object.keys(state.variables).length, switches: Object.keys(state.switches).length, items: Object.keys(state.items).length, weapons: Object.keys(state.weapons).length, armors: Object.keys(state.armors).length }
+        });
+      }
+      if (p === '/api/cheat/snapshot/get' && req.method === 'GET') {
+        const exe = u.searchParams.get('gameExe') || u.searchParams.get('exe') || '';
+        const id = u.searchParams.get('id') || '';
+        const snap = exe && id ? cheathist.getSnap(exe, id) : null;
+        if (!snap) return sendJson(res, 404, { ok: false, error: 'снимок не найден' });
+        return sendJson(res, 200, { ok: true, snap: snap });
+      }
+      if (p === '/api/cheat/snapshot/delete' && req.method === 'POST') {
+        const b = await readBody(req);
+        const exe = b.gameExe || b.exe || '';
+        if (!exe || !b.id) return sendJson(res, 400, { ok: false, error: 'нужен gameExe и id' });
+        return sendJson(res, 200, { ok: true, deleted: cheathist.delSnap(exe, String(b.id)) });
+      }
+      if (p === '/api/cheat/snapshot/restore' && req.method === 'POST') {
+        const b = await readBody(req);
+        const exe = b.gameExe || b.exe || '';
+        if (!exe || !b.id) return sendJson(res, 400, { ok: false, error: 'нужен gameExe и id' });
+        const snap = cheathist.getSnap(exe, String(b.id));
+        if (!snap) return sendJson(res, 404, { ok: false, error: 'снимок не найден' });
+        const eng = cheatEngineOf(exe);
+        // Совместимость: снимок другого движка к этой игре не применяем.
+        if (snap.state && snap.state.engine && eng && snap.state.engine !== eng &&
+            !(snap.state.engine === 'mv' && eng === 'mz') && !(snap.state.engine === 'mz' && eng === 'mv')) {
+          return sendJson(res, 200, { ok: false, error: 'снимок от другого движка: ' + snap.state.engine + ' ≠ ' + eng });
+        }
+        const plan = cheathistLib.restorePlan(snap.state);
+        if (!plan.length) return sendJson(res, 200, { ok: false, error: 'в снимке нет значений для восстановления' });
+        const r = await applyActPlan(exe, plan);
+        try { cheathist.add(exe, { act: 'snapshot.restore', args: { id: snap.id, name: snap.name }, ok: r.ok, result: 'applied ' + r.applied + '/' + r.total }); } catch (e) { /* noop */ }
+        return sendJson(res, 200, Object.assign({ id: snap.id, name: snap.name }, r));
+      }
+      if (p === '/api/cheat/snapshot/export' && req.method === 'GET') {
+        const exe = u.searchParams.get('gameExe') || u.searchParams.get('exe') || '';
+        if (!exe) return sendJson(res, 400, { ok: false, error: 'нужен gameExe' });
+        return sendJson(res, 200, cheathist.exportSnaps(exe));
+      }
+      if (p === '/api/cheat/snapshot/import' && req.method === 'POST') {
+        const b = await readBody(req);
+        const exe = b.gameExe || b.exe || '';
+        if (!exe) return sendJson(res, 400, { ok: false, error: 'нужен gameExe' });
+        const data = (b.data && typeof b.data === 'object') ? b.data : (Array.isArray(b.snaps) ? { snaps: b.snaps } : null);
+        if (!data) return sendJson(res, 400, { ok: false, error: 'нет snaps' });
+        const r = cheathist.importSnaps(exe, data);
+        if (!r.ok) return sendJson(res, 400, r);
+        return sendJson(res, 200, Object.assign({ snaps: cheathist.list(exe).snaps }, r));
+      }
+      // : сравнение снимка с другим снимком (id2) или с текущим
+      // состоянием живой игры (без id2). Возвращает только различия.
+      if (p === '/api/cheat/snapshot/diff' && req.method === 'POST') {
+        const b = await readBody(req);
+        const exe = b.gameExe || b.exe || '';
+        if (!exe || !b.id) return sendJson(res, 400, { ok: false, error: 'нужен gameExe и id' });
+        const snapA = cheathist.getSnap(exe, String(b.id));
+        if (!snapA) return sendJson(res, 404, { ok: false, error: 'снимок не найден' });
+        let stateB = null;
+        let metaB = null;
+        if (b.id2) {
+          const snapB = cheathist.getSnap(exe, String(b.id2));
+          if (!snapB) return sendJson(res, 404, { ok: false, error: 'второй снимок не найден' });
+          stateB = snapB.state || {};
+          metaB = { id: snapB.id, name: snapB.name };
+        } else {
+          const live = await liveSnapshotFor(exe);
+          if (!live.ok) return sendJson(res, 200, { ok: false, error: live.error });
+          stateB = cheathistLib.extractState(live.snapshot);
+          metaB = { id: 'current', name: '' };
+        }
+        const diff = cheathistLib.stateDiff(snapA.state, stateB);
+        return sendJson(res, 200, { ok: true, a: { id: snapA.id, name: snapA.name }, b: metaB, diff: diff });
+      }
+      // --- : локализация названий переменных (язык интерфейса) ---
+      // Оригинальные имена/ID/значения не меняются: здесь только подписи
+      // для отображения. Словарь — офлайн; неизвестные имена при
+      // включённом движке переводятся фоном (очередь выше).
+      if (p === '/api/varloc' && req.method === 'GET') {
+        const exe = u.searchParams.get('gameExe') || u.searchParams.get('exe') || '';
+        let lang = u.searchParams.get('lang') || config.get('uiLang') || 'ru';
+        if (varlocLib.UI_LANGS.indexOf(lang) < 0) lang = 'ru';
+        return sendJson(res, 200, { ok: true, lang: lang, entries: varloc.getMap(exe, lang), pending: exe ? varAutoPending(exe, lang) : 0 });
+      }
+      if (p === '/api/varloc/batch' && req.method === 'POST') {
+        const b = await readBody(req);
+        const exe = String(b.gameExe || b.exe || '');
+        let lang = String(b.lang || config.get('uiLang') || 'ru');
+        if (varlocLib.UI_LANGS.indexOf(lang) < 0) lang = 'ru';
+        const engine = String(b.engine || config.get('engine') || 'google');
+        const names = Array.isArray(b.names) ? b.names.slice(0, 800) : [];
+        let out;
+        try {
+          out = varloc.localize(exe, lang, engine, names);
+        } catch (e) {
+          return sendJson(res, 200, { ok: false, error: String(e && e.message || e) });
+        }
+        let queued = 0;
+        if (b.auto !== false && out.unknown.length && varAutoEngineOk(engine)) {
+          queued = scheduleVarLocAuto(exe, lang, engine, out.unknown);
+        }
+        return sendJson(res, 200, { ok: true, lang: lang, entries: out.entries, unknown: out.unknown.length, pending: exe ? varAutoPending(exe, lang) : 0, queued: queued });
+      }
+      // Явный перевод имён через выбранный движок (синхронно, до 8 имён).
+      if (p === '/api/varloc/translate' && req.method === 'POST') {
+        const b = await readBody(req);
+        const exe = String(b.gameExe || b.exe || '');
+        let lang = String(b.lang || config.get('uiLang') || 'ru');
+        if (varlocLib.UI_LANGS.indexOf(lang) < 0) lang = 'ru';
+        const engine = String(b.engine || config.get('engine') || 'google');
+        if (!varAutoEngineOk(engine)) return sendJson(res, 200, { ok: false, error: 'движок недоступен: ' + engine });
+        const list = Array.isArray(b.names) ? b.names.slice(0, 8) : [];
+        const done = [];
+        const errors = [];
+        for (const it of list) {
+          const name = String(it && it.name != null ? it.name : (typeof it === 'string' ? it : '')).trim();
+          if (!name) continue;
+          try {
+            const label = await engines.translateVarName(name, lang, engine, config.get('engines'), { fetch: fetchImpl });
+            if (label && String(label).trim()) {
+              const e = varloc.putAuto(exe, lang, engine, name, String(label).trim());
+              if (e) done.push({ orig: name, entry: e });
+            }
+          } catch (e) { errors.push(name + ': ' + String(e && e.message || e)); }
+        }
+        return sendJson(res, 200, { ok: true, done: done, errors: errors, entries: varloc.getMap(exe, lang) });
+      }
+      // Ручная правка подписи (высший приоритет); label='' — сброс на оригинал.
+      if (p === '/api/varloc/set' && req.method === 'POST') {
+        const b = await readBody(req);
+        const exe = String(b.gameExe || b.exe || '');
+        let lang = String(b.lang || config.get('uiLang') || 'ru');
+        if (varlocLib.UI_LANGS.indexOf(lang) < 0) lang = 'ru';
+        const orig = String(b.orig == null ? '' : b.orig).trim();
+        if (!orig) return sendJson(res, 400, { ok: false, error: 'нужен orig' });
+        try {
+          const r = varloc.setUser(exe, lang, orig, b.label, b.desc);
+          return sendJson(res, 200, { ok: true, lang: lang, orig: orig, entry: r.entry || null, removed: !!r.removed, entries: varloc.getMap(exe, lang) });
+        } catch (e) { return sendJson(res, 200, { ok: false, error: String(e && e.message || e) }); }
+      }
+      if (p === '/api/varloc/reset' && req.method === 'POST') {
+        const b = await readBody(req);
+        const exe = String(b.gameExe || b.exe || '');
+        let lang = String(b.lang || config.get('uiLang') || 'ru');
+        if (varlocLib.UI_LANGS.indexOf(lang) < 0) lang = 'ru';
+        const orig = String(b.orig == null ? '' : b.orig).trim();
+        if (!orig) return sendJson(res, 400, { ok: false, error: 'нужен orig' });
+        varloc.reset(exe, lang, orig);
+        return sendJson(res, 200, { ok: true, entries: varloc.getMap(exe, lang) });
+      }
+      if (p === '/api/varloc/export' && req.method === 'GET') {
+        const exe = u.searchParams.get('gameExe') || u.searchParams.get('exe') || '';
+        let lang = u.searchParams.get('lang') || config.get('uiLang') || 'ru';
+        if (varlocLib.UI_LANGS.indexOf(lang) < 0) lang = 'ru';
+        return sendJson(res, 200, varloc.exportDoc(exe, lang));
+      }
+      if (p === '/api/varloc/import' && req.method === 'POST') {
+        const b = await readBody(req);
+        const exe = String(b.gameExe || b.exe || '');
+        let lang = String(b.lang || config.get('uiLang') || 'ru');
+        if (varlocLib.UI_LANGS.indexOf(lang) < 0) lang = 'ru';
+        const data = (b.data && typeof b.data === 'object' && !Array.isArray(b.data)) ? b.data
+          : (b.entries && typeof b.entries === 'object' && !Array.isArray(b.entries) ? { entries: b.entries } : null);
+        if (!data) return sendJson(res, 400, { ok: false, error: 'нет entries' });
+        try {
+          const r = varloc.importDoc(exe, lang, data);
+          if (!r.ok) return sendJson(res, 400, Object.assign({ lang: lang }, r));
+          return sendJson(res, 200, Object.assign({ lang: lang, entries: varloc.getMap(exe, lang) }, r));
+        } catch (e) { return sendJson(res, 200, { ok: false, error: String(e && e.message || e) }); }
       }
       // --- Eval-мост MV/MZ ---
       // Каталог mvlang-пресетов (noclip/alwaysDash/godMode/...).
@@ -2790,7 +3267,7 @@ function createApp(opts) {
           ctx = '\n\nСостояние приложения OpenTranslator (для orientира):\n' +
             '- Игры в библиотеке: ' + (games.length ? games.join(', ') : 'нет') + '\n' +
             '- Живая сессия перевода: ' + (sess && sess.active ? 'активна' : 'нет') +
-            (sess && sess.count != null ? ' (строк: ' + sess.count + ')' : '') + '\n' +
+            (sess && sess.calling != null ? ' (строк: ' + sess.calling + ')' : '') + '\n' +
             '- Пакетный перевод: ' + (bat && bat.running ? 'идёт (' +
               (bat.current ? bat.current.name + ', шаг ' + bat.current.step : '') + ')' : 'не идёт') + '\n' +
             '- Запущенные игры: ' + (launchedGames.length
@@ -3080,6 +3557,28 @@ function createApp(opts) {
         const b = await readBody(req);
         try {
           return sendJson(res, 200, fm.remove(
+            { gameExe: b.gameExe || b.exe || '', root: b.root || '' }, b.file));
+        } catch (e) { return fmFail(res, e); }
+      }
+      // : копирование файла и восстановление (из .otbak / из .trash).
+      if (p === '/api/fm/copy' && req.method === 'POST') {
+        const b = await readBody(req);
+        try {
+          return sendJson(res, 200, fm.copy(
+            { gameExe: b.gameExe || b.exe || '', root: b.root || '' }, b.from, b.to));
+        } catch (e) { return fmFail(res, e); }
+      }
+      if (p === '/api/fm/restore-backup' && req.method === 'POST') {
+        const b = await readBody(req);
+        try {
+          return sendJson(res, 200, fm.restoreBackup(
+            { gameExe: b.gameExe || b.exe || '', root: b.root || '' }, b.file));
+        } catch (e) { return fmFail(res, e); }
+      }
+      if (p === '/api/fm/restore-trash' && req.method === 'POST') {
+        const b = await readBody(req);
+        try {
+          return sendJson(res, 200, fm.restoreTrash(
             { gameExe: b.gameExe || b.exe || '', root: b.root || '' }, b.file));
         } catch (e) { return fmFail(res, e); }
       }

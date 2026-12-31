@@ -2,6 +2,8 @@
 
 Local, open-source game translator for Windows. It launches a game with a small hook, translates dialogue and menus on the fly, and caches the result per game.
 
+Version **0.85** — see [CHANGELOG.md](CHANGELOG.md).
+
 [Русская версия](README.ru.md)
 
 ![Library](docs/screenshots/library.png)
@@ -9,11 +11,12 @@ Local, open-source game translator for Windows. It launches a game with a small 
 ## Features
 
 - Game library with covers, search, sorting and drag & drop of `.exe` files
-- Live translation through the free Google endpoint or any OpenAI-compatible server (LM Studio, Ollama, DeepSeek, …)
+- Live translation through the free Google endpoint or any OpenAI-compatible server (LM Studio, Ollama, DeepSeek, …); optional fallback provider with retries
 - Per-game translation cache, dictionary editor, glossary, import/export
-- Batch translation of many games
-- Live cheats and variable editor for RPG Maker MV/MZ (a subset for RGSS)
-- Game file manager with automatic backups, font override, overlay, key/gamepad mapper
+- Batch translation of many games with queue cancel and clear
+- Live cheats and variable editor for RPG Maker MV/MZ (a subset for RGSS), with change history, full state snapshots, snapshot-vs-game diff and restore; user presets, favorites
+- Variable names found by the cheat tools are shown in the interface language (built-in offline dictionary for ru/en/ja/zh + optional machine translation); original names, IDs and values are never changed; manual overrides, export/import
+- Game file manager with automatic backups (copy, restore from `.otbak` and trash), font override, overlay, key/gamepad mapper with conflict detection
 - UI in English, Russian, Japanese, Chinese and Hindi
 - No npm dependencies, no telemetry, no auto-updates. The server listens on `127.0.0.1` only
 

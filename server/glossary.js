@@ -11,6 +11,13 @@
 // (translateForGame в server/index.js) — правки glossary
 // видны сразу, без перевода строк из кэша: в кэше хранится
 // «сырой» перевод движка, глоссарий накладывается на ответ.
+//
+// Защита терминов от ложных срабатываний: для словесных терминов
+// (буквы/цифры/пробелы, не CJK) замена идёт по границам слова —
+// термин «тест» не трогает «тестовый». Термины с CJK/пунктуацией
+// заменяются как подстроки (в CJK границ слов нет).
+// Чтение файлов кэшируется по mtime/size (apply вызывается на
+// каждую строку перевода — диск не читаем зря).
 // ============================================================
 const fs = require('fs');
 const path = require('path');
@@ -20,9 +27,47 @@ function normExe(exe) {
   return String(exe || '').trim().toLowerCase().replace(/\//g, '\\');
 }
 
+function cloneMap(map) {
+  const out = {};
+  for (const k of Object.keys(map || {})) {
+    if (k === '__proto__') {
+      Object.defineProperty(out, k, { value: map[k], enumerable: true, writable: true, configurable: true });
+    } else {
+      out[k] = map[k];
+    }
+  }
+  return out;
+}
+
+function escapeRe(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+const CJK_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/;
+const WORDLIKE_RE = /^[\p{L}\p{N}_][\p{L}\p{N}_ '\u2019-]*$/u;
+const REGEX_META_RE = /[.*+?^${}()|[\]\\]/;
+const termCache = new Map();
+
+// Скомпилированный матчер термина: {re} для словесных, null — подстрока.
+function matcherFor(term) {
+  const cached = termCache.get(term);
+  if (cached !== undefined) return cached;
+  let m = null;
+  if (WORDLIKE_RE.test(term) && !CJK_RE.test(term) && !REGEX_META_RE.test(term) &&
+      !/\s{2,}/.test(term)) {
+    try {
+      m = { re: new RegExp('(?<![\\p{L}\\p{N}_])' + escapeRe(term) + '(?![\\p{L}\\p{N}_])', 'gu') };
+    } catch (e) { m = null; }
+  }
+  if (termCache.size > 4000) termCache.clear();
+  termCache.set(term, m);
+  return m;
+}
+
 class GlossaryStore {
   constructor(dir) {
     this.dir = dir;
+    this.cache = new Map(); // file -> { mtimeMs, size, map }
   }
 
   fileFor(exe) {
@@ -32,12 +77,23 @@ class GlossaryStore {
   }
 
   read(file) {
-    try {
-      const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
-      return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
-    } catch (e) {
+    let st = null;
+    try { st = fs.statSync(file); } catch (e) { st = null; }
+    if (!st) {
+      this.cache.delete(file);
       return {};
     }
+    const c = this.cache.get(file);
+    if (c && c.mtimeMs === st.mtimeMs && c.size === st.size) return cloneMap(c.map);
+    let map = {};
+    try {
+      const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+      map = raw && typeof raw === 'object' && !Array.isArray(raw) ? cloneMap(raw) : {};
+    } catch (e) {
+      map = {};
+    }
+    this.cache.set(file, { mtimeMs: st.mtimeMs, size: st.size, map: cloneMap(map) });
+    return map;
   }
 
   write(file, map) {
@@ -51,6 +107,10 @@ class GlossaryStore {
       try { fs.unlinkSync(tmp); } catch (e2) { /* noop */ }
       throw e;
     }
+    try {
+      const st = fs.statSync(file);
+      this.cache.set(file, { mtimeMs: st.mtimeMs, size: st.size, map: cloneMap(map) });
+    } catch (e) { this.cache.delete(file); }
   }
 
   // Terms для игры: глобальные + per-game (per-game перекрывают глобальные).
@@ -95,19 +155,52 @@ class GlossaryStore {
     return true;
   }
 
-  // Apply: заменить все вхождения term→replacement в тексте.
+  // Apply: заменить вхождения term→replacement в тексте.
   // Длинные термины первыми (иначе короткий «Аня» съест «Аня input»).
-  apply(text, terms) {
+  // Словесные термины — только по границам слова (защита от «тест»→
+  // «тестовый»); CJK/пунктуация — подстрокой; opts.whole === false
+  // отключает границы слов (режим «как раньше»).
+  apply(text, terms, opts) {
     let out = String(text == null ? '' : text);
+    const whole = !(opts && opts.whole === false);
     const entries = Object.keys(terms || {})
       .filter(t => t)
       .sort((a, b) => b.length - a.length);
     for (const t of entries) {
       const repl = String(terms[t] == null ? '' : terms[t]);
       if (!repl || repl === t) continue;
-      out = out.split(t).join(repl);
+      if (out.indexOf(t) < 0) continue;
+      const m = whole ? matcherFor(t) : null;
+      if (m) out = out.replace(m.re, () => repl);
+      else out = out.split(t).join(repl);
     }
     return out;
+  }
+
+  // Экспорт словаря (scope: '' — глобальный, exe — игровой).
+  exportDoc(exe) {
+    return { version: 1, scope: exe ? String(exe) : '', terms: this.getOwn(exe || '') };
+  }
+
+  // Импорт: {terms:{термин:замена}} или плоская карта; мерж в scope.
+  importDoc(exe, data) {
+    let terms = null;
+    if (data && typeof data === 'object') {
+      if (data.terms && typeof data.terms === 'object' && !Array.isArray(data.terms)) terms = data.terms;
+      else if (!Array.isArray(data)) terms = data;
+    }
+    if (!terms) return { ok: false, error: 'нет terms' };
+    let imported = 0, skipped = 0;
+    const src = (terms.terms && typeof terms.terms === 'object' && !Array.isArray(terms.terms)) ? terms.terms : terms;
+    for (const k of Object.keys(src)) {
+      const term = String(k == null ? '' : k).trim();
+      const val = src[k];
+      if (!term || term.length > 300 || (typeof val !== 'string' && typeof val !== 'number')) { skipped++; continue; }
+      if (imported >= 5000) { skipped++; continue; }
+      this.set(exe, term, String(val));
+      imported++;
+    }
+    return imported ? { ok: true, imported: imported, skipped: skipped } : { ok: false, error: 'нет корректных терминов' };
   }
 }
 

@@ -21,3 +21,5 @@ hooks/ue/ue4ss/ue4ss/*
 hooks/ue/ue4ss/ue4ss/Mods/*
 !hooks/ue/ue4ss/ue4ss/Mods/OtHook/
 !hooks/ue/ue4ss/ue4ss/Mods/mods.txt
+
+.env

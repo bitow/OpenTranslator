@@ -13,7 +13,9 @@ flowchart LR
 | `server/index.js` | HTTP server, API, static files |
 | `server/launch.js` | hook installation and removal, game launch |
 | `server/trs.js`, `engines.js`, `glossary.js` | cache, engines, glossary |
-| `server/cheatmv.js`, `cheatrgss.js` | live cheats |
+| `server/cheatmv.js`, `cheatrgss.js`, `cheathist.js` | live cheats, change history and state snapshots (full state + diff) |
+| `server/cheatpresets.js` | user cheat presets (data/cheats/presets.json) |
+| `server/varloc.js` | localization of variable/item names for the UI (data/varloc/) |
 | `public/` | UI without a build step (`ui.js` is the shell) |
 | `hooks/` | in-game hooks per engine |
 | `tests/` | standalone tests, no framework |

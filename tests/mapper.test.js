@@ -52,6 +52,38 @@ const mapperFile = path.join(tmp, 'mappings.json');
   assert.deepStrictEqual(new Mapper(mapperFile).load().get('translate-toggle'), { key: 'F2', gamepad: '' });
 }
 
+// ---------- 1b. Конфликты привязок ----------
+{
+  const m3 = new Mapper(path.join(tmp, 'm-conf.json')).load();
+  assert.deepStrictEqual(m3.conflicts(), [], 'дефолты без конфликтов');
+  m3.set('next-line', { key: 'F2' });
+  let cf = m3.conflicts();
+  assert.strictEqual(cf.length, 1);
+  assert.strictEqual(cf[0].type, 'key');
+  assert.strictEqual(cf[0].value, 'F2');
+  assert.deepStrictEqual(cf[0].actions, ['translate-toggle', 'next-line']);
+  m3.set('next-line', { key: '' });
+  assert.deepStrictEqual(m3.conflicts(), [], 'конфликт снят');
+  // Комбинация: конфликт только при совпадении модификаторов.
+  m3.set('next-line', { key: 'Ctrl+KeyK' });
+  m3.set('copy-line', { key: 'Ctrl+KeyK' });
+  m3.set('overlay-toggle', { key: 'Shift+KeyK' });
+  cf = m3.conflicts();
+  assert.strictEqual(cf.length, 1, 'только Ctrl+KeyK');
+  assert.strictEqual(cf[0].value, 'Ctrl+KeyK');
+  // Геймпад: та же кнопка у двух действий без устройства — конфликт.
+  const m4 = new Mapper(path.join(tmp, 'm-pad.json')).load();
+  m4.set('next-line', { gamepad: '0' });
+  m4.set('copy-line', { gamepad: '0' });
+  cf = m4.conflicts();
+  assert.strictEqual(cf.length, 1);
+  assert.strictEqual(cf[0].type, 'gamepad');
+  assert.strictEqual(cf[0].value, '0');
+  // ... но с разными устройствами — не конфликт.
+  m4.set('copy-line', { device: 'pad-a' });
+  assert.deepStrictEqual(m4.conflicts(), [], 'разные устройства — не конфликт');
+}
+
 // ---------- 2. Каталог действий ----------
 {
   const ids = ACTIONS.map(a => a.id);
@@ -127,6 +159,15 @@ app.server.on('listening', async () => {
     const g2 = await req(port, 'GET', '/api/mapper');
     assert.strictEqual(g2.json.mappings['translate-toggle'].key, 'F2');
     assert.strictEqual(g2.json.mappings['next-line'].key, '');
+    // Конфликты привязок в ответе API.
+    const pc = await req(port, 'POST', '/api/mapper', { action: 'overlay-toggle', key: 'F2' });
+    assert.ok(Array.isArray(pc.json.conflicts), 'POST отдаёт conflicts');
+    assert.ok(pc.json.conflicts.some(c => c.value === 'F2' && c.actions.includes('translate-toggle') && c.actions.includes('overlay-toggle')));
+    const gc = await req(port, 'GET', '/api/mapper');
+    assert.strictEqual(gc.json.conflicts.length, 1, 'GET отдаёт conflicts');
+    await req(port, 'POST', '/api/mapper', { action: 'overlay-toggle', key: '' });
+    const gc2 = await req(port, 'GET', '/api/mapper');
+    assert.deepStrictEqual(gc2.json.conflicts, [], 'конфликт снят');
 
     // ---------- 4. Статика хуков ----------
     const hooks = path.join(__dirname, '..', 'hooks');

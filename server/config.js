@@ -13,6 +13,7 @@ const DEFAULTS = {
   fromLang: 'ja',           // язык оригинала по умолчанию
   toLang: 'ru',             // язык перевода по умолчанию (у оригинала lastTo=7=ru)
   engine: 'google',         // активный движок: google | openai
+  fallbackEngine: '',       // : резервный движок при недоступности основного ('' = нет)
   forceLocaleJa: true,      // : форсировать JA-локаль для MV/MZ и RGSS
                             // (env OT_FORCE_LOCALE + LANG); per-game override —
                             // forceLocale в записи библиотеки ('' = выключить)

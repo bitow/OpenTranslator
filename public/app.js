@@ -24,6 +24,155 @@ function tr(s2) {
   catch (e) { return String(s2); }
 }
 
+// ---------- : локализация названий игровых переменных ----------
+// Подписи для интерфейса на языке UI (I18N.lang). Оригинальные имена,
+// ID и значения не меняются: map хранит только отображение
+// (orig -> { label, desc, src, doubtful }). Словарь — офлайн на сервере
+// (/api/varloc/batch), неизвестные имена переводятся фоном через движок.
+const OTLoc = {
+  exe: '',
+  lang: '',
+  map: {},
+  mapStr: '',
+  pending: 0,
+  asked: new Set(),
+  inflight: false,
+  pollTimer: null,
+  listeners: [],
+  uiLang() {
+    try { if (window.I18N && window.I18N.lang) return String(window.I18N.lang); } catch (e) { /* нет i18n */ }
+    try { if (typeof CFG !== 'undefined' && CFG && CFG.uiLang) return String(CFG.uiLang); } catch (e) { /* нет CFG */ }
+    return 'ru';
+  },
+  resetFor(exe) {
+    const l = this.uiLang();
+    this.exe = String(exe || '');
+    this.lang = l;
+    this.map = {};
+    this.mapStr = '';
+    this.pending = 0;
+    this.asked = new Set();
+    this.inflight = false;
+  },
+  entry(name) { return name ? (this.map[String(name)] || null) : null; },
+  // Текст подписи: локализованное имя; при сомнительном переводе — рядом оригинал.
+  label(name) {
+    const n = String(name == null ? '' : name);
+    if (!n) return '';
+    const e = this.entry(n);
+    if (!e || !e.label) return n;
+    const l = String(e.label);
+    if (l === n) return n;
+    return e.doubtful ? (l + ' (' + n + ')') : l;
+  },
+  // Подсказка: оригинал, перевод, источник.
+  title(name) {
+    const n = String(name == null ? '' : name);
+    const e = this.entry(n);
+    if (!e || !e.label) return n;
+    const src = e.src === 'user' ? tr('правка пользователя') : (e.src === 'auto' ? tr('машинный перевод') : tr('словарь'));
+    return n + ' → ' + e.label + (e.desc ? ' · ' + e.desc : '') + ' · ' + src;
+  },
+  onChange(fn) { if (typeof fn === 'function') this.listeners.push(fn); },
+  _apply(entries) {
+    if (!entries || typeof entries !== 'object') return false;
+    const next = Object.assign({}, this.map, entries);
+    const s = JSON.stringify(next);
+    if (s === this.mapStr) return false;
+    this.map = next;
+    this.mapStr = s;
+    return true;
+  },
+  _notify() { for (const fn of this.listeners) { try { fn(); } catch (e) { /* noop */ } } },
+  async load(exe, lang) {
+    exe = String(exe || ''); lang = String(lang || this.uiLang());
+    if (this.exe !== exe || this.lang !== lang) this.resetFor(exe);
+    try {
+      const r = await api('/api/varloc?gameExe=' + encodeURIComponent(exe) + '&lang=' + encodeURIComponent(lang));
+      if (this.exe !== exe || this.lang !== lang) return false;
+      const changed = this._apply(r && r.entries);
+      this.pending = Number((r && r.pending) || 0);
+      if (changed) this._notify();
+      if (this.pending > 0) this._schedulePoll();
+      return changed;
+    } catch (e) { return false; }
+  },
+  _schedulePoll() {
+    if (this.pollTimer) return;
+    const exe = this.exe, lang = this.lang;
+    this.pollTimer = setTimeout(() => {
+      this.pollTimer = null;
+      if (this.exe === exe && this.lang === lang) this.load(exe, lang);
+    }, 1800);
+  },
+  // Отправить на сервер новые имена (словарь + фон). names: [{name, kind, id}] или строки.
+  async ensure(exe, names, opts) {
+    exe = String(exe || ''); const lang = this.uiLang();
+    if (this.exe !== exe || this.lang !== lang) this.resetFor(exe);
+    if (!exe) return false;
+    const o = opts || {};
+    const list = [];
+    const seen = new Set();
+    for (const it of (Array.isArray(names) ? names : [])) {
+      const n = typeof it === 'string' ? it : (it && it.name != null ? String(it.name) : '');
+      const clean = n.trim();
+      if (!clean || seen.has(clean)) continue;
+      seen.add(clean);
+      if (this.asked.has(clean)) continue;
+      list.push({ name: clean, kind: String((it && it.kind) || ''), id: (it && it.id != null) ? it.id : undefined });
+      if (list.length >= 500) break;
+    }
+    if (this.pending > 0) this._schedulePoll();
+    if (!list.length || this.inflight) return false;
+    this.inflight = true;
+    for (const x of list) this.asked.add(x.name);
+    try {
+      const r = await api('/api/varloc/batch', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ gameExe: exe, lang: lang, engine: o.engine || (typeof CFG !== 'undefined' && CFG ? CFG.engine : '') || 'google', names: list, auto: o.auto !== false })
+      });
+      if (this.exe !== exe || this.lang !== lang) return false;
+      const changed = this._apply(r && r.entries);
+      this.pending = Number((r && r.pending) || 0);
+      if (changed) this._notify();
+      if (this.pending > 0) this._schedulePoll();
+      return changed;
+    } catch (e) {
+      // Сеть/сервер недоступны — показываем оригинальные имена (без ошибок).
+      return false;
+    } finally {
+      this.inflight = false;
+    }
+  },
+  async setUser(exe, orig, label, desc) {
+    const lang = this.uiLang();
+    const r = await api('/api/varloc/set', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ gameExe: exe, lang: lang, orig: orig, label: label, desc: desc || '' })
+    });
+    if (r && r.entries) { this._apply(r.entries); this._notify(); }
+    return r;
+  },
+  async resetUser(exe, orig) {
+    const lang = this.uiLang();
+    const r = await api('/api/varloc/reset', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ gameExe: exe, lang: lang, orig: orig })
+    });
+    if (r && r.entries) { this._apply(r.entries); this._notify(); }
+    return r;
+  }
+};
+// Смена языка интерфейса — подписи перезагружаются на новом языке.
+try {
+  window.addEventListener('ot-lang', () => {
+    if (!OTLoc.exe) { OTLoc.lang = OTLoc.uiLang(); return; }
+    OTLoc.resetFor(OTLoc.exe);
+    OTLoc.load(OTLoc.exe, OTLoc.uiLang());
+    OTLoc._notify();
+  });
+} catch (e) { /* noop */ }
+
 function toast(msg, type, ms) {
   const root = $('#toastRoot');
   if (!root) return;
@@ -542,6 +691,7 @@ function fillSettings() {
   fillLangSelect($('#setFrom'), CFG.fromLang);
   fillLangSelect($('#setTo'), CFG.toLang);
   $('#setEngine').value = CFG.engine;
+  { const fe = $('#setFallbackEngine'); if (fe) fe.value = CFG.fallbackEngine || ''; }
   $('#setGoogleUrl').value = (CFG.engines.google || {}).url || '';
   $('#setOpenaiUrl').value = (CFG.engines.openai || {}).url || '';
   $('#setOpenaiKey').value = (CFG.engines.openai || {}).apiKey || '';
@@ -566,6 +716,7 @@ $('#btnSave').addEventListener('click', async () => {
     fromLang: $('#setFrom').value,
     toLang: $('#setTo').value,
     engine: $('#setEngine').value,
+    fallbackEngine: $('#setFallbackEngine') ? $('#setFallbackEngine').value : '',
     autoOpenBrowser: $('#setAutoBrowser').checked,
     confirmDelete: $('#setConfirmDelete') ? $('#setConfirmDelete').checked : true,
     port: parseInt($('#setPort').value, 10) || CFG.port,
@@ -1639,6 +1790,34 @@ $('#glossaryBatchForm').addEventListener('submit', async ev => {
   } catch (e) { glossaryMsg('Ошибка: ' + e.message, true); }
 });
 
+// : экспорт/импорт глоссария (глобальный или выбранной игры — по контексту).
+$('#btnGlossaryExport').addEventListener('click', async () => {
+  try {
+    const exe = selectedGame ? selectedGame.exe : '';
+    const r = await api('/api/glossary/export' + (exe ? '?gameExe=' + encodeURIComponent(exe) : ''));
+    const blob = new Blob([JSON.stringify(r, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'glossary-' + (exe ? 'game' : 'global') + '.json';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    glossaryMsg('Экспортировано терминов: ' + Object.keys((r && r.terms) || {}).length + '.');
+  } catch (e) { glossaryMsg('Ошибка экспорта: ' + e.message, true); }
+});
+$('#btnGlossaryImport').addEventListener('click', () => { const f = $('#glossaryImportFile'); if (f) f.click(); });
+$('#glossaryImportFile').addEventListener('change', async ev => {
+  const file = ev.target.files && ev.target.files[0];
+  ev.target.value = '';
+  if (!file) return;
+  try {
+    const doc = JSON.parse(await file.text());
+    const exe = selectedGame ? selectedGame.exe : '';
+    const r = await api('/api/glossary/import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gameExe: exe, data: doc }) });
+    glossaryMsg('Импортировано терминов: ' + r.imported + (r.skipped ? ', пропущено: ' + r.skipped : '') + '.');
+    loadGlossary();
+  } catch (e) { glossaryMsg('Ошибка импорта: ' + e.message, true); }
+});
+
 // Грузим глоссарий при старте и при смене выбранной игры.
 loadGlossary().catch(() => { /* сервер не отвечает */ });
 
@@ -1750,6 +1929,7 @@ $('#manualForm').addEventListener('submit', async ev => {
 // (id/index/handle) и кнопку «Забыть устройство».
 let mapperActions = [];    // каталог действий [{id, title}]
 let mapperBindings = {};   // действие -> { key, modifiers?, gamepad?, threshold?, axes?, device? }
+let mapperConflicts = [];  // конфликты привязок (сервер: Mapper.conflicts())
 let mapperDevices = [];    // handle-конфиги устройств с сервера (mapping.devices)
 let mapperRecording = null; // { action, field: 'key'|'gamepad'|'axes' } — что пишем сейчас
 let mapperModalOpen = false;
@@ -1885,6 +2065,7 @@ async function loadMapper() {
   mapperActions = r.actions || [];
   mapperBindings = r.mappings || {};
   mapperDevices = r.devices || [];
+  mapperConflicts = r.conflicts || [];
   for (const d of mapperDevices) mapperRememberDevice(d);
   renderMapper();
   renderMapperDevices();
@@ -1910,6 +2091,17 @@ function renderMapper() {
       '<td class="hint">' + esc(b.device || '—') + '</td>' +
       '<td><button class="btn small" data-mapclear="' + esc(a.id) + '" title="Очистить привязку">✕</button></td>';
     tbody.appendChild(tr);
+  }
+  // : предупреждение о конфликтах привязок (одна клавиша/кнопка/ось
+  // назначена нескольким действиям — хук сработает только первое).
+  const cEl = $('#mapperConflicts');
+  if (cEl) {
+    if (!mapperConflicts.length) cEl.textContent = '';
+    else {
+      const typeRu = { key: 'клавиша', gamepad: 'кнопка', axis: 'ось' };
+      cEl.innerHTML = '<span style="color:var(--bad)">Конфликты привязок: ' + mapperConflicts.map(c =>
+        esc((typeRu[c.type] || c.type) + ' ' + c.value + ' → ' + c.actions.join(', '))).join('; ') + '</span>';
+    }
   }
 }
 
@@ -2323,6 +2515,22 @@ $('#btnBatchFromLib').addEventListener('click', async () => {
   } catch (e) { $('#batchMsg').textContent = 'ошибка: ' + e.message; }
 });
 
+// : отмена очереди и очистка списка статуса.
+$('#btnBatchStop').addEventListener('click', async () => {
+  try {
+    const r = await api('/api/batch/stop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    $('#batchMsg').textContent = r.ok ? ('остановка: отменено ждущих — ' + (r.cancelled || 0)) : 'ошибка остановки';
+    refreshBatch();
+  } catch (e) { $('#batchMsg').textContent = 'ошибка: ' + e.message; }
+});
+$('#btnBatchClear').addEventListener('click', async () => {
+  try {
+    const r = await api('/api/batch/clear', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    $('#batchMsg').textContent = r.ok ? ('убрано из списка: ' + (r.removed || 0)) : 'ошибка очистки';
+    refreshBatch();
+  } catch (e) { $('#batchMsg').textContent = 'ошибка: ' + e.message; }
+});
+
 // Показать состояние очереди при загрузке (если очередь идёт — возобновить опрос).
 refreshBatch();
 
@@ -2598,7 +2806,11 @@ function rvRender() {
   }
   const vars = data.vars || {};
   const q = ($('#rvSearch').value || '').trim().toLowerCase();
-  const names = Object.keys(vars).filter(n => !q || n.toLowerCase().indexOf(q) >= 0).sort();
+  // : подписи переменных на языке интерфейса (оригинальные имена не меняются).
+  const allNames = Object.keys(vars);
+  if (selectedGame && allNames.length) OTLoc.ensure(selectedGame.exe, allNames.map(n => ({ name: n, kind: 'renpy' })));
+  const names = allNames.filter(n => !q || n.toLowerCase().indexOf(q) >= 0 ||
+    OTLoc.label(n).toLowerCase().indexOf(q) >= 0).sort();
   status.textContent = data.updatedAt
     ? ('снимок: ' + data.count + ' перем., ' + Math.max(0, Math.round(data.ageMs / 1000)) + ' с назад' +
        (data.online ? '' : ' — хук молчит'))
@@ -2609,7 +2821,8 @@ function rvRender() {
     return;
   }
   tbody.innerHTML = names.map(n =>
-    '<tr><td><code>' + esc(n) + '</code></td><td>' + esc(vars[n]) + '</td><td>' +
+    '<tr><td title="' + esc(OTLoc.title(n)) + '"><code>' + esc(OTLoc.label(n)) + '</code>' +
+    (OTLoc.label(n) !== n ? ' <span class="hint">(' + esc(n) + ')</span>' : '') + '</td><td>' + esc(vars[n]) + '</td><td>' +
     '<button class="btn small" data-rv-op="inc" data-rv-name="' + esc(n) + '">+1</button> ' +
     '<button class="btn small" data-rv-op="dec" data-rv-name="' + esc(n) + '">-1</button> ' +
     '<button class="btn small" data-rv-op="set" data-rv-name="' + esc(n) + '">Задать</button>' +
@@ -2660,6 +2873,8 @@ $('#rvTable').addEventListener('click', ev => {
   }
 });
 $('#rvSearch').addEventListener('input', rvRender);
+// : обновление подписей переменных (словарь/движок/смена языка) — перерисовать таблицу.
+OTLoc.onChange(() => { if (selectedGame && rvLast) rvRender(); });
 // Опрос снимка, пока выбрана игра (хук шлёт снимок раз в ~3 с).
 setInterval(() => { if (selectedGame) rvLoad(); }, 3000);
 
@@ -4317,7 +4532,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     ['mcenter', 'MCenter'], ['items', 'Предметы'], ['weapons', 'Оружие'], ['armors', 'Броня'],
     ['switches', 'Переключатели'], ['variables', 'Переменные'], ['actors', 'Персонажи'],
     ['map', 'Карта'], ['common', 'Общие события'], ['dataedit', 'DataEdit'], ['mapex', 'MapEx'],
-    ['scanner', 'Data Lock']
+    ['scanner', 'Data Lock'], ['loc', 'Локализация'], ['history', 'История'], ['presets', 'Пресеты']
   ];
   const CC_TABS_RGSS = CC_TABS.filter(t => t[0] !== 'dataedit' && t[0] !== 'mapex');
   const CC_MAX_ROWS = 300;
@@ -4346,6 +4561,10 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     autosave: { enable: false, min: 5 },
     locks: { switches: new Set(), variables: new Set(), items: new Set() },
     scan: { value: '', results: null, err: '', busy: false },
+    loc: { edit: '', msg: '' },
+    hist: { entries: [], snaps: [], loaded: false, busy: false, msg: '', diff: null },
+    presets: { list: [], loaded: false, msg: '', edit: '' },
+    favOnly: false, fav: new Set(), favKey: '',
     pending: false, ptrAt: 0
   };
   let stateBusy = false;
@@ -4375,12 +4594,76 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
   function ccFilterArr(arr, q) {
     q = String(q || '').trim().toLowerCase();
     if (!q) return arr;
-    return arr.filter(it => (String(it.id) + ' ' + String(it.name || '') + ' ' + (it.v === undefined || it.v === null ? '' : String(it.v))).toLowerCase().indexOf(q) >= 0);
+    return arr.filter(it => (String(it.id) + ' ' + String(it.name || '') + ' ' + OTLoc.label(it.name) + ' ' + (it.v === undefined || it.v === null ? '' : String(it.v))).toLowerCase().indexOf(q) >= 0);
+  }
+  // : отображаемое имя (локализация на язык интерфейса; оригинал не меняется).
+  function ccNm(name) { return OTLoc.label(name); }
+  function ccNmTitle(name) { return OTLoc.title(name); }
+  // Кандидаты на локализацию из текущего снимка игры (имена, не ID/значения).
+  function ccLocCandidates() {
+    const s = S.snap || {};
+    const out = [];
+    const add = (arr, kind) => {
+      for (const it of (arr || [])) {
+        if (it && it.name && String(it.name).trim()) out.push({ name: String(it.name), id: it.id, kind: kind });
+      }
+    };
+    add(s.variables, 'variable'); add(s.switches, 'switch');
+    add(s.items, 'item'); add(s.weapons, 'weapon'); add(s.armors, 'armor');
+    add(s.actors, 'actor'); add(s.classes, 'class'); add(s.commonEvents, 'common');
+    add(s.maps, 'map');
+    return out.slice(0, 600);
+  }
+  function ccLocSync() {
+    if (!S.exe || !S.snap) return;
+    const list = ccLocCandidates();
+    if (list.length) OTLoc.ensure(S.exe, list);
+  }
+  // Список всех имён снимка (для вкладки «Локализация»): [{name, kind, id, kindLabel}].
+  function ccLocNames() {
+    const s = S.snap || {};
+    const kindRu = { variable: 'Переменная', switch: 'Переключатель', item: 'Предмет', weapon: 'Оружие', armor: 'Броня', actor: 'Персонаж', class: 'Класс', common: 'Общее событие', map: 'Карта' };
+    const rows = [];
+    const seen = new Set();
+    for (const c of ccLocCandidates()) {
+      if (seen.has(c.name)) continue;
+      seen.add(c.name);
+      rows.push(Object.assign({ kindLabel: kindRu[c.kind] || c.kind }, c));
+    }
+    return rows;
   }
   function ccCountLabel(total, shown) {
     if (!total) return 'нет записей';
     if (shown < total) return shown + ' / ' + total;
     return 'записей: ' + total;
+  }
+  // : избранное (★) — localStorage по игре («ot.cc.fav.<exe>»).
+  // Хранятся только ключи отображения (kind:id); данные игры не меняются.
+  function ccFavLoad() {
+    S.fav = new Set();
+    S.favKey = 'ot.cc.fav.' + String(S.exe || '').toLowerCase();
+    try {
+      const raw = JSON.parse(localStorage.getItem(S.favKey) || '[]');
+      if (Array.isArray(raw)) for (const k of raw) if (typeof k === 'string') S.fav.add(k);
+    } catch (e) { /* нет localStorage/битый JSON — пусто */ }
+  }
+  function ccFavHas(k) { return S.fav.has(k); }
+  function ccFavToggle(k) {
+    if (!k) return;
+    if (S.fav.has(k)) S.fav.delete(k); else S.fav.add(k);
+    try { localStorage.setItem(S.favKey || ('ot.cc.fav.' + String(S.exe || '').toLowerCase()), JSON.stringify(Array.from(S.fav))); } catch (e) { /* noop */ }
+    ccRenderBody(true);
+  }
+  function ccFavBtn(k) {
+    const on = ccFavHas(k);
+    return '<button type="button" class="btn small secondary cc-fav' + (on ? ' on' : '') + '" data-cc="fav" data-key="' + esc(k) + '" title="' + esc(on ? tr('Убрать из избранного') : tr('В избранное')) + '">' + (on ? '★' : '☆') + '</button>';
+  }
+  function ccFavFilter(kind, arr) {
+    if (!S.favOnly) return arr;
+    return arr.filter(it => S.fav.has(kind + ':' + it.id));
+  }
+  function ccFavOnlyBox() {
+    return '<label class="inline" title="' + esc(tr('Только избранное')) + '"><input type="checkbox" data-cc="fav-only"' + (S.favOnly ? ' checked' : '') + '> ★</label>';
   }
   function ccSec(title, inner) {
     return '<div class="sub-block"><div class="sub-head">' + esc(title) + '</div>' + inner + '</div>';
@@ -4483,12 +4766,89 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
       case 'dataedit': html = ccDataEditHtml(); break;
       case 'mapex': html = ccMapExHtml(); break;
       case 'scanner': html = ccScannerHtml(); break;
+      case 'loc': html = ccLocHtml(); break;
+      case 'history': html = ccHistoryHtml(); break;
+      case 'presets': html = ccPresetsHtml(); break;
       default: html = '<p class="hint">Панель недоступна.</p>';
     }
     body.innerHTML = html;
     if (S.tab === 'dataedit') { const ta = $('#ccDocJson'); if (ta) ta.value = S.doc.text || ''; }
     if (S.tab === 'actors') ccRenderActorInfo();
     if (S.tab === 'mapex') ccDrawMapEx();
+    if (S.tab === 'history' && !S.hist.loaded && S.exe) ccHistLoad();
+    if (S.tab === 'presets' && !S.presets.loaded && S.exe) ccPresetsLoad();
+  }
+
+  // --- : вкладка «Локализация» — правка подписей, экспорт/импорт ---
+  // Оригинальные имена и ID не изменяются: правится только отображение
+  // (data/varloc/<sha1>.json). Ручная правка важнее словаря и автоперевода.
+  function ccLocHtml() {
+    const lang = OTLoc.uiLang();
+    const rows = ccLocNames();
+    const q = (S.q.loc || '').trim().toLowerCase();
+    const list = rows.filter(r => !q || r.name.toLowerCase().indexOf(q) >= 0 ||
+      OTLoc.label(r.name).toLowerCase().indexOf(q) >= 0 || r.kindLabel.toLowerCase().indexOf(q) >= 0);
+    let h = '<p class="hint">Названия переменных, переключателей, предметов и т.п. показываются на языке ' +
+      'интерфейса. Оригинальные имена, ID и значения не меняются — локализация хранится отдельно и ' +
+      'используется только для отображения. Ручная правка имеет приоритет над словарём и машинным переводом.</p>';
+    h += '<div class="inline-form">' +
+      '<button type="button" class="btn small" data-cc="loc-tr" title="Перевести до 8 неизвестных слов через движок перевода">Перевести через движок</button>' +
+      '<button type="button" class="btn small secondary" data-cc="loc-export">Экспорт</button>' +
+      '<button type="button" class="btn small secondary" data-cc="loc-import">Импорт</button>' +
+      '<span class="hint">' + esc(S.loc && S.loc.msg ? S.loc.msg : '') + '</span>' +
+      '</div>';
+    h += '<input type="file" id="ccLocFile" accept=".json,application/json" hidden>';
+    h += '<div class="search-row"><input type="text" id="ccSearch" placeholder="Поиск по оригиналу или переводу…" value="' + esc(S.q.loc || '') + '">' +
+      '<span class="hint" id="ccCount">' + esc(ccCountLabel(rows.length, Math.min(list.length, CC_MAX_ROWS))) + '</span></div>';
+    let body = '';
+    if (!list.length) body = '<tr><td colspan="5" class="hint">Нет имён для локализации (откройте снимок игры).</td></tr>';
+    for (const r of list.slice(0, CC_MAX_ROWS)) {
+      const e = OTLoc.entry(r.name);
+      const lbl = e && e.label ? e.label : '';
+      const src = !e || !e.label ? 'оригинал' : (e.src === 'user' ? 'пользователь' : (e.src === 'auto' ? 'движок' : 'словарь'));
+      const editing = S.loc && S.loc.edit === r.name;
+      body += '<tr data-loc-row="' + esc(r.name) + '">' +
+        '<td><code>' + esc(r.name) + '</code><div class="hint">' + esc(r.kindLabel) + (r.id != null ? ' #' + esc(r.id) : '') + '</div></td>' +
+        '<td>' + esc(lbl ? (e.doubtful && lbl !== r.name ? lbl + ' (' + r.name + ')' : lbl) : '—') +
+        (e && e.desc ? '<div class="hint">' + esc(e.desc) + '</div>' : '') + '</td>' +
+        '<td class="hint">' + esc(src) + '</td>' +
+        '<td>' + (editing
+          ? '<input type="text" id="ccLocLabel" placeholder="Название на языке интерфейса" value="' + esc(lbl) + '">' +
+            '<input type="text" id="ccLocDesc" placeholder="Описание (необязательно)" value="' + esc(e && e.desc ? e.desc : '') + '">'
+          : '') + '</td>' +
+        '<td>' + (editing
+          ? '<button type="button" class="btn small" data-cc="loc-save" data-orig="' + esc(r.name) + '">Сохранить</button> ' +
+            '<button type="button" class="btn small secondary" data-cc="loc-cancel">Отмена</button>'
+          : '<button type="button" class="btn small secondary" data-cc="loc-edit" data-orig="' + esc(r.name) + '">✎</button> ' +
+            '<button type="button" class="btn small secondary" data-cc="loc-reset" data-orig="' + esc(r.name) + '" title="Вернуть оригинальное название">Сброс</button>') +
+        '</td></tr>';
+    }
+    h += '<div class="table-wrap scroll-320"><table class="grid"><thead><tr><th>Оригинал</th><th>Отображение</th><th>Источник</th><th>Правка</th><th></th></tr></thead><tbody>' + body + '</tbody></table></div>';
+    return h;
+  }
+
+  // : подпись результата сканера на языке интерфейса (по kind+id из снимка).
+  function ccScanLabel(it) {
+    const snap = S.snap || {};
+    const id = Number(it && it.id);
+    const k = String((it && it.k) || '');
+    const find = (arr) => { for (const x of (arr || [])) { if (Number(x.id) === id) return x; } return null; };
+    let name = '';
+    if (k === 'var') { const x = find(snap.variables); if (x) name = x.name; if (name) return OTLoc.label(name); return tr('Переменная') + ' ' + id; }
+    if (k === 'sw') { const x = find(snap.switches); if (x) name = x.name; if (name) return OTLoc.label(name); return tr('Переключатель') + ' ' + id; }
+    if (k === 'item') { const x = find(snap.items); if (x && x.name) return OTLoc.label(x.name) + ' ×'; return tr('Предмет') + ' ' + id; }
+    if (k === 'weapon') { const x = find(snap.weapons); if (x && x.name) return OTLoc.label(x.name) + ' ×'; return tr('Оружие') + ' ' + id; }
+    if (k === 'armor') { const x = find(snap.armors); if (x && x.name) return OTLoc.label(x.name) + ' ×'; return tr('Броня') + ' ' + id; }
+    if (k === 'gold') return tr('Золото');
+    if (k === 'px') return tr('Игрок X');
+    if (k === 'py') return tr('Игрок Y');
+    if (k.indexOf('actor_') === 0) {
+      const a = find(snap.actors);
+      const nm = a ? OTLoc.label(a.name) : (tr('Персонаж') + ' ' + id);
+      const sfx = { actor_hp: 'HP', actor_mp: 'MP', actor_tp: 'TP', actor_level: tr('уровень'), actor_exp: tr('опыт') }[k] || '';
+      return nm + (sfx ? ': ' + sfx : '');
+    }
+    return (it && it.label) || (k + ' ' + id);
   }
 
   // --- Data Lock: сканер значений (аналог DataLock MTool) ---
@@ -4511,7 +4871,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
         const locked = locks.some(l => l.k === it.k && Number(l.id) === Number(it.id));
         const vv = (typeof it.v === 'string') ? it.v : JSON.stringify(it.v);
         rows += '<tr><td><label class="check"><input type="checkbox" data-cc="scan-lock" data-k="' + esc(it.k) + '" data-id="' + esc(it.id) + '" data-v="' + esc(vv) + '"' + (locked ? ' checked' : '') + '> Lock</label></td>' +
-          '<td>' + esc(it.label || (it.k + ' ' + it.id)) + '</td><td>' + esc(String(it.v)) + '</td></tr>';
+          '<td>' + esc(ccScanLabel(it)) + '</td><td>' + esc(String(it.v)) + '</td></tr>';
       }
       h += '<div class="table-wrap scroll-320"><table class="grid"><thead><tr><th>Lock</th><th>Что</th><th>Val</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
     }
@@ -4594,7 +4954,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
       const st = g[m] || { on: false, value: 0, max: false };
       b += '<div class="cc-row"><b>' + m.toUpperCase() + '</b>' +
         '<label class="inline"><input type="checkbox" id="ccGodLock_' + m + '" data-cc="god-lock" data-mode="' + m + '"' + (st.on ? ' checked' : '') + '> Lock</label>' +
-        '<input type="number" class="cc-num" id="ccGodVal_' + m + '" value="' + esc(st.value) + '" title="LockValue">' +
+        '<input type="number" class="cc-num" id="ccGodVal_' + m + '" data-cc="god-val" data-mode="' + m + '" value="' + esc(st.value) + '" title="LockValue">' +
         '<label class="inline"><input type="checkbox" id="ccGodMax_' + m + '" data-cc="god-max" data-mode="' + m + '"' + (st.max ? ' checked' : '') + '> Max</label>' +
         '</div>';
     }
@@ -4608,9 +4968,11 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     b += '</div>';
     h += ccSec('Quick', b);
 
-    // (e) Enable-флажки (состояние из snapshot.flags)
+    // (e) Enable-флажки (состояние из snapshot.flags).
+    // : unlockEquip/unlockChoice убраны — в стандартных MV/MZ нет полей,
+    // которые движок читал бы (были фиктивными кнопками).
     b = '<div class="cc-flags">';
-    for (const f of [['noclip', 'Noclip'], ['mouseTeleport', 'Mouse Teleport'], ['encounter', 'Encounter'], ['menu', 'Menu'], ['save', 'Save'], ['formation', 'Formation'], ['followers', 'Followers'], ['alwaysDash', 'Always Dash'], ['unlockEquip', 'Unlock Equip'], ['unlockChoice', 'Unlock Choice'], ['clickToMove', 'Click To Move']]) {
+    for (const f of [['noclip', 'Noclip'], ['mouseTeleport', 'Mouse Teleport'], ['encounter', 'Encounter'], ['menu', 'Menu'], ['save', 'Save'], ['formation', 'Formation'], ['followers', 'Followers'], ['alwaysDash', 'Always Dash'], ['clickToMove', 'Click To Move']]) {
       b += '<label class="check"><input type="checkbox" data-cc="enable" data-name="' + f[0] + '"' + (fl[f[0]] ? ' checked' : '') + '> ' + esc(f[1]) + '</label>';
     }
     b += '</div>';
@@ -4621,9 +4983,10 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     b += '<label class="field"><span>SpeedUpMultiply</span><input type="number" step="any" data-cc="speed" data-field="mult" value="' + esc(fmtNum(sp.mult, 1)) + '"></label>';
     b += '<label class="field"><span>MoveSpeedAdd</span><input type="number" step="any" data-cc="speed" data-field="moveSpeedAdd" value="' + esc(fmtNum(sp.moveSpeedAdd, 0)) + '"></label>';
     b += '<label class="field"><span>EXPMultiply</span><input type="number" step="any" data-cc="speed" data-field="expMult" value="' + esc(fmtNum(sp.expMult, 1)) + '"></label>';
-    b += '<label class="field"><span>FontSize</span><input type="number" step="1" data-cc="speed" data-field="fontSize" value="' + esc(fmtNum(sp.fontSize, 0)) + '"></label>';
+    // : FontSize — только RGSS (в MV/MZ масштаб шрифта идёт через OT_FONT_SCALE,
+    // прежний контрол был пустышкой); AlwaysSpeedUp убран — флаг никто не читал.
+    if (ccKind() === 'rgss') b += '<label class="field"><span>FontSize</span><input type="number" step="1" data-cc="speed" data-field="fontSize" value="' + esc(fmtNum(sp.fontSize, 0)) + '"></label>';
     b += '</div>';
-    b += '<label class="check"><input type="checkbox" data-cc="alwaysSpeedUp"' + (sp.alwaysSpeedUp ? ' checked' : '') + '> AlwaysSpeedUp</label>';
     h += ccSec('Скорость и опыт', b);
 
     // (g) AutoSave
@@ -4656,10 +5019,16 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     for (const it of list.slice(0, CC_MAX_ROWS)) {
       const key = kind + ':' + it.id;
       const locked = S.locks.items.has(key);
+      // : Lock предметов — только kind='item' (у оружия/брони лок писал в
+      // _items — не тот инвентарь; чекбокс для них был ошибочным).
+      const lockBox = kind === 'item'
+        ? '<input type="checkbox" data-cc="item-lock" data-key="' + esc(key) + '"' + (locked ? ' checked' : '') + ' title="Lock">'
+        : '';
       h += '<div class="cc-item' + (it.id === selId ? ' sel' : '') + '" data-cc-sel="item" data-key="' + esc(key) + '" data-id="' + esc(it.id) + '">' +
-        '<input type="checkbox" data-cc="item-lock" data-key="' + esc(key) + '"' + (locked ? ' checked' : '') + ' title="Lock">' +
-        '<span class="cc-nm">' + esc(it.id) + ': ' + esc(it.name || '') + '</span>' +
+        lockBox +
+        '<span class="cc-nm" title="' + esc(OTLoc.title(it.name)) + '">' + esc(it.id) + ': ' + esc(OTLoc.label(it.name)) + '</span>' +
         '<span class="cc-cnt">×' + esc(it.count == null ? 0 : it.count) + '</span>' +
+        ccFavBtn(key) +
         '</div>';
     }
     return h;
@@ -4671,8 +5040,9 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     const title = kind === 'item' ? 'Предмет' : kind === 'weapon' ? 'Оружие' : 'Броня';
     let h = '<div class="cc-side">';
     h += '<div class="sub-head">' + title + ' ' + esc(it.id) + '</div>';
-    h += '<label class="field wide"><span>Name</span><input type="text" value="' + esc(it.name || '') + '" readonly></label>';
-    h += '<label class="field wide"><span>Description</span><textarea rows="2" readonly>' + esc(it.desc || '') + '</textarea></label>';
+    h += '<label class="field wide"><span>Name</span><input type="text" value="' + esc(OTLoc.label(it.name) || '') + '" readonly title="' + esc(OTLoc.title(it.name)) + '"></label>' +
+      (OTLoc.label(it.name) !== (it.name || '') ? '<p class="hint">' + esc(tr('Оригинал')) + ': <code>' + esc(it.name || '') + '</code></p>' : '') +
+      '<label class="field wide"><span>Description</span><textarea rows="2" readonly>' + esc(it.desc || '') + '</textarea></label>';
     h += '<div class="inline-form"><label class="field"><span>Amount</span><input type="number" id="ccItemAmount" min="0" value="' + esc(it.count == null ? 0 : it.count) + '"></label>';
     h += '<button type="button" class="btn small" data-cc="item-set" data-kind="' + kind + '" data-id="' + esc(it.id) + '">Set</button>';
     for (const n of [-100, -1, 1, 100]) {
@@ -4685,56 +5055,57 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     const tab = kind === 'item' ? 'items' : kind === 'weapon' ? 'weapons' : 'armors';
     const arr = ccArr(kind);
     const q = S.q[tab] || '';
-    const list = ccFilterArr(arr, q);
+    const list = ccFavFilter(kind, ccFilterArr(arr, q));
     const selId = ccItemsSelId(kind);
-    let h = '<div class="search-row"><input type="text" id="ccSearch" placeholder="Поиск по названию или id…" value="' + esc(q) + '"><span class="hint" id="ccCount">' + esc(ccCountLabel(arr.length, Math.min(list.length, CC_MAX_ROWS))) + '</span></div>';
+    let h = '<div class="search-row"><input type="text" id="ccSearch" placeholder="Поиск по названию или id…" value="' + esc(q) + '">' + ccFavOnlyBox() + '<span class="hint" id="ccCount">' + esc(ccCountLabel(arr.length, Math.min(list.length, CC_MAX_ROWS))) + '</span></div>';
     h += '<div class="cc-panes"><div class="cc-list" id="ccList">' + ccItemRows(kind, list) + '</div>' + ccItemSideHtml(kind, selId) + '</div>';
     return h;
   }
 
   // --- Переключатели / Переменные ---
   function ccSwitchRows(list) {
-    if (!list.length) return '<tr><td colspan="3" class="hint">Ничего не найдено.</td></tr>';
+    if (!list.length) return '<tr><td colspan="4" class="hint">Ничего не найдено.</td></tr>';
     let h = '';
     for (const sw of list.slice(0, CC_MAX_ROWS)) {
       h += '<tr><td><input type="checkbox" data-cc="sw-toggle" data-id="' + esc(sw.id) + '"' + (sw.v ? ' checked' : '') + '></td>' +
-        '<td>' + esc(sw.id) + ': ' + esc(sw.name || '') + '</td>' +
-        '<td>' + (sw.v ? 'вкл' : 'выкл') + '</td></tr>';
+        '<td title="' + esc(ccNmTitle(sw.name)) + '">' + esc(sw.id) + ': ' + esc(ccNm(sw.name)) + '</td>' +
+        '<td>' + (sw.v ? 'вкл' : 'выкл') + '</td><td>' + ccFavBtn('sw:' + sw.id) + '</td></tr>';
     }
     return h;
   }
   function ccSwitchesHtml() {
     const arr = (S.snap && S.snap.switches) || [];
     const q = S.q.switches || '';
-    const list = ccFilterArr(arr, q);
-    let h = '<div class="search-row"><input type="text" id="ccSearch" placeholder="Поиск по номеру или имени…" value="' + esc(q) + '"><span class="hint" id="ccCount">' + esc(ccCountLabel(arr.length, Math.min(list.length, CC_MAX_ROWS))) + '</span></div>';
+    const list = ccFavFilter('sw', ccFilterArr(arr, q));
+    let h = '<div class="search-row"><input type="text" id="ccSearch" placeholder="Поиск по номеру или имени…" value="' + esc(q) + '">' + ccFavOnlyBox() + '<span class="hint" id="ccCount">' + esc(ccCountLabel(arr.length, Math.min(list.length, CC_MAX_ROWS))) + '</span></div>';
     h += '<div class="actions">' +
       '<button type="button" class="btn small secondary" data-cc="locks-save" data-kind="switches" title="Запомнить включённые переключатели">Save Lock Status</button>' +
       '<button type="button" class="btn small secondary" data-cc="locks-load" data-kind="switches" title="Снова применить сохранённые значения">Load Lock Status</button>' +
       '</div>';
-    h += '<div class="table-wrap scroll-320"><table class="grid"><thead><tr><th></th><th>ID: имя</th><th>Значение</th></tr></thead><tbody id="ccTbody">' + ccSwitchRows(list) + '</tbody></table></div>';
+    h += '<div class="table-wrap scroll-320"><table class="grid"><thead><tr><th></th><th>ID: имя</th><th>Значение</th><th></th></tr></thead><tbody id="ccTbody">' + ccSwitchRows(list) + '</tbody></table></div>';
     return h;
   }
   function ccVarRows(list) {
-    if (!list.length) return '<tr><td colspan="3" class="hint">Ничего не найдено.</td></tr>';
+    if (!list.length) return '<tr><td colspan="4" class="hint">Ничего не найдено.</td></tr>';
     let h = '';
     for (const v of list.slice(0, CC_MAX_ROWS)) {
-      h += '<tr><td>' + esc(v.id) + ': ' + esc(v.name || '') + '</td>' +
+      h += '<tr><td title="' + esc(ccNmTitle(v.name)) + '">' + esc(v.id) + ': ' + esc(ccNm(v.name)) + '</td>' +
         '<td><input type="number" class="cc-num" data-cc="var-val" data-id="' + esc(v.id) + '" value="' + esc(v.v == null ? 0 : v.v) + '"></td>' +
-        '<td><button type="button" class="btn small" data-cc="var-set" data-id="' + esc(v.id) + '">Set</button></td></tr>';
+        '<td><button type="button" class="btn small" data-cc="var-set" data-id="' + esc(v.id) + '">Set</button></td>' +
+        '<td>' + ccFavBtn('var:' + v.id) + '</td></tr>';
     }
     return h;
   }
   function ccVariablesHtml() {
     const arr = (S.snap && S.snap.variables) || [];
     const q = S.q.variables || '';
-    const list = ccFilterArr(arr, q);
-    let h = '<div class="search-row"><input type="text" id="ccSearch" placeholder="Поиск по номеру или имени…" value="' + esc(q) + '"><span class="hint" id="ccCount">' + esc(ccCountLabel(arr.length, Math.min(list.length, CC_MAX_ROWS))) + '</span></div>';
+    const list = ccFavFilter('var', ccFilterArr(arr, q));
+    let h = '<div class="search-row"><input type="text" id="ccSearch" placeholder="Поиск по номеру или имени…" value="' + esc(q) + '">' + ccFavOnlyBox() + '<span class="hint" id="ccCount">' + esc(ccCountLabel(arr.length, Math.min(list.length, CC_MAX_ROWS))) + '</span></div>';
     h += '<div class="actions">' +
       '<button type="button" class="btn small secondary" data-cc="locks-save" data-kind="variables" title="Запомнить ненулевые переменные">Save Lock Status</button>' +
       '<button type="button" class="btn small secondary" data-cc="locks-load" data-kind="variables" title="Снова применить сохранённые значения">Load Lock Status</button>' +
       '</div>';
-    h += '<div class="table-wrap scroll-320"><table class="grid"><thead><tr><th>ID: имя</th><th>Значение</th><th></th></tr></thead><tbody id="ccTbody">' + ccVarRows(list) + '</tbody></table></div>';
+    h += '<div class="table-wrap scroll-320"><table class="grid"><thead><tr><th>ID: имя</th><th>Значение</th><th></th><th></th></tr></thead><tbody id="ccTbody">' + ccVarRows(list) + '</tbody></table></div>';
     return h;
   }
 
@@ -4752,7 +5123,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     let h = '', found = false;
     for (const c of cls) {
       if (c.id === a.classId) found = true;
-      h += '<option value="' + esc(c.id) + '"' + (c.id === a.classId ? ' selected' : '') + '>' + esc(c.id) + ': ' + esc(c.name || '') + '</option>';
+      h += '<option value="' + esc(c.id) + '"' + (c.id === a.classId ? ' selected' : '') + '>' + esc(c.id) + ': ' + esc(OTLoc.label(c.name)) + '</option>';
     }
     if (!found) {
       if (a.classId != null) {
@@ -4771,8 +5142,9 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     for (const a of list.slice(0, CC_MAX_ROWS)) {
       h += '<div class="cc-item' + (a.id === sid ? ' sel' : '') + '" data-cc-sel="actor" data-id="' + esc(a.id) + '">' +
         '<input type="checkbox" data-cc="actor-party" data-id="' + esc(a.id) + '"' + (a.inParty ? ' checked' : '') + ' title="In team">' +
-        '<span class="cc-nm">' + esc(a.id) + ': ' + esc(a.name || '') + '</span>' +
+        '<span class="cc-nm" title="' + esc(OTLoc.title(a.name)) + '">' + esc(a.id) + ': ' + esc(OTLoc.label(a.name)) + '</span>' +
         (a.inParty ? '<span class="cc-cnt">в группе</span>' : '') +
+        ccFavBtn('actor:' + a.id) +
         '</div>';
     }
     return h;
@@ -4783,7 +5155,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
       return '<label class="field"><span>' + label + '</span><input type="' + type + '" data-cc="actor-field" data-id="' + esc(a.id) + '" data-field="' + field + '" value="' + esc(val == null ? '' : val) + '"></label>';
     }
     let h = '<div class="cc-side">';
-    h += '<div class="sub-head">Персонаж ' + esc(a.id) + '</div>';
+    h += '<div class="sub-head">Персонаж ' + esc(a.id) + ': ' + esc(OTLoc.label(a.name)) + '</div>';
     h += '<div class="fields-row">';
     h += fld('name', 'Name', 'text', a.name);
     h += fld('nickname', 'Nickname', 'text', a.nickname);
@@ -4811,9 +5183,9 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     const actors = (S.snap && S.snap.actors) || [];
     if (!actors.length) return '<p class="hint">В снимке нет персонажей.</p>';
     const q = S.q.actors || '';
-    const list = ccFilterArr(actors, q);
+    const list = ccFavFilter('actor', ccFilterArr(actors, q));
     const sel = ccActorSel();
-    let h = '<div class="search-row"><input type="text" id="ccSearch" placeholder="Поиск персонажа…" value="' + esc(q) + '"><span class="hint" id="ccCount">' + esc(ccCountLabel(actors.length, Math.min(list.length, CC_MAX_ROWS))) + '</span></div>';
+    let h = '<div class="search-row"><input type="text" id="ccSearch" placeholder="Поиск персонажа…" value="' + esc(q) + '">' + ccFavOnlyBox() + '<span class="hint" id="ccCount">' + esc(ccCountLabel(actors.length, Math.min(list.length, CC_MAX_ROWS))) + '</span></div>';
     h += '<div class="cc-panes"><div class="cc-list" id="ccList">' + ccActorRows(list) + '</div>' + ccActorSideHtml(sel) + '</div>';
     return h;
   }
@@ -4861,7 +5233,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     let h = '';
     for (const e of list.slice(0, CC_MAX_ROWS)) {
       h += '<div class="cc-item' + (e.id === sid ? ' sel' : '') + '" data-cc-sel="event" data-id="' + esc(e.id) + '">' +
-        '<span class="cc-nm">' + esc(e.id) + ': ' + esc(e.name || '') + '</span>' +
+        '<span class="cc-nm" title="' + esc(OTLoc.title(e.name)) + '">' + esc(e.id) + ': ' + esc(OTLoc.label(e.name)) + '</span>' +
         '<span class="cc-cnt">' + esc(e.x) + ',' + esc(e.y) + '</span></div>';
     }
     return h;
@@ -4881,11 +5253,11 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     for (const m of maps) {
       const isSel = m.id === cur;
       if (isSel) found = true;
-      h += '<option value="' + esc(m.id) + '"' + (isSel ? ' selected' : '') + '>' + esc(ccPad4(m.id)) + ': ' + esc(m.name || '') + '</option>';
+      h += '<option value="' + esc(m.id) + '"' + (isSel ? ' selected' : '') + '>' + esc(ccPad4(m.id)) + ': ' + esc(OTLoc.label(m.name)) + '</option>';
     }
-    if (!found && cur != null) h += '<option value="' + esc(cur) + '" selected>' + esc(ccPad4(cur)) + (s.mapName ? ': ' + esc(s.mapName) : '') + '</option>';
+    if (!found && cur != null) h += '<option value="' + esc(cur) + '" selected>' + esc(ccPad4(cur)) + (s.mapName ? ': ' + esc(OTLoc.label(s.mapName)) : '') + '</option>';
     h += '</select></label>';
-    h += '<span class="hint">Текущая карта:</span><b>' + esc(s.mapName || '—') + '</b>';
+    h += '<span class="hint">Текущая карта:</span><b title="' + esc(OTLoc.title(s.mapName)) + '">' + esc(OTLoc.label(s.mapName) || '—') + '</b>';
     h += '<span class="hint">Игрок:</span><b>' + esc(pl.x == null ? '?' : pl.x) + ', ' + esc(pl.y == null ? '?' : pl.y) + '</b>';
     h += '</div>';
 
@@ -4905,7 +5277,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
       '<label class="inline"><input type="checkbox" data-cc="enable" data-name="noclip"' + (s.flags && s.flags.noclip ? ' checked' : '') + '> Noclip</label>' +
       '</div>';
     h += '<div class="sub-head">Событие</div>';
-    if (ev) h += '<p class="hint">' + esc(ev.id) + ': ' + esc(ev.name || '') + ' — x: ' + esc(ev.x) + ', y: ' + esc(ev.y) + '</p>';
+    if (ev) h += '<p class="hint">' + esc(ev.id) + ': ' + esc(OTLoc.label(ev.name)) + ' — x: ' + esc(ev.x) + ', y: ' + esc(ev.y) + '</p>';
     else h += '<p class="hint">Выберите событие в списке слева.</p>';
     h += ccEventActionsHtml();
     h += '</div></div>';
@@ -4981,7 +5353,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     const d = info.data || {};
     const pages = Array.isArray(d.pages) ? d.pages : [];
     if (!pages.length) { h += '<p class="hint">У события нет страниц.</p>'; return h; }
-    h += '<p class="hint">' + esc(d.name || '') + (d.note ? ' · note: ' + esc(String(d.note).slice(0, 100)) : '') + ' · страниц: ' + pages.length +
+    h += '<p class="hint">' + esc(OTLoc.label(d.name) || '') + (d.note ? ' · note: ' + esc(String(d.note).slice(0, 100)) : '') + ' · страниц: ' + pages.length +
       ' · активная стр.: ' + (d.pageIndex != null && d.pageIndex >= 0 ? (d.pageIndex + 1) : '—') + (d.erased ? ' · СТЁРТО' : '') + '</p>';
     // Взаимодействие с событием (по его страницам: команды, self-switch, позиция)
     const ss0 = (pages[0] && pages[0].selfSwitches) || {};
@@ -5048,7 +5420,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     if (!list.length) return '<tr><td colspan="3" class="hint">Ничего не найдено.</td></tr>';
     let h = '';
     for (const e of list.slice(0, CC_MAX_ROWS)) {
-      h += '<tr><td>' + esc(e.id) + ': ' + esc(e.name || '') + '</td>' +
+      h += '<tr><td title="' + esc(OTLoc.title(e.name)) + '">' + esc(e.id) + ': ' + esc(OTLoc.label(e.name)) + '</td>' +
         '<td>' + esc(e.len == null ? '—' : e.len) + '</td>' +
         '<td><button type="button" class="btn small" data-cc="common-run" data-id="' + esc(e.id) + '">EvInterpreter</button></td></tr>';
     }
@@ -5258,6 +5630,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
 
   async function ccDo(act, args, opts) {
     const r = await ccAct(act, args, opts);
+    if (r && r.ok) S.hist.loaded = false; // история пополнилась
     await ccLoadState();
     if (!r.ok) ccRenderBody(true);
     return r;
@@ -5290,10 +5663,13 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
   function ccApplySnapshot(snap) {
     if (!snap || typeof snap !== 'object') return;
     const str = JSON.stringify(snap);
-    if (str === S.snapStr) return;
+    // Снимок мог не измениться, но подписи (локализация) нужно дослать.
+    if (str === S.snapStr) { ccLocSync(); return; }
     S.snap = snap;
     S.snapStr = str;
     if (!S.engine && snap.engine) { S.engine = String(snap.engine); ccRenderHead(); }
+    if (S.exe && (!OTLoc.exe || OTLoc.lang !== OTLoc.uiLang())) OTLoc.resetFor(S.exe);
+    ccLocSync();
     if (snap.god && typeof snap.god === 'object') {
       for (const m of ['hp', 'mp', 'tp']) {
         const g = snap.god[m];
@@ -5355,6 +5731,12 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     S.autosave = { enable: false, min: 5 };
     S.locks.switches.clear(); S.locks.variables.clear(); S.locks.items.clear();
     S.zoom = 16; S.follow = true; S.pending = false;
+    S.loc = { edit: '', msg: '' };
+    S.hist = { entries: [], snaps: [], loaded: false, busy: false, msg: '', diff: null };
+    S.presets.loaded = false; S.presets.msg = ''; S.presets.edit = '';
+    S.favOnly = false;
+    ccFavLoad();
+    if (exe) OTLoc.resetFor(exe); else OTLoc.resetFor('');
     ccMsg('');
     ccRenderHead();
     ccRenderBody(true);
@@ -5585,6 +5967,370 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     ccDo('actor.set', { id: id, field: field, v: v });
   }
 
+  // --- : действия вкладки «Локализация» ---
+  async function ccLocSave(orig) {
+    const lbl = qv('#ccLocLabel');
+    const dsc = qv('#ccLocDesc');
+    S.loc.edit = '';
+    try {
+      await OTLoc.setUser(S.exe, orig, lbl, dsc);
+      S.loc.msg = lbl ? 'Сохранено.' : 'Восстановлен оригинал.';
+    } catch (e) { S.loc.msg = 'Ошибка: ' + e.message; }
+    ccRenderBody(true);
+  }
+  async function ccLocReset(orig) {
+    try {
+      await OTLoc.resetUser(S.exe, orig);
+      S.loc.msg = 'Восстановлен оригинал: ' + orig;
+    } catch (e) { S.loc.msg = 'Ошибка: ' + e.message; }
+    ccRenderBody(true);
+  }
+  async function ccLocTranslate() {
+    const rows = ccLocNames();
+    const need = rows.filter(r => { const e = OTLoc.entry(r.name); return !e || !e.label; }).slice(0, 8);
+    if (!need.length) { S.loc.msg = 'Неизвестных имён нет — всё уже переведено словарём.'; ccRenderBody(true); return; }
+    S.loc.msg = '… перевод через движок (' + need.length + ')';
+    ccRenderBody(true);
+    try {
+      const r = await api('/api/varloc/translate', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ gameExe: S.exe, lang: OTLoc.uiLang(), engine: (CFG && CFG.engine) || 'google', names: need.map(x => ({ name: x.name, kind: x.kind })) })
+      });
+      if (r && r.entries) OTLoc._apply(r.entries);
+      S.loc.msg = (r && r.ok)
+        ? ('Переведено: ' + ((r.done || []).length) + ((r.errors && r.errors.length) ? ', ошибок: ' + r.errors.length : ''))
+        : ('Ошибка: ' + ((r && r.error) || 'движок недоступен'));
+    } catch (e) { S.loc.msg = 'Движок недоступен — показаны оригинальные имена (' + e.message + ')'; }
+    ccRenderBody(true);
+  }
+  async function ccLocExport() {
+    try {
+      const r = await api('/api/varloc/export?gameExe=' + encodeURIComponent(S.exe) + '&lang=' + encodeURIComponent(OTLoc.uiLang()));
+      const blob = new Blob([JSON.stringify(r, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'varloc-' + OTLoc.uiLang() + '.json';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+      S.loc.msg = 'Экспортировано записей: ' + Object.keys((r && r.entries) || {}).length;
+    } catch (e) { S.loc.msg = 'Ошибка экспорта: ' + e.message; }
+    ccRenderBody(true);
+  }
+  async function ccLocImportFile(file) {
+    if (!file) return;
+    try {
+      const txt = await file.text();
+      const doc = JSON.parse(txt);
+      const r = await api('/api/varloc/import', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ gameExe: S.exe, lang: OTLoc.uiLang(), data: doc })
+      });
+      if (r && r.entries) OTLoc._apply(r.entries);
+      S.loc.msg = (r && r.ok) ? ('Импортировано: ' + r.imported) : ('Ошибка: ' + ((r && r.error) || 'неверный файл'));
+    } catch (e) { S.loc.msg = 'Ошибка импорта: ' + e.message; }
+    ccRenderBody(true);
+  }
+
+  // --- : вкладка «История» — история изменений и снимки состояния ---
+  const CC_ACT_RU = {
+    'switch.set': 'Переключатель', 'var.set': 'Переменная', 'item.set': 'Количество предмета',
+    'item.gain': 'Добавить предмет', 'actor.set': 'Персонаж', 'actor.party': 'Состав группы',
+    'gold.set': 'Золото', 'gold.gain': 'Золото', 'map.tp': 'Телепорт игрока',
+    'map.tpEvent': 'Телепорт к событию', 'map.toggleAllSelfSwitch': 'Все Self-переключатели',
+    'map.toggleAllConditions': 'Все условия карты', 'common.run': 'Общее событие',
+    'scene.push': 'Экран', 'scene.pop': 'Закрыть экран', 'fix': 'Fix', 'enable': 'Переключатель',
+    'god': 'GodMode', 'quick': 'Quick', 'speed': 'Скорость', 'moveSpeedAdd': 'Скорость движения',
+    'expMult': 'Множитель опыта', 'fontSize': 'Размер шрифта', 'alwaysSpeedUp': 'Ускорение',
+    'autosave': 'Автосохранение', 'saveNow': 'Сохранение', 'saveRaw': 'SaveRaw', 'loadRaw': 'LoadRaw',
+    'lock.apply': 'Data Lock', 'lock.release': 'Снятие блокировки', 'doc.apply': 'DataEdit',
+    'lock.scan': 'Data Lock (сканер)', 'map.eventStart': 'Запуск события',
+    'map.eventSelfSwitch': 'Self-переключатель события', 'map.eventErase': 'Стереть событие',
+    'map.eventMove': 'Перемещение события', 'snapshot.restore': 'Восстановление снимка'
+  };
+  function ccHistTime(t) { try { return new Date(t).toLocaleString(); } catch (e) { return String(t); } }
+  function ccHistoryHtml() {
+    const h = S.hist;
+    let out = '<p class="hint">История изменений (действия читов) и снимки состояния игры. Восстановление ' +
+      'снимка записывает в игру сохранённые значения переменных, переключателей, золота и предметов ' +
+      'штатными командами движка — текущие значения этих полей будут перезаписаны.</p>';
+    out += '<div class="inline-form">' +
+      '<input type="text" id="ccHistName" placeholder="Название снимка" value="' + esc(S.hist.name || '') + '">' +
+      '<button type="button" class="btn small" data-cc="hist-snap">Сохранить снимок</button>' +
+      '<button type="button" class="btn small secondary" data-cc="hist-refresh">Обновить</button>' +
+      '<button type="button" class="btn small secondary" data-cc="hist-clear">Очистить историю</button>' +
+      '<button type="button" class="btn small secondary" data-cc="hist-export">Экспорт снимков</button>' +
+      '<button type="button" class="btn small secondary" data-cc="hist-import">Импорт</button>' +
+      '<input type="file" id="ccHistFile" accept=".json,application/json" hidden>' +
+      '<span class="hint">' + esc(h.msg || '') + '</span>' +
+      '</div>';
+    out += '<div class="sub-head">Снимки состояния (' + h.snaps.length + ')</div>';
+    if (h.diff && h.diff.diff) {
+      const df = h.diff.diff;
+      const bTitle = h.diff.b && h.diff.b.id === 'current' ? tr('Текущее состояние игры') : ((h.diff.b && h.diff.b.name) || '—');
+      const findNm = (arr, id) => { const x = (arr || []).find(y => Number(y.id) === Number(id)); return x && x.name ? OTLoc.label(x.name) : ''; };
+      const dfRow = (what, a, b) => '<tr><td>' + esc(what) + '</td><td>' + esc(typeof a === 'string' ? a : JSON.stringify(a)) + '</td><td>' + esc(typeof b === 'string' ? b : JSON.stringify(b)) + '</td></tr>';
+      out += '<div class="sub-block"><div class="sub-head">' + esc(tr('Сравнение снимка')) + ': «' + esc(h.diff.a.name) + '» ↔ ' + esc(bTitle) + ' · ' + esc(tr('различий')) + ': ' + df.total + '</div>';
+      if (!df.total) out += '<p class="hint">' + esc(tr('Различий нет.')) + '</p>';
+      else {
+        let rowsD = '';
+        if (df.gold) rowsD += dfRow(tr('Золото'), df.gold.a, df.gold.b);
+        for (const v of df.variables) rowsD += dfRow(tr('Переменная') + ' ' + v.id + (findNm(S.snap && S.snap.variables, v.id) ? ' (' + findNm(S.snap && S.snap.variables, v.id) + ')' : ''), v.a, v.b);
+        for (const v of df.switches) rowsD += dfRow(tr('Переключатель') + ' ' + v.id + (findNm(S.snap && S.snap.switches, v.id) ? ' (' + findNm(S.snap && S.snap.switches, v.id) + ')' : ''), v.a ? tr('вкл') : tr('выкл'), v.b ? tr('вкл') : tr('выкл'));
+        for (const v of df.items) rowsD += dfRow(tr('Предмет') + ' ' + v.id + (findNm(S.snap && S.snap.items, v.id) ? ' (' + findNm(S.snap && S.snap.items, v.id) + ')' : ''), v.a, v.b);
+        for (const v of df.weapons) rowsD += dfRow(tr('Оружие') + ' ' + v.id + (findNm(S.snap && S.snap.weapons, v.id) ? ' (' + findNm(S.snap && S.snap.weapons, v.id) + ')' : ''), v.a, v.b);
+        for (const v of df.armors) rowsD += dfRow(tr('Броня') + ' ' + v.id + (findNm(S.snap && S.snap.armors, v.id) ? ' (' + findNm(S.snap && S.snap.armors, v.id) + ')' : ''), v.a, v.b);
+        out += '<div class="table-wrap scroll-260"><table class="grid"><thead><tr><th>' + esc(tr('Что')) + '</th><th>' + esc(tr('Было')) + '</th><th>' + esc(tr('Стало')) + '</th></tr></thead><tbody>' + rowsD + '</tbody></table></div>';
+      }
+      out += '<div class="inline-form"><button type="button" class="btn small secondary" data-cc="hist-diff-close">' + esc(tr('Закрыть')) + '</button></div></div>';
+    }
+    if (!h.snaps.length) out += '<p class="hint">Снимков нет. Нажмите «Сохранить снимок».</p>';
+    else {
+      out += '<div class="table-wrap scroll-260"><table class="grid"><thead><tr><th>Название</th><th>Когда</th><th>Состав</th><th></th></tr></thead><tbody>';
+      for (const s of h.snaps) {
+        const c = s.counts || {};
+        out += '<tr><td>' + esc(s.name) + '</td><td class="hint">' + esc(ccHistTime(s.t)) + '</td>' +
+          '<td class="hint">' + tr('перем') + ': ' + (c.variables || 0) + ' · ' + tr('перекл') + ': ' + (c.switches || 0) + ' · ' + tr('предм') + ': ' + (c.items || 0) + ' · ' + tr('оруж') + ': ' + (c.weapons || 0) + ' · ' + tr('броня') + ': ' + (c.armors || 0) + '</td>' +
+          '<td><button type="button" class="btn small secondary" data-cc="hist-diff" data-id="' + esc(s.id) + '" title="' + esc(tr('Сравнить снимок с текущим состоянием игры')) + '">' + esc(tr('Сравнить с игрой')) + '</button> ' +
+          '<button type="button" class="btn small secondary" data-cc="hist-restore" data-id="' + esc(s.id) + '" data-name="' + esc(s.name) + '">Восстановить</button> ' +
+          '<button type="button" class="btn small secondary" data-cc="hist-del" data-id="' + esc(s.id) + '">Удалить</button></td></tr>';
+      }
+      out += '</tbody></table></div>';
+    }
+    out += '<div class="sub-head">История изменений (' + h.entries.length + ')</div>';
+    if (!h.entries.length) out += '<p class="hint">Записей нет.</p>';
+    else {
+      out += '<div class="table-wrap scroll-320"><table class="grid"><thead><tr><th>Время</th><th>Действие</th><th>Аргументы</th><th>Результат</th></tr></thead><tbody>';
+      for (const e of h.entries.slice(0, 200)) {
+        const nm = CC_ACT_RU[e.act] || e.act;
+        let argTxt = '';
+        try {
+          argTxt = Object.keys(e.args || {}).map(k => k + '=' + (e.args[k] && typeof e.args[k] === 'object' ? JSON.stringify(e.args[k]) : String(e.args[k]))).join(' ');
+        } catch (er) { argTxt = ''; }
+        out += '<tr><td class="hint">' + esc(ccHistTime(e.t)) + '</td><td>' + esc(nm) + '</td>' +
+          '<td class="hint" title="' + esc(argTxt) + '">' + esc(argTxt.slice(0, 160)) + '</td>' +
+          '<td>' + (e.ok ? esc(String(e.result || 'ok').slice(0, 80)) : '<span class="cc-bad">' + esc(e.error || 'ошибка') + '</span>') + '</td></tr>';
+      }
+      out += '</tbody></table></div>';
+    }
+    return out;
+  }
+  async function ccHistLoad() {
+    if (!S.exe || S.hist.busy) return;
+    S.hist.busy = true;
+    try {
+      const r = await api('/api/cheat/history?gameExe=' + encodeURIComponent(S.exe));
+      if (r && r.ok) { S.hist.entries = r.entries || []; S.hist.snaps = r.snaps || []; S.hist.loaded = true; }
+    } catch (e) { S.hist.msg = 'История недоступна: ' + e.message; }
+    S.hist.busy = false;
+    if (S.tab === 'history' && ccCanRerender()) ccRenderBody(true);
+  }
+  async function ccHistSave() {
+    const nm = qv('#ccHistName');
+    S.hist.name = nm;
+    S.hist.msg = '… снимок';
+    ccRenderBody(true);
+    try {
+      const r = await api('/api/cheat/snapshot', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gameExe: S.exe, name: nm }) });
+      S.hist.msg = r && r.ok ? ('Снимок сохранён: ' + r.name) : ('Ошибка: ' + ((r && r.error) || 'снимок не создан'));
+    } catch (e) { S.hist.msg = 'Ошибка: ' + e.message; }
+    S.hist.loaded = false;
+    await ccHistLoad();
+  }
+  async function ccHistRestore(id, name) {
+    if (!id) return;
+    if (typeof window.confirm === 'function' && !window.confirm(tr('Восстановить снимок') + ' «' + name + '»? ' + tr('Текущие значения переменных, переключателей, золота и предметов будут перезаписаны.'))) return;
+    S.hist.msg = '… восстановление';
+    ccRenderBody(true);
+    try {
+      const r = await api('/api/cheat/snapshot/restore', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gameExe: S.exe, id: id }) });
+      S.hist.msg = r && r.ok
+        ? ('Восстановлено команд: ' + r.applied + ' / ' + r.total)
+        : ('Ошибка восстановления: ' + ((r && r.error) || ((r && r.errors && r.errors[0]) || 'нет ответа')));
+      if (r && r.ok) await ccLoadState();
+    } catch (e) { S.hist.msg = 'Ошибка: ' + e.message; }
+    S.hist.loaded = false;
+    await ccHistLoad();
+  }
+  async function ccHistDel(id) {
+    try {
+      await api('/api/cheat/snapshot/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gameExe: S.exe, id: id }) });
+      S.hist.msg = 'Снимок удалён.';
+    } catch (e) { S.hist.msg = 'Ошибка: ' + e.message; }
+    S.hist.loaded = false;
+    await ccHistLoad();
+  }
+  async function ccHistClear() {
+    if (typeof window.confirm === 'function' && !window.confirm(tr('Очистить историю и снимки этой игры?'))) return;
+    try {
+      await api('/api/cheat/history/clear', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gameExe: S.exe }) });
+      S.hist.msg = 'История очищена.';
+    } catch (e) { S.hist.msg = 'Ошибка: ' + e.message; }
+    S.hist.loaded = false;
+    await ccHistLoad();
+  }
+  async function ccHistExport() {
+    try {
+      const r = await api('/api/cheat/snapshot/export?gameExe=' + encodeURIComponent(S.exe));
+      const blob = new Blob([JSON.stringify(r, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'cheat-snapshots.json';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+      S.hist.msg = 'Экспортировано: ' + ((r && r.snaps) ? r.snaps.length : 0) + ' снимков.';
+    } catch (e) { S.hist.msg = 'Ошибка экспорта: ' + e.message; }
+    ccRenderBody(true);
+  }
+  async function ccHistImportFile(file) {
+    if (!file) return;
+    try {
+      const doc = JSON.parse(await file.text());
+      const r = await api('/api/cheat/snapshot/import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gameExe: S.exe, data: doc }) });
+      S.hist.msg = r && r.ok ? ('Импортировано снимков: ' + r.imported) : ('Ошибка: ' + ((r && r.error) || 'неверный файл'));
+    } catch (e) { S.hist.msg = 'Ошибка импорта: ' + e.message; }
+    S.hist.loaded = false;
+    await ccHistLoad();
+  }
+  // : сравнение снимка с текущим состоянием игры (POST snapshot/diff).
+  async function ccHistDiff(id) {
+    if (!id) return;
+    S.hist.msg = tr('… сравнение');
+    ccRenderBody(true);
+    try {
+      const r = await api('/api/cheat/snapshot/diff', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gameExe: S.exe, id: id }) });
+      if (r && r.ok) {
+        S.hist.diff = { a: r.a, b: r.b, diff: r.diff };
+        S.hist.msg = tr('Различий: ') + (r.diff && r.diff.total != null ? r.diff.total : 0);
+      } else {
+        S.hist.msg = tr('Ошибка сравнения: ') + ((r && r.error) || 'нет ответа');
+      }
+    } catch (e) { S.hist.msg = tr('Ошибка: ') + e.message; }
+    ccRenderBody(true);
+  }
+
+  // --- : вкладка «Пресеты» — пользовательские пресеты читов ---
+  // Хранилище: data/cheats/presets.json (server/cheatpresets.js). Применение
+  // проверяет движок и привязку к игре и пишет файл читов cheats.put.
+  function ccPresetsHtml() {
+    const P = S.presets;
+    const curEng = ccKind() === 'rgss' ? 'rgss' : 'mv';
+    const editing = P.edit ? (P.list.find(p => p.id === P.edit) || null) : null;
+    let h = '<p class="hint">' + esc(tr('Свои наборы команд читов: название, движок и команды (по одной в строке). Применение проверяет движок игры и записывает файл читов — хук игры подхватит его за пару секунд. Пресет чужого движка или другой игры не применяется.')) + '</p>';
+    h += '<div class="fields-row">' +
+      '<label class="field"><span>' + esc(tr('Название пресета')) + '</span><input type="text" id="ccPresetName" value="' + esc(editing ? editing.name : '') + '"></label>' +
+      '<label class="field"><span>' + esc(tr('Движок')) + '</span><select id="ccPresetEngine">' + ['mv', 'rgss', 'renpy'].map(e => '<option value="' + e + '"' + ((editing ? editing.engine : curEng) === e ? ' selected' : '') + '>' + e + '</option>').join('') + '</select></label>' +
+      '<label class="field"><span>' + esc(tr('Категория')) + '</span><input type="text" id="ccPresetCat" value="' + esc(editing ? editing.category : '') + '"></label>' +
+      '</div>' +
+      '<label class="field wide"><span>' + esc(tr('Описание')) + '</span><input type="text" id="ccPresetDesc" value="' + esc(editing ? editing.desc : '') + '"></label>' +
+      '<label class="field wide"><span>' + esc(tr('Команды (по одной в строке)')) + '</span><textarea id="ccPresetCmds" rows="4">' + esc(editing ? (editing.commands || []).join('\n') : '') + '</textarea></label>';
+    h += '<div class="inline-form">' +
+      '<button type="button" class="btn small" data-cc="preset-save">' + esc(editing ? tr('Сохранить пресет') : tr('Создать пресет')) + '</button>' +
+      (editing ? '<button type="button" class="btn small secondary" data-cc="preset-cancel">' + esc(tr('Отмена')) + '</button>' : '') +
+      '<button type="button" class="btn small secondary" data-cc="preset-export">' + esc(tr('Экспорт')) + '</button>' +
+      '<button type="button" class="btn small secondary" data-cc="preset-import">' + esc(tr('Импорт')) + '</button>' +
+      '<input type="file" id="ccPresetFile" accept=".json,application/json" hidden>' +
+      '<span class="hint">' + esc(P.msg || '') + '</span></div>';
+    h += '<div class="sub-head">' + esc(tr('Мои пресеты')) + ' (' + P.list.length + ')</div>';
+    if (!P.list.length) h += '<p class="hint">' + esc(tr('Пресетов нет. Заполните форму и нажмите «Создать пресет».')) + '</p>';
+    else {
+      h += '<div class="table-wrap scroll-260"><table class="grid"><thead><tr><th>' + esc(tr('Название')) + '</th><th>' + esc(tr('Движок')) + '</th><th>' + esc(tr('Категория')) + '</th><th>' + esc(tr('Команд')) + '</th><th></th></tr></thead><tbody>';
+      for (const p of P.list) {
+        const compat = p.compatible !== false;
+        h += '<tr><td>' + (p.fav ? '★ ' : '') + esc(p.name) + (p.desc ? '<div class="hint">' + esc(p.desc) + '</div>' : '') +
+          (p.enabled === 0 ? ' <span class="hint">(' + esc(tr('отключён')) + ')</span>' : '') +
+          (!compat ? ' <span class="hint">(' + esc(tr('другой движок')) + ')</span>' : '') + '</td>' +
+          '<td>' + esc(p.engine) + '</td><td class="hint">' + esc(p.category || '—') + '</td><td>' + esc((p.commands || []).length) + '</td>' +
+          '<td><button type="button" class="btn small" data-cc="preset-apply" data-id="' + esc(p.id) + '" data-name="' + esc(p.name) + '">' + esc(tr('Применить')) + '</button> ' +
+          '<button type="button" class="btn small secondary" data-cc="preset-fav" data-id="' + esc(p.id) + '" data-v="' + (p.fav ? 0 : 1) + '">' + (p.fav ? '★' : '☆') + '</button> ' +
+          '<button type="button" class="btn small secondary" data-cc="preset-edit" data-id="' + esc(p.id) + '">' + esc(tr('Правка')) + '</button> ' +
+          '<button type="button" class="btn small secondary" data-cc="preset-del" data-id="' + esc(p.id) + '" data-name="' + esc(p.name) + '">' + esc(tr('Удалить')) + '</button></td></tr>';
+      }
+      h += '</tbody></table></div>';
+    }
+    return h;
+  }
+  async function ccPresetsLoad() {
+    if (!S.exe) return;
+    try {
+      const r = await api('/api/cheat/presets?gameExe=' + encodeURIComponent(S.exe));
+      S.presets.list = (r && r.presets) || [];
+      S.presets.loaded = true;
+    } catch (e) { S.presets.msg = tr('Пресеты недоступны: ') + e.message; }
+    if (S.tab === 'presets') ccRenderBody(true);
+  }
+  async function ccPresetSave() {
+    const name = qv('#ccPresetName').trim();
+    const engine = qv('#ccPresetEngine') || 'mv';
+    const category = qv('#ccPresetCat').trim();
+    const desc = qv('#ccPresetDesc').trim();
+    const commands = String(qv('#ccPresetCmds') || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    if (!name) { S.presets.msg = tr('Введите название пресета.'); ccRenderBody(true); return; }
+    if (!commands.length) { S.presets.msg = tr('Добавьте хотя бы одну команду.'); ccRenderBody(true); return; }
+    const body = { name: name, engine: engine, category: category, desc: desc, commands: commands };
+    if (S.presets.edit) body.id = S.presets.edit;
+    try {
+      const r = await api('/api/cheat/presets', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      if (r && r.ok) { S.presets.msg = tr('Пресет сохранён: ') + r.preset.name; S.presets.edit = ''; }
+      else S.presets.msg = tr('Ошибка: ') + ((r && r.error) || '?');
+    } catch (e) { S.presets.msg = tr('Ошибка: ') + e.message; }
+    S.presets.loaded = false;
+    await ccPresetsLoad();
+  }
+  async function ccPresetApply(id, name) {
+    if (!id) return;
+    if (typeof window.confirm === 'function' && !window.confirm(tr('Применить пресет') + ' «' + name + '»? ' + tr('Команды будут записаны в файл читов игры и применятся хуком.'))) return;
+    S.presets.msg = tr('… применение');
+    ccRenderBody(true);
+    try {
+      const r = await api('/api/cheat/presets/apply', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gameExe: S.exe, id: id }) });
+      S.presets.msg = (r && r.ok) ? (tr('Пресет применён, команд: ') + ((r.commands || []).length)) : (tr('Ошибка: ') + ((r && r.error) || '?'));
+    } catch (e) { S.presets.msg = tr('Ошибка: ') + e.message; }
+    ccRenderBody(true);
+  }
+  async function ccPresetMeta(id, patch) {
+    try {
+      const body = Object.assign({ id: id }, patch || {});
+      const r = await api('/api/cheat/presets', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      if (r && r.ok) S.presets.msg = tr('Сохранено.');
+      else S.presets.msg = tr('Ошибка: ') + ((r && r.error) || '?');
+    } catch (e) { S.presets.msg = tr('Ошибка: ') + e.message; }
+    S.presets.loaded = false;
+    await ccPresetsLoad();
+  }
+  async function ccPresetDel(id, name) {
+    if (!id) return;
+    if (typeof window.confirm === 'function' && !window.confirm(tr('Удалить пресет') + ' «' + name + '»?')) return;
+    try {
+      await api('/api/cheat/presets/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: id }) });
+      S.presets.msg = tr('Пресет удалён.');
+    } catch (e) { S.presets.msg = tr('Ошибка: ') + e.message; }
+    S.presets.loaded = false;
+    await ccPresetsLoad();
+  }
+  async function ccPresetExport() {
+    try {
+      const r = await api('/api/cheat/presets/export');
+      const blob = new Blob([JSON.stringify(r, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'cheat-presets.json';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+      S.presets.msg = tr('Экспортировано пресетов: ') + ((r && r.presets) ? r.presets.length : 0);
+    } catch (e) { S.presets.msg = tr('Ошибка экспорта: ') + e.message; }
+    ccRenderBody(true);
+  }
+  async function ccPresetImportFile(file) {
+    if (!file) return;
+    try {
+      const doc = JSON.parse(await file.text());
+      const r = await api('/api/cheat/presets/import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data: doc }) });
+      S.presets.msg = (r && r.ok) ? (tr('Импортировано пресетов: ') + r.imported) : (tr('Ошибка: ') + ((r && r.error) || tr('неверный файл')));
+    } catch (e) { S.presets.msg = tr('Ошибка импорта: ') + e.message; }
+    S.presets.loaded = false;
+    await ccPresetsLoad();
+  }
+
   // --- делегирование событий внутри #ccBody ---
   function ccOnClick(ev) {
     const t = ev.target;
@@ -5647,6 +6393,31 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
       case 'locks-load': ccLocksLoad(el.dataset.kind); break;
       case 'scan-search': ccScanSearch(qv('#ccScanVal')); break;
       case 'scan-clear': ccDo('lock.scanRelease', {}); break;
+      case 'loc-edit': S.loc.edit = el.dataset.orig || ''; S.loc.msg = ''; ccRenderBody(true); break;
+      case 'loc-cancel': S.loc.edit = ''; ccRenderBody(true); break;
+      case 'loc-save': ccLocSave(el.dataset.orig); break;
+      case 'loc-reset': ccLocReset(el.dataset.orig); break;
+      case 'loc-tr': ccLocTranslate(); break;
+      case 'loc-export': ccLocExport(); break;
+      case 'loc-import': { const f = $('#ccLocFile'); if (f) f.click(); break; }
+      case 'hist-snap': ccHistSave(); break;
+      case 'hist-refresh': S.hist.loaded = false; S.hist.msg = ''; ccHistLoad(); break;
+      case 'hist-clear': ccHistClear(); break;
+      case 'hist-restore': ccHistRestore(el.dataset.id, el.dataset.name || ''); break;
+      case 'hist-del': ccHistDel(el.dataset.id); break;
+      case 'hist-export': ccHistExport(); break;
+      case 'hist-import': { const f = $('#ccHistFile'); if (f) f.click(); break; }
+      case 'hist-diff': ccHistDiff(el.dataset.id); break;
+      case 'hist-diff-close': S.hist.diff = null; S.hist.msg = ''; ccRenderBody(true); break;
+      case 'fav': ccFavToggle(el.dataset.key); break;
+      case 'preset-save': ccPresetSave(); break;
+      case 'preset-apply': ccPresetApply(el.dataset.id, el.dataset.name || ''); break;
+      case 'preset-fav': ccPresetMeta(el.dataset.id, { fav: el.dataset.v === '1' ? 1 : 0 }); break;
+      case 'preset-edit': S.presets.edit = el.dataset.id || ''; S.presets.msg = ''; ccRenderBody(true); break;
+      case 'preset-cancel': S.presets.edit = ''; ccRenderBody(true); break;
+      case 'preset-del': ccPresetDel(el.dataset.id, el.dataset.name || ''); break;
+      case 'preset-export': ccPresetExport(); break;
+      case 'preset-import': { const f = $('#ccPresetFile'); if (f) f.click(); break; }
       case 'var-set': {
         const tr = el.closest('tr');
         const inp = tr && tr.querySelector('input[data-cc="var-val"]');
@@ -5664,7 +6435,8 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
       case 'map-tp': {
         const x = ccInt(qv('#ccTpX')), y = ccInt(qv('#ccTpY'));
         if (isNaN(x) || isNaN(y)) { ccMsg('Координаты: целые числа.', true); break; }
-        ccDo('map.tp', { x: x, y: y });
+        const mid = (S.sel.map != null) ? Number(S.sel.map) : (S.snap && S.snap.mapId != null ? Number(S.snap.mapId) : null);
+        ccDo('map.tp', { x: x, y: y, mapId: (mid && isFinite(mid)) ? mid : undefined });
         break;
       }
       case 'map-tog-self': ccDo('map.toggleAllSelfSwitch', {}); break;
@@ -5723,6 +6495,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
       case 'doc-which': S.doc.which = el.value; break;
       case 'follow': S.follow = !!el.checked; ccDrawMapEx(); break;
       case 'item-lock': break; /* локальные локи — обработка в ccOnClickItemLock */
+      case 'fav-only': S.favOnly = !!el.checked; ccRenderBody(true); break;
       default: break;
     }
   }
@@ -5768,8 +6541,20 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
   body.addEventListener('click', ccOnClick);
   body.addEventListener('change', ccOnChange);
   body.addEventListener('change', ccOnItemLock);
+  body.addEventListener('change', ev => {
+    if (ev.target && ev.target.id === 'ccLocFile') { ccLocImportFile(ev.target.files && ev.target.files[0]); ev.target.value = ''; }
+    if (ev.target && ev.target.id === 'ccHistFile') { ccHistImportFile(ev.target.files && ev.target.files[0]); ev.target.value = ''; }
+    if (ev.target && ev.target.id === 'ccPresetFile') { ccPresetImportFile(ev.target.files && ev.target.files[0]); ev.target.value = ''; }
+  });
   body.addEventListener('input', ccOnInput);
   body.addEventListener('keydown', ccOnKey);
+  // : обновление подписей (словарь/движок/смена языка) — перерисовать панель,
+  // не мешая активному полю правки.
+  OTLoc.onChange(() => {
+    if (!S.snap) return;
+    if (S.tab === 'loc' && S.loc && S.loc.edit) return;
+    if (ccCanRerender()) ccRenderBody(true); else S.pending = true;
+  });
   body.addEventListener('mousedown', () => { S.ptrAt = Date.now(); });
   body.addEventListener('focusout', () => {
     if (!S.pending) return;

@@ -26,6 +26,29 @@ assert.ok(store.get().text === 'Следующая строка', 'пустой 
 store.clear();
 assert.ok(store.get().text === null, 'clear очистил хранилище');
 
+// --- 1b. OverlayStore с файлом: состояние переживает пересоздание ---
+{
+  const ofile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mto-ov-')), 'overlay.json');
+  const s1 = new OverlayStore(ofile);
+  s1.setVisible(false);
+  s1.push('Персистентная строка', 'C:\\\\g\\\\A.exe');
+  const s2 = new OverlayStore(ofile);
+  assert.strictEqual(s2.get().text, 'Персистентная строка', 'строка загружена с диска');
+  assert.strictEqual(s2.get().gameExe, 'C:\\\\g\\\\A.exe');
+  assert.strictEqual(s2.visible, false, 'видимость сохранена');
+  s2.toggle();
+  assert.strictEqual(new OverlayStore(ofile).visible, true, 'toggle сохранён');
+  s2.clear();
+  assert.strictEqual(new OverlayStore(ofile).get().text, null, 'clear сохранён');
+  // Длинный текст усечён (защита от гигантских строк).
+  const big = 'x'.repeat(20000);
+  s2.push(big);
+  assert.ok(new OverlayStore(ofile).get().text.length <= 8192, 'длинный текст усечён');
+  // Битый файл — чистое состояние, без падения.
+  fs.writeFileSync(ofile, '{ broken', 'utf8');
+  assert.deepStrictEqual(new OverlayStore(ofile).get(), { text: null, t: 0, gameExe: '' });
+}
+
 // --- 2. Швы в хуках: все три движка читают OT_OVERLAY и шлют push ---
 const mvHook = fs.readFileSync(path.join(ROOT, 'hooks', 'mv', 'ot_hook.js'), 'utf8');
 assert.ok(mvHook.includes('OT_OVERLAY'), 'MV-хук читает OT_OVERLAY');

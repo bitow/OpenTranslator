@@ -30,6 +30,29 @@ store2.set('', 'Аня', 'X');
 store2.set('', 'Аня input', 'Y');
 assert.strictEqual(store2.apply('Аня input', store2.get('')), 'Y', 'длинный термин приоритетнее');
 
+// Границы слов: словесный термин не трогает часть слова; CJK — подстрока.
+const store3 = new GlossaryStore(fs.mkdtempSync(path.join(os.tmpdir(), 'mto-gl3-')));
+store3.set('', 'тест', 'ТЕСТ');
+assert.strictEqual(store3.apply('тестовый тест и тест.', store3.get('')), 'тестовый ТЕСТ и ТЕСТ.', 'границы слов');
+assert.strictEqual(store3.apply('тестовый', store3.get('')), 'тестовый', 'часть слова не заменяется');
+store3.set('', 'テスト', 'тест');
+assert.strictEqual(store3.apply('テストです', store3.get('')), 'тестです', 'CJK — подстрока');
+assert.strictEqual(store3.apply('тестовый', { 'тест': 'X' }, { whole: false }), 'Xовый', 'whole:false — прежний режим');
+// Кэш чтения: внешняя правка файла подхватывается (mtime/size).
+const gfile = store3.fileFor('');
+fs.writeFileSync(gfile, JSON.stringify({ 'кот': 'КОТ' }), 'utf8');
+assert.strictEqual(store3.apply('кот и котёнок', store3.get('')), 'КОТ и котёнок', 'внешняя правка файла видна');
+// importDoc/exportDoc (юнит).
+const im = store3.importDoc('', { terms: { 'дом': 'ДОМ', '': 'x', 'n': 5 } });
+assert.strictEqual(im.ok, true);
+assert.strictEqual(im.imported, 2);
+assert.strictEqual(store3.getOwn('')['дом'], 'ДОМ');
+assert.strictEqual(store3.getOwn('')['n'], '5');
+assert.strictEqual(store3.importDoc('', { foo: { nested: 1 } }).ok, false, 'объекты-значения отклонены');
+const ex3 = store3.exportDoc('');
+assert.strictEqual(ex3.version, 1);
+assert.strictEqual(ex3.terms['дом'], 'ДОМ');
+
 // --- 2-3. API + авто-применение в translateForGame ---
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mto-gl-api-'));
 const mockFetch = async (url) => {
@@ -112,6 +135,22 @@ app.server.on('listening', async () => {
     r = await req(port, 'GET', '/api/glossary?gameExe=' + encodeURIComponent(exe));
     assert.deepStrictEqual(r.json.game, {});
     assert.deepStrictEqual(r.json.global, { テスト: 'тест' }, 'global не тронут');
+
+    // Экспорт/импорт глоссария через API.
+    r = await req(port, 'GET', '/api/glossary/export');
+    assert.strictEqual(r.json.version, 1);
+    assert.strictEqual(r.json.terms['テスト'], 'тест');
+    r = await req(port, 'POST', '/api/glossary/import', { terms: { 'メニュー': 'меню', '': 'x' } });
+    assert.strictEqual(r.code, 200, JSON.stringify(r.json));
+    assert.strictEqual(r.json.imported, 1);
+    assert.strictEqual(r.json.global['メニュー'], 'меню');
+    r = await req(port, 'POST', '/api/glossary/import', { gameExe: exe, data: { terms: { 'テスト': 'ТЕСТ-ИГРА' } } });
+    assert.strictEqual(r.json.game['テスト'], 'ТЕСТ-ИГРА');
+    r = await req(port, 'POST', '/api/glossary/import', {});
+    assert.strictEqual(r.code, 400);
+    r = await req(port, 'GET', '/api/glossary/export?gameExe=' + encodeURIComponent(exe));
+    assert.strictEqual(r.json.scope, exe);
+    assert.strictEqual(r.json.terms['テスト'], 'ТЕСТ-ИГРА');
 
     // Пакетная замена в кэше (аналог nounOverrideBatchReplace). Кэш хранит
     // СЫРОЙ вывод движка («[RUS]テストです») — ищем в нём, а не в

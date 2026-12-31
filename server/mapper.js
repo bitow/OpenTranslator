@@ -370,6 +370,45 @@ class Mapper {
     return b ? cloneBinding(b) : null;
   }
 
+  // Конфликты привязок: одна и та же клавиша (с модификаторами), кнопка
+  // геймпада (в рамках одного устройства device) или ось назначены
+  // нескольким действиям. Возвращает [{type, value, actions:[...]}].
+  // Хуки при срабатывании применяют первое действие по порядку таблицы,
+  // поэтому конфликт — повод показать предупреждение в UI.
+  conflicts() {
+    const byToken = new Map();
+    const add = (token, type, value, action) => {
+      let cur = byToken.get(token);
+      if (!cur) { cur = { type: type, value: value, actions: [] }; byToken.set(token, cur); }
+      if (cur.actions.indexOf(action) < 0) cur.actions.push(action);
+    };
+    for (const action of Object.keys(this.data)) {
+      if (RESERVED_KEYS[action]) continue;
+      const b = this.data[action];
+      if (!b || typeof b !== 'object') continue;
+      if (b.key) {
+        const mods = Array.isArray(b.modifiers) && b.modifiers.length ? b.modifiers.join('+') : '';
+        const val = mods ? mods + '+' + b.key : b.key;
+        add('key|' + val, 'key', val, action);
+      }
+      if (b.gamepad !== '' && b.gamepad !== undefined && b.gamepad !== null) {
+        const dev = b.device || '';
+        add('pad|' + dev + '|' + b.gamepad, 'gamepad', (dev ? dev + ':' : '') + String(b.gamepad), action);
+      }
+      if (Array.isArray(b.axes)) {
+        const dev = b.device || '';
+        for (const ax of b.axes) {
+          if (!ax) continue;
+          add('axis|' + dev + '|' + ax.index + '|' + ax.sign, 'axis',
+            (dev ? dev + ':' : '') + 'axis' + ax.index + (ax.sign < 0 ? '-' : '+'), action);
+        }
+      }
+    }
+    const out = [];
+    for (const c of byToken.values()) if (c.actions.length > 1) out.push(c);
+    return out;
+  }
+
   // Создать/обновить привязку (частично: меняем только переданные поля;
   // undefined/null = «не трогать», '' / [] / '' для threshold = «очистить»).
   // Бросаем на невалидный action/key/gamepad/axes/modifiers/threshold/device —

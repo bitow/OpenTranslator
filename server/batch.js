@@ -30,6 +30,12 @@ const scn = require('./scn');
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
+// Опции очереди по умолчанию: enqueue() сбрасывает их к дефолтам на
+// каждый запуск — раньше opts (launch, limit, concurrency) протекали
+// из одного /api/batch/start в следующий.
+const DEFAULT_OPTS = { launch: true, limit: 40, maxStrings: 1000, helloTimeoutMs: 15000 };
+const MAX_FINISHED_ITEMS = 100; // сколько завершённых позиций храним в статусе
+
 // Оригинал — CJK (хирагана/катакана/канзи). Уже переведённое (кириллица)
 // не шлём: фанпаки с RU в базе .ks/.json иначе «перевода» не найдут.
 const CJK = /[぀-ヿ㐀-䶿一-鿿豈-﫿]/;
@@ -269,8 +275,37 @@ class BatchRunner {
     this.deps = deps || {};
     this.items = [];          // очередь игр
     this.running = false;
+    this.stopRequested = false;
     this.hellos = new Map();  // normExe → ts hook-hello (реестр сервера)
-    this.opts = { launch: true, limit: 40, maxStrings: 1000, helloTimeoutMs: 15000 };
+    this.opts = Object.assign({}, DEFAULT_OPTS);
+  }
+
+  // Оставить в очереди не больше MAX_FINISHED_ITEMS завершённых позиций
+  // (длинные сессии с сотнями игр не копят статус без предела).
+  prune() {
+    const fin = this.items.filter(i => i.status !== 'queued' && i.status !== 'running');
+    if (fin.length <= MAX_FINISHED_ITEMS) return 0;
+    const drop = new Set(fin.slice(0, fin.length - MAX_FINISHED_ITEMS));
+    this.items = this.items.filter(i => !drop.has(i));
+    return drop.size;
+  }
+
+  // Отмена очереди: текущая игра доходит до ближайшей границы шага и
+  // останавливается (status 'stopped'), ждущие — сразу 'cancelled'.
+  stop() {
+    this.stopRequested = true;
+    let cancelled = 0;
+    for (const it of this.items) {
+      if (it.status === 'queued') { it.status = 'cancelled'; cancelled++; }
+    }
+    return { ok: true, stopping: this.running, cancelled: cancelled };
+  }
+
+  // Очистить завершённые/отменённые позиции из статуса.
+  clear() {
+    const before = this.items.length;
+    this.items = this.items.filter(i => i.status === 'queued' || i.status === 'running');
+    return { ok: true, removed: before - this.items.length };
   }
 
   // Вызывается эндпоинтом /api/hook/hello: игра поздоровалась.
@@ -281,6 +316,9 @@ class BatchRunner {
   // Поставить игры в очередь и запустить обработку в фоне.
   // games: [exe-строка | {exe, name?, engine?}].
   enqueue(games, opts) {
+    // Опции — на этот запуск: дефолты + переданные (раньше накапливались).
+    this.opts = Object.assign({}, DEFAULT_OPTS);
+    this.stopRequested = false;
     if (opts) {
       for (const k of Object.keys(opts)) {
         // '__proto__'/constructor из JSON-тела не должны менять прототип opts.
@@ -288,6 +326,7 @@ class BatchRunner {
         if (opts[k] !== undefined && opts[k] !== null) this.opts[k] = opts[k];
       }
     }
+    this.prune();
     let added = 0;
     for (const g of Array.isArray(games) ? games : []) {
       const exe = typeof g === 'string' ? g : (g && g.exe);
@@ -324,6 +363,7 @@ class BatchRunner {
 
   async loop() {
     for (; ;) {
+      if (this.stopRequested) return;
       const item = this.items.find(i => i.status === 'queued');
       if (!item) return;
       await this.processItem(item);
@@ -335,6 +375,7 @@ class BatchRunner {
     const cur = this.items.find(i => i.status === 'running');
     return {
       running: this.running,
+      stopping: this.stopRequested,
       current: cur ? { exe: cur.exe, name: cur.name, step: cur.step } : null,
       items: this.items.map(i => ({
         exe: i.exe, name: i.name, engine: i.engine, status: i.status, step: i.step,
@@ -456,6 +497,16 @@ class BatchRunner {
 
   async processItem(item) {
     const d = this.deps;
+    // Граница шага после stop(): текущая игра останавливается чисто
+    // (status 'stopped'), а не продолжает до конца очереди.
+    const cancelled = () => {
+      if (!this.stopRequested) return false;
+      item.status = 'stopped';
+      item.step = '';
+      item.finishedAt = Date.now();
+      return true;
+    };
+    if (this.stopRequested) { item.status = 'cancelled'; item.finishedAt = Date.now(); return; }
     item.status = 'running';
     item.step = '';
     item.startedAt = Date.now();
@@ -469,24 +520,29 @@ class BatchRunner {
         const dst = d.backupSaves(exe);
         item.steps.backup = dst ? { ok: true, dir: dst } : { ok: true, note: 'сейвов нет' };
       } catch (e) { item.steps.backup = { error: String(e && e.message || e) }; }
+      if (cancelled()) return;
 
       // 2. Хуки движка (те же детекты, что в /api/launch).
       item.step = 'hooks';
       try { item.steps.hooks = d.installHooks(exe); }
       catch (e) { item.steps.hooks = { error: String(e && e.message || e) }; }
+      if (cancelled()) return;
 
       // 3. Импорт документа ManualTransFile*.json → кэш trs (без движка).
       item.step = 'doc';
       try { item.steps.doc = { imported: d.importTrsDoc(exe) || 0 }; }
       catch (e) { item.steps.doc = { error: String(e && e.message || e) }; }
+      if (cancelled()) return;
 
       // 4. Пред-перевод (прогрев кэша) — ДО запуска: игра откроется
       //    с готовыми переводами, хук не ждёт движок на первых репликах.
       item.step = 'translate';
       try { item.steps.translate = await this.pretranslate(item); }
       catch (e) { item.steps.translate = { error: String(e && e.message || e) }; }
+      if (cancelled()) return;
 
       // 5. Запуск через launchGame с env-мостом (OT_BRIDGE) — опция.
+      if (cancelled()) return;
       let launched = false;
       if (this.opts.launch !== false) {
         item.step = 'launch';
@@ -497,8 +553,8 @@ class BatchRunner {
           launched = !!pid;
         } catch (e) { item.steps.launch = { error: String(e && e.message || e) }; }
 
-        // 6. Ожидание hook-hello (таймаут не фатален — продолжаем).
-        if (launched) {
+      // 6. Ожидание hook-hello (таймаут не фатален — продолжаем).
+        if (launched && !cancelled()) {
           item.step = 'hello';
           const ok = await this.waitHello(exe, item.startedAt);
           item.steps.hello = ok ? { ok: true } : { ok: false, note: 'таймаут hook-hello' };
