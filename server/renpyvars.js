@@ -58,18 +58,21 @@ class RenpyVars {
     this.seq = 0;
   }
 
-  _game(gameExe) {
-    const key = String(gameExe || '');
+  _game(gameExe, create) {
+    const key = String(gameExe || '').trim();
     let g = this.games.get(key);
     if (!g) {
-      // не плодим записи для случайных gameExe — держим не
-      // больше 64 игр, вытесняя самые старые (по updatedAt/polledAt).
+      // : GET/опрос незнакомой игры не должен создавать запись и вытеснять
+      // чужую очередь; при создании вытесняем сначала игры без очереди.
+      if (create === false) return null;
       if (this.games.size >= 64) {
-        let oldestKey = null, oldestT = Infinity;
+        let victim = null, victimT = Infinity, emptyVictim = null, emptyT = Infinity;
         for (const [k, v] of this.games) {
           const t = Math.max(v.updatedAt || 0, v.polledAt || 0);
-          if (t < oldestT) { oldestT = t; oldestKey = k; }
+          if ((!v.queue || !v.queue.length) && t < emptyT) { emptyT = t; emptyVictim = k; }
+          if (t < victimT) { victimT = t; victim = k; }
         }
+        const oldestKey = emptyVictim !== null ? emptyVictim : victim;
         if (oldestKey !== null) {
           const old = this.games.get(oldestKey);
           if (old) for (const c of old.queue) this.byId.delete(c.id);
@@ -104,6 +107,7 @@ class RenpyVars {
     if (!gameExe) return { ok: false, error: 'нужен gameExe' };
     const g = this._game(gameExe);
     this._prune(g);
+    if (g.queue.length >= MAX_QUEUE) return { ok: false, error: 'очередь команд переполнена (' + MAX_QUEUE + ')' };
     const id = this._nextId();
     const full = Object.assign({ id: id, createdAt: Date.now(), deliveredAt: 0 }, cmd);
     g.queue.push(full);
@@ -119,6 +123,9 @@ class RenpyVars {
     if (bad) return { ok: false, error: bad };
     const p = payload || {};
     if (p.delta !== undefined && p.delta !== null) {
+      // : ровно одно из value/delta; '' и boolean — не число.
+      if (p.value !== undefined) return { ok: false, error: 'нужно что-то одно: value или delta' };
+      if (p.delta === '' || typeof p.delta === 'boolean') return { ok: false, error: 'delta должен быть числом' };
       const d = Number(p.delta);
       if (!isFinite(d)) return { ok: false, error: 'delta должен быть числом' };
       const op = d < 0 ? 'dec' : 'inc';
@@ -146,7 +153,8 @@ class RenpyVars {
   // GET /api/renpy/commands?gameExe=...: забрать команды. Первый раз —
   // pending; повторно — только если прошло REDELIVER_MS без результата.
   takeCommands(gameExe) {
-    const g = this._game(gameExe);
+    const g = this._game(gameExe, false);
+    if (!g) return [];
     this._prune(g);
     const now = Date.now();
     g.polledAt = now;
@@ -226,7 +234,10 @@ class RenpyVars {
 
   // GET /api/renpy/vars?gameExe=...
   snapshotFor(gameExe) {
-    const g = this._game(gameExe);
+    const g = this._game(gameExe, false);
+    if (!g) {
+      return { ok: true, gameExe: String(gameExe || '').trim(), vars: {}, count: 0, updatedAt: null, ageMs: null, online: false, pending: 0, results: {}, lastResult: null };
+    }
     const now = Date.now();
     const results = {};
     for (const r of g.results) results[r.id] = r;

@@ -24,10 +24,13 @@ function normExe(exe) {
 }
 
 const DEFAULTS = {
-  maxResults: 50,      // храним последние 50 результатов
+  // 0.86: 50 -> 200. Восстановление снимка ставит пачку из RESTORE_CHUNK (80)
+  // команд сразу; при потолке 50 первые результаты вытеснялись до того, как
+  // их прочитают, и восстановление ложно падало по таймауту.
+  maxResults: 200,     // храним последние 200 результатов
   maxQueue: 100,       // максимум команд в очереди на игру
   maxCodeLen: 200000,  // максимум символов кода одной команды (снимки читов большие)
-  maxResultLen: 400000, // максимум символов JSON-результата (снимок читов ~100 КБ)
+  maxResultLen: 2000000, // 0.87/T-07: максимум символов JSON-результата (снимок MCenter большой игры: 4000 перем. ≈ 275 КБ, 20000 ≈ 0,9 МБ; прежние 400000 рвали снимок игры на 5000 перем.+перекл.)
   maxErrorLen: 2000,   // максимум символов текста ошибки
   maxPoll: 20,         // максимум команд за один опрос хука
   ttlMs: 60000         // : неотданная команда старше TTL выбрасывается
@@ -74,7 +77,17 @@ class EvalMvQueue {
     }
     const key = normExe(gameExe);
     let q = this.queues.get(key);
-    if (!q) { q = []; this.queues.set(key, q); }
+    if (!q) {
+      // : пустые/протухшие очереди не копим; не больше 200 игр в памяти.
+      if (this.queues.size >= 200) {
+        const nw = Date.now();
+        for (const [k2, q2] of this.queues) {
+          if (!q2.length || q2.every(c => (nw - c.t) > this.ttlMs)) this.queues.delete(k2);
+        }
+        while (this.queues.size >= 200) { this.queues.delete(this.queues.keys().next().value); }
+      }
+      q = []; this.queues.set(key, q);
+    }
     // : протухшие команды (хук не отвечал) не должны забивать очередь.
     {
       const now = Date.now();
@@ -101,9 +114,15 @@ class EvalMvQueue {
       while (this.sent.size > 500) { const f = this.sent.keys().next().value; this.sent.delete(f); }
     }
     if (!q || !q.length) return [];
-    const take = q.splice(0, this.maxPoll);
-    for (const c of take) this.sent.set(c.id, { gameExe: gameExe, t: Date.now() });
-    if (!q.length) this.queues.delete(key);
+    // : неотданные команды старше TTL выбрасываем и при опросе (раньше
+    // протухшая команда исполнялась в игре после таймаута ожидания).
+    const nowP = Date.now();
+    const live = q.filter(c => (nowP - c.t) <= this.ttlMs);
+    if (!live.length) { this.queues.delete(key); return []; }
+    const take = live.slice(0, this.maxPoll);
+    const rest = live.slice(this.maxPoll);
+    for (const c of take) this.sent.set(c.id, { gameExe: gameExe, t: nowP });
+    if (rest.length) this.queues.set(key, rest); else this.queues.delete(key);
     return take.map(c => ({ id: c.id, code: c.code }));
   }
 
@@ -149,7 +168,7 @@ class EvalMvQueue {
 
 // ============================================================
 // Каталог читов MV/MZ (mvlang-меню). Поля сверены с реальными
-// rpg_objects.js (MV) и rmmz_objects.js (MZ):
+// rpg_objects.js (MV) и rmmz_objects.js (MZ) (номера строк сверены с живыми играми):
 //   _through / setThrough      — Game_CharacterBase (MV 6276/6771, MZ 6967/7475)
 //   ConfigManager.alwaysDash   — rpg_managers.js 468 / rmmz_managers.js 431
 //   _moveSpeed (база 4)        — Game_CharacterBase.initialize

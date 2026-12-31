@@ -13,8 +13,8 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-// Название игры по умолчанию: имя папки-родителя exe («Impurities-0.2.1-pc»
-// → «Impurities-0.2.1-pc»), а не «Game.exe». Служебные папки (www/game/data/
+// Название игры по умолчанию: имя папки-родителя exe («DemoGame-0.2.1-pc»
+// → «DemoGame-0.2.1-pc»), а не «Game.exe». Служебные папки (www/game/data/
 // bin/app) — берём имя папки выше, иначе basename exe.
 function libraryDefaultName(exe) {
   const parts = String(exe || '').replace(/[\\/]+/g, '/').split('/').filter(Boolean);

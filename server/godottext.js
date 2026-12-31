@@ -1055,7 +1055,9 @@ function rsccDecode(buf) {
   const chunkSize = buf.readUInt32LE(8);
   const total = buf.readUInt32LE(12);
   if (!chunkSize || chunkSize > (1 << 24)) throw new Error("rscc: неверный chunkSize");
-  const n = Math.ceil(total / chunkSize);
+  // : Godot пишет/читает bc = floor(total/chunkSize) + 1 блоков (последний
+  // может быть пустым при total кратно chunkSize).
+  const n = Math.floor(total / chunkSize) + 1;
   const headLen = 16 + 4 * n;
   if (headLen > buf.length) throw new Error("rscc: обрезан заголовок");
   if (typeof zlib.zstdDecompressSync !== "function") throw new Error("zstd недоступен в Node " + process.version);
@@ -1092,11 +1094,11 @@ function rsrcToRscc(rsrc, meta) {
     b.writeBigUInt64LE(BigInt(v - 4), pos);
   }
   const payload = b.slice(4);
-  const n = Math.max(1, Math.ceil(payload.length / chunkSize));
+  const n = Math.floor(payload.length / chunkSize) + 1; // : как FileAccessCompressed Godot
   const chunks = [];
   for (let i = 0; i < n; i++) {
     const part = payload.slice(i * chunkSize, (i + 1) * chunkSize);
-    chunks.push(part.length ? zlib.zstdCompressSync(part) : Buffer.alloc(0));
+    chunks.push(zlib.zstdCompressSync(part)); // пустой хвостовой блок — валидный zstd-фрейм
   }
   const head = Buffer.alloc(16 + 4 * n);
   head.write("RSCC", 0, "latin1");

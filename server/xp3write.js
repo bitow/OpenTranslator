@@ -178,17 +178,22 @@ function buildXp3(entries, opts) {
 // existingBuf — буфер существующего patch.xp3 или null/undefined.
 function mergePatchXp3(existingBuf, entries) {
   const base = [];
+  let arc = null;
   if (existingBuf && existingBuf.length) {
     try {
       const { openXp3 } = require('./xp3');
-      const arc = openXp3(existingBuf);
-      const override = new Set(entries.map(e => String(e.name).toLowerCase()));
-      for (const n of arc.names()) {
-        if (override.has(n.toLowerCase())) continue;
-        base.push({ name: n, data: arc.read(n) });
-      }
+      arc = openXp3(existingBuf);
     } catch (e) {
-      // Существующий архив нечитаем — пишем только новые записи.
+      arc = null; // архив не читается (не XP3/битый) — пишем только новые записи
+    }
+  }
+  if (arc) {
+    const override = new Set(entries.map(e => String(e.name).toLowerCase()));
+    for (const n of arc.names()) {
+      if (override.has(n.toLowerCase())) continue;
+      // : ошибку чтения базовой записи не глотаем — иначе в patch.xp3
+      // попадёт часть файлов игры и игра сломается молча.
+      base.push({ name: n, data: arc.read(n) });
     }
   }
   return base.concat(entries);

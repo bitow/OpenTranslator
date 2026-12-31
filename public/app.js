@@ -712,6 +712,8 @@ const uiZoomRange = $('#setUiZoom');
 if (uiZoomRange) uiZoomRange.addEventListener('input', () => applyUiZoom(uiZoomRange.value, true));
 
 $('#btnSave').addEventListener('click', async () => {
+  if (!CFG) return; // : конфиг ещё не пришёл — не читаем CFG.port
+  try {
   const patch = {
     fromLang: $('#setFrom').value,
     toLang: $('#setTo').value,
@@ -735,6 +737,7 @@ $('#btnSave').addEventListener('click', async () => {
   await loadConfig();
   $('#saveMsg').textContent = 'Сохранено (порт применится после перезапуска).';
   setTimeout(() => { $('#saveMsg').textContent = ''; }, 4000);
+  } catch (e) { $('#saveMsg').textContent = 'Ошибка сохранения: ' + ((e && e.message) || e); }
 });
 
 // Перезапуск сервера из UI: сервер отвечает и поднимает новый процесс;
@@ -922,6 +925,7 @@ function selectGame(g) {
   selectedGame = g;
   try { localStorage.setItem('ot.selectedGame', g.id); } catch (e) { /* не критично */ }
   $$('#libTable tbody tr, #libCards .lib-card').forEach(tr => tr.classList.toggle('sel', tr.dataset.gameId === g.id));
+  const sg = $('#sideGame'); if (sg) { sg.textContent = g.name || g.exe || '—'; sg.title = g.exe || ''; } // 0.86: шапка «Выбранная игра» была статичной
   $('#trsDocGame').textContent = g.name;
   $('#trsDocGameExe').textContent = g.exe;
   $('#cheatGame').textContent = g.name;   // : карточка «Читы»
@@ -945,6 +949,7 @@ function clearSelectedGame() {
   selectedGame = null;
   try { localStorage.removeItem('ot.selectedGame'); } catch (e) { /* не критично */ }
   $$('#libTable tbody tr, #libCards .lib-card').forEach(tr => tr.classList.remove('sel'));
+  const sg = $('#sideGame'); if (sg) { sg.textContent = 'не выбрана'; sg.title = ''; } // 0.86: шапка «Выбранная игра»
   $('#trsDocGame').textContent = 'не выбрана';
   $('#trsDocGameExe').textContent = '';
   $('#cheatGame').textContent = 'не выбрана';
@@ -1021,7 +1026,7 @@ async function libClick(ev) {
   }
   if (rb) {
     // Подтверждение удаления (общая галочка в настройках — config.confirmDelete).
-    if (CFG.confirmDelete !== false) {
+    if (!CFG || CFG.confirmDelete !== false) {
       const rmId = rb.dataset.remove;
       const gm = (libAllGames || libGames || []).find(x => x && x.id === rmId);
       const okDel = await otConfirm('Удалить игру из библиотеки' + (gm && gm.name ? ': «' + gm.name + '»' : '') + '?\nЗапись удаляется из библиотеки; файлы игры и кэш переводов остаются.', 'Удалить', 'Удаление игры');
@@ -1831,6 +1836,11 @@ async function refreshSession() {
     $('#trCalling').textContent = s.calling;
     $('#stSession').textContent = s.active ? 'идёт' : 'остановлена';
     $('#stCalling').textContent = s.calling;
+    // 0.86: шапка (sideState/sideSession) раньше была статичной — кнопка
+    // «Начать перевод» в шапке ничего не делала.
+    const ss = $('#sideState'); if (ss) ss.textContent = s.active ? 'идёт' : 'остановлена';
+    const sb = $('#sideSession');
+    if (sb) sb.textContent = s.active ? 'Остановить' : 'Начать перевод';
     const tbody = $('#logTable tbody');
     tbody.innerHTML = (s.logTail || []).map(e =>
       '<tr><td>' + new Date(e.t).toLocaleTimeString() + '</td><td>' + esc((e.text || '').slice(0, 80)) +
@@ -1844,11 +1854,23 @@ async function refreshSession() {
   }
 }
 
-$('#btnSession').addEventListener('click', async () => {
-  const s = await api('/api/session');
-  await api('/api/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: s.active ? 'stop' : 'start' }) });
-  refreshSession();
-});
+let sessionBusy = false;
+async function toggleSession() {
+  // : один запрос за раз (раньше быстрый двойной клик запускал два POST start).
+  if (sessionBusy) return;
+  sessionBusy = true;
+  try {
+    const s = await api('/api/session');
+    await api('/api/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: s.active ? 'stop' : 'start' }) });
+    refreshSession();
+  } catch (e) {
+    const cs = $('#connState');
+    if (cs) { cs.textContent = 'ошибка сессии: ' + ((e && e.message) || e); cs.className = 'conn bad'; }
+  } finally { sessionBusy = false; }
+}
+$('#btnSession').addEventListener('click', toggleSession);
+// 0.86: кнопка «Начать перевод» в шапке (#sideSession) была без обработчика.
+$('#sideSession').addEventListener('click', toggleSession);
 
 // ---------- оверлей-«плашка» ----------
 // Открывает маленькое окно-попап с последней переведённой строкой
@@ -1858,11 +1880,41 @@ $('#btnSession').addEventListener('click', async () => {
 // 'OpenTranslator Overlay', а реальный TOPMOST крепит tools/overlay-topmost.ps1
 // (см. hooks/overlay/README.md).
 function openOverlay() {
-  window.open('/overlay.html', 'ot-overlay',
-    'width=560,height=200,menubar=no,toolbar=no,location=no,status=no,scrollbars=no');
+  // 0.86: позиция/размер окна оверлея запоминаются (data/overlay.json, geo)
+  // и восстанавливаются при следующем открытии; если сохранённая позиция
+  // вышла за текущий экран — прижимаем к его границам.
+  let feat = 'width=560,height=200,menubar=no,toolbar=no,location=no,status=no,scrollbars=no';
+  try {
+    const g = awaitOverlayGeo();
+    if (g) feat = 'left=' + g.x + ',top=' + g.y + ',width=' + g.w + ',height=' + g.h +
+      ',menubar=no,toolbar=no,location=no,status=no,scrollbars=no';
+  } catch (e) { /* нет геометрии — дефолт */ }
+  window.open('/overlay.html', 'ot-overlay', feat);
   // Закрепить окно поверх всех окон (Windows): POST /api/overlay/topmost.
   setTimeout(() => { api('/api/overlay/topmost', { method: 'POST' }).catch(() => {}); }, 700);
 }
+// Синхронное чтение сохранённой геометрии невозможно (fetch асинхронен), поэтому
+// держим последнюю известную геометрию в памяти (её обновляет overlay.html).
+let overlayGeoCache = null;
+function loadOverlayGeo() {
+  api('/api/overlay/geometry').then(r => { overlayGeoCache = (r && r.geo) || null; }).catch(() => {});
+}
+function awaitOverlayGeo() {
+  const g = overlayGeoCache;
+  if (!g) return null;
+  try {
+    const sw = Math.max(1, window.screen && window.screen.availWidth || 1920);
+    const sh = Math.max(1, window.screen && window.screen.availHeight || 1080);
+    const sl = (window.screen && window.screen.availLeft) || 0;
+    const st = (window.screen && window.screen.availTop) || 0;
+    const w = Math.max(240, Math.min(g.w, sw));
+    const h = Math.max(80, Math.min(g.h, sh));
+    const x = Math.max(sl, Math.min(g.x, sl + sw - w));
+    const y = Math.max(st, Math.min(g.y, st + sh - h));
+    return { x: x, y: y, w: w, h: h };
+  } catch (e) { return null; }
+}
+loadOverlayGeo();
 $('#btnOverlay').addEventListener('click', openOverlay);
 
 // ---------- горячие клавиши UI ----------
@@ -1930,6 +1982,8 @@ $('#manualForm').addEventListener('submit', async ev => {
 let mapperActions = [];    // каталог действий [{id, title}]
 let mapperBindings = {};   // действие -> { key, modifiers?, gamepad?, threshold?, axes?, device? }
 let mapperConflicts = [];  // конфликты привязок (сервер: Mapper.conflicts())
+let mapperChecked = false; // 0.86: проверка конфликтов выполнена (успешный GET /api/mapper)
+let mapperCheckError = ''; // 0.86: ошибка проверки — «конфликтов нет» не показываем
 let mapperDevices = [];    // handle-конфиги устройств с сервера (mapping.devices)
 let mapperRecording = null; // { action, field: 'key'|'gamepad'|'axes' } — что пишем сейчас
 let mapperModalOpen = false;
@@ -1937,6 +1991,11 @@ let mapperModalCapture = null; // { kind:'button'|'axis', button?, index?, sign?
 let mapperModalTimer = null;
 let mapperPadTimer = null;
 let mapperSeenLive = {};   // id устройств, уже отправленных addDevice на сервер
+// 0.87/T-06: профиль маппера по играм. mapperProfileExe = '' — общая таблица;
+// иначе exe игры — правки идут в её профиль (сервер создаёт его при первой
+// записи копией общей таблицы).
+let mapperProfileExe = '';
+let mapperProfiles = [];   // [{ key, name, exe }] — профили игр с сервера
 const MAPPER_DEVICES_LS = 'ot.mapper.devices'; // локальный кэш handle-конфигов
 const MAPPER_MODIFIER_CODES = /^(Shift|Control|Alt|Meta)(Left|Right)$/;
 
@@ -2061,15 +2120,64 @@ function mapperTouchDevice(p) {
 }
 
 async function loadMapper() {
-  const r = await api('/api/mapper');
-  mapperActions = r.actions || [];
-  mapperBindings = r.mappings || {};
-  mapperDevices = r.devices || [];
-  mapperConflicts = r.conflicts || [];
+  try {
+    const r = await api(mapperUrl());
+    mapperActions = r.actions || [];
+    mapperBindings = r.mappings || {};
+    mapperDevices = r.devices || [];
+    mapperConflicts = r.conflicts || [];
+    mapperProfiles = r.profiles || [];
+    mapperChecked = true;
+    mapperCheckError = '';
+  } catch (e) {
+    mapperChecked = false;
+    mapperCheckError = String(e && e.message || e);
+  }
   for (const d of mapperDevices) mapperRememberDevice(d);
   renderMapper();
   renderMapperDevices();
+  renderMapperProfile();
   if (mapperModalOpen) renderMapperModalDevices();
+}
+
+// 0.87/T-06: профиль маппера по играм — URL и тело запроса с gameExe.
+function mapperUrl() {
+  return mapperProfileExe ? ('/api/mapper?gameExe=' + encodeURIComponent(mapperProfileExe)) : '/api/mapper';
+}
+function mapperReqBody(obj) {
+  const out = Object.assign({}, obj || {});
+  if (mapperProfileExe) out.gameExe = mapperProfileExe;
+  return out;
+}
+
+// Селект «Профиль»: общая таблица + профили игр + выбранная в Библиотеке игра.
+function renderMapperProfile() {
+  const sel = $('#mapProfile');
+  if (!sel) return;
+  const cur = mapperProfileExe;
+  const lower = s => String(s || '').toLowerCase();
+  const opts = [{ v: '', t: 'Общий (все игры)' }];
+  const seen = {};
+  for (const p of (mapperProfiles || [])) {
+    if (!p || !p.exe) continue;
+    opts.push({ v: p.exe, t: p.name || p.exe });
+    seen[lower(p.exe)] = 1;
+  }
+  if (selectedGame && selectedGame.exe && !seen[lower(selectedGame.exe)]) {
+    opts.push({ v: selectedGame.exe, t: 'Игра: ' + (selectedGame.name || selectedGame.exe) });
+    seen[lower(selectedGame.exe)] = 1;
+  }
+  if (cur && !seen[lower(cur)]) opts.push({ v: cur, t: cur });
+  sel.innerHTML = '';
+  for (const o of opts) {
+    const el = document.createElement('option');
+    el.value = o.v;
+    el.textContent = o.t;
+    sel.appendChild(el);
+  }
+  sel.value = cur;
+  const del = $('#btnMapProfileDel');
+  if (del) del.hidden = !cur;
 }
 
 function renderMapper() {
@@ -2094,13 +2202,28 @@ function renderMapper() {
   }
   // : предупреждение о конфликтах привязок (одна клавиша/кнопка/ось
   // назначена нескольким действиям — хук сработает только первое).
+  // 0.86: у каждого конфликта — кнопка «Убрать <действие>» (снимает привязку
+  // и повторно проверяет конфликты); если проверка не выполнилась, так и
+  // говорим (пустой список = «конфликтов нет» только после успешной проверки).
   const cEl = $('#mapperConflicts');
   if (cEl) {
-    if (!mapperConflicts.length) cEl.textContent = '';
-    else {
+    if (mapperCheckError) {
+      cEl.innerHTML = '<span style="color:var(--bad)">' + esc(tr('Проверка конфликтов не выполнена:') + ' ' + mapperCheckError) + '</span>';
+    } else if (!mapperChecked) {
+      cEl.textContent = tr('Проверка конфликтов не выполнялась.');
+    } else if (!mapperConflicts.length) {
+      cEl.textContent = '';
+    } else {
       const typeRu = { key: 'клавиша', gamepad: 'кнопка', axis: 'ось' };
-      cEl.innerHTML = '<span style="color:var(--bad)">Конфликты привязок: ' + mapperConflicts.map(c =>
-        esc((typeRu[c.type] || c.type) + ' ' + c.value + ' → ' + c.actions.join(', '))).join('; ') + '</span>';
+      const actTitle = (id) => { const a = mapperActions.find(x => x.id === id); return a ? a.title : id; };
+      let html = '<span style="color:var(--bad)">' + esc(tr('Конфликты привязок:')) + '</span> ';
+      html += mapperConflicts.map((c, ci) => {
+        const acts = (c.actions || []).map(id =>
+          '<button type="button" class="btn small secondary" data-mapclear="' + esc(id) + '" title="' + esc(tr('Убрать привязку чтобы устранить конфликт')) + '">' +
+          esc(tr('Убрать')) + ': ' + esc(actTitle(id)) + '</button>').join(' ');
+        return '<div class="hint" data-conflict="' + ci + '">' + esc((typeRu[c.type] || c.type) + ' ' + c.value + ' → ' + (c.actions || []).join(', ')) + ' ' + acts + '</div>';
+      }).join('');
+      cEl.innerHTML = html;
     }
   }
 }
@@ -2174,16 +2297,19 @@ function mapperMsg(text) {
 }
 
 // Клик по клетке — начать запись привязки (повторный клик отменяет).
-$('#mapperTable').addEventListener('click', ev => {
-  const clr = ev.target.closest('button[data-mapclear]');
+// 0.86: делегирование перенесено с #mapperTable на document — кнопки
+// «Убрать» у конфликтов (#mapperConflicts) лежат ВНЕ таблицы, и раньше
+// клик по ним не срабатывал (обработчик был только на таблице).
+document.addEventListener('click', ev => {
+  const clr = ev.target.closest && ev.target.closest('button[data-mapclear]');
   if (clr) {
     mapperRecording = null;
     api('/api/mapper', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+      body: JSON.stringify(mapperReqBody({
         action: clr.dataset.mapclear,
         key: '', gamepad: '', modifiers: [], axes: [], threshold: '', device: ''
-      })
+      }))
     }).then(() => { mapperMsg('Привязка очищена'); loadMapper(); }).catch(e => mapperMsg('ошибка: ' + e.message));
     return;
   }
@@ -2226,7 +2352,7 @@ document.addEventListener('keydown', ev => {
   mapperRecording = null;
   api('/api/mapper', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action: rec.action, key: code, modifiers: mods })
+    body: JSON.stringify(mapperReqBody({ action: rec.action, key: code, modifiers: mods }))
   }).then(() => {
     mapperMsg('Клавиша ' + (mods.length ? mods.join('+') + '+' : '') + mapperKeyLabel(code) + ' записана');
     loadMapper();
@@ -2257,7 +2383,7 @@ function mapperPadWatch() {
             const handle = mapperDeviceHandleById(p.id) || '';
             api('/api/mapper', {
               method: 'POST', headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ action: rec.action, gamepad: String(i), threshold: 0.5, device: handle })
+              body: JSON.stringify(mapperReqBody({ action: rec.action, gamepad: String(i), threshold: 0.5, device: handle }))
             }).then(() => { mapperMsg('Кнопка геймпада ' + i + ' записана'); loadMapper(); })
               .catch(e => mapperMsg('ошибка: ' + e.message));
             return;
@@ -2277,11 +2403,11 @@ function mapperPadWatch() {
             const handle = mapperDeviceHandleById(p.id) || '';
             api('/api/mapper', {
               method: 'POST', headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
+              body: JSON.stringify(mapperReqBody({
                 action: rec.action,
                 axes: [{ index: a, sign: sign, threshold: 0.6 }],
                 device: handle
-              })
+              }))
             }).then(() => { mapperMsg('Ось ' + a + (sign < 0 ? ' −' : ' +') + ' записана'); loadMapper(); })
               .catch(e => mapperMsg('ошибка: ' + e.message));
             return;
@@ -2408,7 +2534,7 @@ $('#btnMapperModalSave').addEventListener('click', () => {
   }
   api('/api/mapper', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body)
+    body: JSON.stringify(mapperReqBody(body))
   }).then(() => {
     mapperMsg(cap.kind === 'button' ? ('Кнопка ' + cap.button + ' привязана') : ('Ось ' + cap.index + (cap.sign < 0 ? '−' : '+') + ' привязана'));
     closeMapperModal();
@@ -2441,8 +2567,29 @@ window.addEventListener('gamepaddisconnected', () => {
 $('#btnMapperReset').addEventListener('click', () => {
   api('/api/mapper', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ reset: true })
-  }).then(() => { mapperMsg('Дефолты восстановлены'); loadMapper(); }).catch(e => mapperMsg('ошибка: ' + e.message));
+    body: JSON.stringify(mapperReqBody({ reset: true }))
+  }).then(() => {
+    mapperMsg(mapperProfileExe ? 'Профиль игры сброшен к дефолтам' : 'Дефолты восстановлены');
+    loadMapper();
+  }).catch(e => mapperMsg('ошибка: ' + e.message));
+});
+
+// 0.87/T-06: выбор профиля (общий / игра) и удаление профиля игры.
+$('#mapProfile').addEventListener('change', ev => {
+  mapperProfileExe = ev.target.value || '';
+  mapperMsg(mapperProfileExe ? 'Профиль игры: ' + mapperProfileExe.split('\\').pop() : 'Общая таблица привязок');
+  loadMapper().catch(() => { /* сервер не отвечает */ });
+});
+$('#btnMapProfileDel').addEventListener('click', () => {
+  if (!mapperProfileExe) return;
+  api('/api/mapper', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ gameExe: mapperProfileExe, removeProfile: true })
+  }).then(() => {
+    mapperMsg('Профиль игры удалён — используется общая таблица');
+    mapperProfileExe = '';
+    loadMapper();
+  }).catch(e => mapperMsg('ошибка: ' + e.message));
 });
 
 // Грузим таблицу при открытии вкладки «Настройки».
@@ -3812,6 +3959,7 @@ async function fmLoad(dir) {
   fmRenderList();
   const crumb = (r.rootName || tr('игра')) + (FM.dir ? ' / ' + FM.dir.split('/').join(' / ') : ' / ' + tr('корень'));
   fmStatus(crumb + ' · ' + FM.entries.length + ' ' + tr('эл.'));
+  fmLoadBackups();
 }
 
 function fmItemHtml(e, path) {
@@ -4068,6 +4216,81 @@ $('#btnFmDownload').addEventListener('click', () => {
 });
 $('#btnFmRename').addEventListener('click', fmRename);
 $('#btnFmDelete').addEventListener('click', fmDelete);
+// 0.86: копирование файла и восстановление из .otbak / корзины (UI к уже
+// существовавшим API /api/fm/copy, restore-backup, restore-trash).
+async function fmCopy() {
+  if (!FM.file) { fmLog('Файл не выбран.', true); return; }
+  const to = window.prompt('Копировать в (путь внутри папки игры):', FM.file + '.copy');
+  if (!to || !to.trim()) return;
+  try {
+    const r = await fmCall('/api/fm/copy', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ gameExe: FM.gameExe, from: FM.file, to: to.trim() })
+    });
+    fmLog('Скопировано: ' + r.from + ' → ' + r.to + ' (' + fmtSize(r.size) + ')');
+    await fmLoad(FM.dir);
+  } catch (e) { fmLog('Ошибка копирования: ' + e.message, true); }
+}
+async function fmRestoreBackup(file) {
+  const f = file || FM.file;
+  if (!f) { fmLog('Файл не выбран.', true); return; }
+  if (!window.confirm('Восстановить ' + f + ' из резервной копии .otbak? Текущее содержимое файла будет заменено.')) return;
+  try {
+    const r = await fmCall('/api/fm/restore-backup', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ gameExe: FM.gameExe, file: f })
+    });
+    fmLog('Восстановлено из .otbak: ' + r.file + ' (' + fmtSize(r.size) + ')');
+    if (FM.file === f) { await fmOpen(f); } else { await fmLoad(FM.dir); }
+    await fmLoadBackups();
+  } catch (e) { fmLog('Ошибка восстановления: ' + e.message, true); }
+}
+async function fmRestoreTrash(name) {
+  if (!name) return;
+  try {
+    const r = await fmCall('/api/fm/restore-trash', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ gameExe: FM.gameExe, file: name })
+    });
+    fmLog('Восстановлено из корзины: ' + r.restoredTo);
+    await fmLoad(FM.dir);
+    await fmLoadBackups();
+  } catch (e) { fmLog('Ошибка восстановления из корзины: ' + e.message, true); }
+}
+async function fmLoadBackups() {
+  const el = $('#fmBackups'), msg = $('#fmBackupsMsg');
+  if (!el || !FM.gameExe) return;
+  const exe = FM.gameExe;
+  try {
+    const r = await fmCall('/api/fm/backups?' + fmQ('dir=' + fmE(FM.dir || '')));
+    if (FM.gameExe !== exe) return;
+    const backups = r.backups || [], trash = r.trash || [];
+    if (msg) msg.textContent = 'бэкапов: ' + backups.length + ' · в корзине: ' + trash.length;
+    let html = '';
+    for (const b of backups) {
+      html += '<div class="fm-item" data-fm-backup="' + esc(b.file) + '"><span>🛠</span><span class="fm-name">' + esc(b.file) + '</span>' +
+        '<span class="fm-size">' + esc(fmtSize(b.size)) + '</span>' +
+        '<button type="button" class="btn small secondary" data-fm-restore-backup="' + esc(b.file) + '">Восстановить</button></div>';
+    }
+    for (const t of trash) {
+      html += '<div class="fm-item" data-fm-trash="' + esc(t.name) + '"><span>🗑</span><span class="fm-name">' + esc(t.original || t.name) + '</span>' +
+        '<span class="fm-size">' + esc(fmtSize(t.size)) + '</span>' +
+        '<button type="button" class="btn small secondary" data-fm-restore-trash="' + esc(t.name) + '">Вернуть</button></div>';
+    }
+    if (!html) html = '<div class="hint" style="padding:6px">бэкапов и записей корзины нет</div>';
+    el.innerHTML = html;
+    el.style.display = 'block';
+  } catch (e) { if (msg) msg.textContent = 'ошибка: ' + e.message; }
+}
+$('#btnFmCopy').addEventListener('click', fmCopy);
+$('#btnFmRestoreBackup').addEventListener('click', () => fmRestoreBackup(FM.file));
+$('#btnFmBackupsRefresh').addEventListener('click', () => { fmLoadBackups(); });
+$('#fmBackups').addEventListener('click', ev => {
+  const rb = ev.target.closest('[data-fm-restore-backup]');
+  if (rb) { fmRestoreBackup(rb.dataset.fmRestoreBackup); return; }
+  const rt = ev.target.closest('[data-fm-restore-trash]');
+  if (rt) fmRestoreTrash(rt.dataset.fmRestoreTrash);
+});
 $('#btnFmArchiveList').addEventListener('click', fmArchiveOpen);
 $('#fmArchive').addEventListener('change', () => {
   const ae = $('#fmArchiveEntries'); if (ae) ae.style.display = 'none';
@@ -4562,7 +4785,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     locks: { switches: new Set(), variables: new Set(), items: new Set() },
     scan: { value: '', results: null, err: '', busy: false },
     loc: { edit: '', msg: '' },
-    hist: { entries: [], snaps: [], loaded: false, busy: false, msg: '', diff: null },
+    hist: { entries: [], snaps: [], loaded: false, busy: false, msg: '', diff: null, diffKind: '', cmpId: '', job: '', jobTimer: null },
     presets: { list: [], loaded: false, msg: '', edit: '' },
     favOnly: false, fav: new Set(), favKey: '',
     pending: false, ptrAt: 0
@@ -4620,9 +4843,12 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     if (list.length) OTLoc.ensure(S.exe, list);
   }
   // Список всех имён снимка (для вкладки «Локализация»): [{name, kind, id, kindLabel}].
+  function ccLocKindRu() {
+    return { variable: 'Переменная', switch: 'Переключатель', item: 'Предмет', weapon: 'Оружие', armor: 'Броня', actor: 'Персонаж', class: 'Класс', common: 'Общее событие', map: 'Карта' };
+  }
   function ccLocNames() {
     const s = S.snap || {};
-    const kindRu = { variable: 'Переменная', switch: 'Переключатель', item: 'Предмет', weapon: 'Оружие', armor: 'Броня', actor: 'Персонаж', class: 'Класс', common: 'Общее событие', map: 'Карта' };
+    const kindRu = ccLocKindRu();
     const rows = [];
     const seen = new Set();
     for (const c of ccLocCandidates()) {
@@ -4683,6 +4909,18 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     return 'other';
   }
   function ccTabs() { return ccKind() === 'rgss' ? CC_TABS_RGSS : CC_TABS; }
+  // 0.86: действия, которые RGSS-хук честно не поддерживает (сервер отвечает
+  // status:'unsupported' и не ставит команду в очередь). Кнопки этих действий
+  // в RGSS-режиме либо скрыты, либо disabled с подсказкой «Не поддерживается
+  // RGSS-хуком» — UI не обещает выполнение, которого не будет.
+  const CC_RGSS_UNSUPPORTED = {
+    autosave: 1, saveNow: 1, saveRaw: 1, loadRaw: 1,
+    'lock.apply': 1, 'lock.release': 1, 'doc.apply': 1, alwaysSpeedUp: 1
+  };
+  function ccUnsupAttr(act) {
+    if (ccKind() !== 'rgss' || !CC_RGSS_UNSUPPORTED[act]) return '';
+    return ' disabled title="' + esc(tr('Не поддерживается RGSS-хуком')) + '"';
+  }
 
   // --- рендер: шапка (баннер, селект игры, подвкладки) ---
   function ccRenderHead() {
@@ -4786,8 +5024,11 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     const lang = OTLoc.uiLang();
     const rows = ccLocNames();
     const q = (S.q.loc || '').trim().toLowerCase();
-    const list = rows.filter(r => !q || r.name.toLowerCase().indexOf(q) >= 0 ||
-      OTLoc.label(r.name).toLowerCase().indexOf(q) >= 0 || r.kindLabel.toLowerCase().indexOf(q) >= 0);
+    const kindF = S.q.locKind || '';
+    const kinds = [];
+    for (const r of rows) if (r.kind && kinds.indexOf(r.kind) < 0) kinds.push(r.kind);
+    const list = rows.filter(r => (!kindF || r.kind === kindF) && (!q || r.name.toLowerCase().indexOf(q) >= 0 ||
+      OTLoc.label(r.name).toLowerCase().indexOf(q) >= 0 || r.kindLabel.toLowerCase().indexOf(q) >= 0));
     let h = '<p class="hint">Названия переменных, переключателей, предметов и т.п. показываются на языке ' +
       'интерфейса. Оригинальные имена, ID и значения не меняются — локализация хранится отдельно и ' +
       'используется только для отображения. Ручная правка имеет приоритет над словарём и машинным переводом.</p>';
@@ -4799,6 +5040,9 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
       '</div>';
     h += '<input type="file" id="ccLocFile" accept=".json,application/json" hidden>';
     h += '<div class="search-row"><input type="text" id="ccSearch" placeholder="Поиск по оригиналу или переводу…" value="' + esc(S.q.loc || '') + '">' +
+      '<select id="ccLocKind" data-cc="loc-kind" title="Фильтр по типу сущности"><option value="">Все типы</option>' +
+      kinds.map(k => '<option value="' + esc(k) + '"' + (kindF === k ? ' selected' : '') + '>' + esc((ccLocKindRu()[k] || k)) + '</option>').join('') +
+      '</select>' +
       '<span class="hint" id="ccCount">' + esc(ccCountLabel(rows.length, Math.min(list.length, CC_MAX_ROWS))) + '</span></div>';
     let body = '';
     if (!list.length) body = '<tr><td colspan="5" class="hint">Нет имён для локализации (откройте снимок игры).</td></tr>';
@@ -4989,18 +5233,21 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     b += '</div>';
     h += ccSec('Скорость и опыт', b);
 
-    // (g) AutoSave
-    b = '<div class="inline-form">' +
-      '<label class="inline"><input type="checkbox" data-cc="autosave-en"' + (as.enable ? ' checked' : '') + '> Enable</label>' +
-      '<label class="inline">каждые <input type="number" min="1" class="cc-num" data-cc="autosave-min" value="' + esc(as.min == null ? 5 : as.min) + '"> мин</label>' +
-      '<button type="button" class="btn small secondary" data-cc="saveNow">Backup SaveData Now</button>' +
-      '</div>';
-    h += ccSec('AutoSave', b);
+    // (g) AutoSave — только MV/MZ: в RGSS-хуке автосохранения нет (0.86 —
+    // секция не показывается, чтобы не обещать несуществующую функцию).
+    if (ccKind() !== 'rgss') {
+      b = '<div class="inline-form">' +
+        '<label class="inline"><input type="checkbox" data-cc="autosave-en"' + (as.enable ? ' checked' : '') + '> Enable</label>' +
+        '<label class="inline">каждые <input type="number" min="1" class="cc-num" data-cc="autosave-min" value="' + esc(as.min == null ? 5 : as.min) + '"> мин</label>' +
+        '<button type="button" class="btn small secondary" data-cc="saveNow">Backup SaveData Now</button>' +
+        '</div>';
+      h += ccSec('AutoSave', b);
 
-    // (h) SaveRaw / LoadRaw
-    b = '<div class="actions"><button type="button" class="btn small secondary" data-cc="saveRaw">SaveRaw</button>' +
-      '<button type="button" class="btn small secondary" data-cc="loadRaw">LoadRaw</button></div>';
-    h += ccSec('SaveRaw / LoadRaw', b);
+      // (h) SaveRaw / LoadRaw — тоже только MV/MZ.
+      b = '<div class="actions"><button type="button" class="btn small secondary" data-cc="saveRaw">SaveRaw</button>' +
+        '<button type="button" class="btn small secondary" data-cc="loadRaw">LoadRaw</button></div>';
+      h += ccSec('SaveRaw / LoadRaw', b);
+    }
 
     return h;
   }
@@ -5080,18 +5327,27 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     let h = '<div class="search-row"><input type="text" id="ccSearch" placeholder="Поиск по номеру или имени…" value="' + esc(q) + '">' + ccFavOnlyBox() + '<span class="hint" id="ccCount">' + esc(ccCountLabel(arr.length, Math.min(list.length, CC_MAX_ROWS))) + '</span></div>';
     h += '<div class="actions">' +
       '<button type="button" class="btn small secondary" data-cc="locks-save" data-kind="switches" title="Запомнить включённые переключатели">Save Lock Status</button>' +
-      '<button type="button" class="btn small secondary" data-cc="locks-load" data-kind="switches" title="Снова применить сохранённые значения">Load Lock Status</button>' +
+      '<button type="button" class="btn small secondary" data-cc="locks-load" data-kind="switches" title="Снова применить сохранённые значения"' + ccUnsupAttr('lock.apply') + '>Load Lock Status</button>' +
       '</div>';
     h += '<div class="table-wrap scroll-320"><table class="grid"><thead><tr><th></th><th>ID: имя</th><th>Значение</th><th></th></tr></thead><tbody id="ccTbody">' + ccSwitchRows(list) + '</tbody></table></div>';
     return h;
   }
   function ccVarRows(list) {
-    if (!list.length) return '<tr><td colspan="4" class="hint">Ничего не найдено.</td></tr>';
+    if (!list.length) return '<tr><td colspan="5" class="hint">Ничего не найдено.</td></tr>';
     let h = '';
     for (const v of list.slice(0, CC_MAX_ROWS)) {
+      // 0.86: тип значения сохраняем — строковая переменная правится текстом
+      // (числовой input превращал строку в 0), числовая получает кнопки ±1/±10.
+      const isStr = typeof v.v === 'string';
+      const val = (v.v == null) ? (isStr ? '' : 0) : v.v;
+      const steps = isStr ? '' :
+        '<button type="button" class="btn small secondary" data-cc="var-gain" data-id="' + esc(v.id) + '" data-n="-10" title="−10">−10</button>' +
+        '<button type="button" class="btn small secondary" data-cc="var-gain" data-id="' + esc(v.id) + '" data-n="-1" title="−1">−1</button>' +
+        '<button type="button" class="btn small secondary" data-cc="var-gain" data-id="' + esc(v.id) + '" data-n="1" title="+1">+1</button>' +
+        '<button type="button" class="btn small secondary" data-cc="var-gain" data-id="' + esc(v.id) + '" data-n="10" title="+10">+10</button>';
       h += '<tr><td title="' + esc(ccNmTitle(v.name)) + '">' + esc(v.id) + ': ' + esc(ccNm(v.name)) + '</td>' +
-        '<td><input type="number" class="cc-num" data-cc="var-val" data-id="' + esc(v.id) + '" value="' + esc(v.v == null ? 0 : v.v) + '"></td>' +
-        '<td><button type="button" class="btn small" data-cc="var-set" data-id="' + esc(v.id) + '">Set</button></td>' +
+        '<td><input type="' + (isStr ? 'text' : 'number') + '" class="cc-num" data-cc="var-val" data-str="' + (isStr ? '1' : '0') + '" data-id="' + esc(v.id) + '" value="' + esc(val) + '"></td>' +
+        '<td class="cc-var-btns"><button type="button" class="btn small" data-cc="var-set" data-id="' + esc(v.id) + '">Set</button>' + steps + '</td>' +
         '<td>' + ccFavBtn('var:' + v.id) + '</td></tr>';
     }
     return h;
@@ -5103,7 +5359,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     let h = '<div class="search-row"><input type="text" id="ccSearch" placeholder="Поиск по номеру или имени…" value="' + esc(q) + '">' + ccFavOnlyBox() + '<span class="hint" id="ccCount">' + esc(ccCountLabel(arr.length, Math.min(list.length, CC_MAX_ROWS))) + '</span></div>';
     h += '<div class="actions">' +
       '<button type="button" class="btn small secondary" data-cc="locks-save" data-kind="variables" title="Запомнить ненулевые переменные">Save Lock Status</button>' +
-      '<button type="button" class="btn small secondary" data-cc="locks-load" data-kind="variables" title="Снова применить сохранённые значения">Load Lock Status</button>' +
+      '<button type="button" class="btn small secondary" data-cc="locks-load" data-kind="variables" title="Снова применить сохранённые значения"' + ccUnsupAttr('lock.apply') + '>Load Lock Status</button>' +
       '</div>';
     h += '<div class="table-wrap scroll-320"><table class="grid"><thead><tr><th>ID: имя</th><th>Значение</th><th></th><th></th></tr></thead><tbody id="ccTbody">' + ccVarRows(list) + '</tbody></table></div>';
     return h;
@@ -5443,7 +5699,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     h += '<label class="field"><span>Объект</span><select id="ccDocWhich" data-cc="doc-which">' +
       opts.map(o => '<option value="' + o[0] + '"' + (o[0] === which ? ' selected' : '') + '>' + esc(o[1]) + '</option>').join('') + '</select></label>';
     h += '<button type="button" class="btn small" data-cc="doc-get">Update data</button>';
-    h += '<button type="button" class="btn small secondary" data-cc="doc-apply">Apply to game</button>';
+    h += '<button type="button" class="btn small secondary" data-cc="doc-apply"' + ccUnsupAttr('doc.apply') + '>Apply to game</button>';
     h += '<span class="hint">JSON объекта игры: «Update data» читает, «Apply to game» записывает.</span>';
     h += '</div>';
     h += '<div class="search-row">' +
@@ -5558,25 +5814,25 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     if (tab === 'items' || tab === 'weapons' || tab === 'armors') {
       const kind = tab === 'items' ? 'item' : tab === 'weapons' ? 'weapon' : 'armor';
       const arr = ccArr(kind);
-      const list = ccFilterArr(arr, q);
+      const list = ccFavFilter(kind, ccFilterArr(arr, q)); // : фильтр «★ только избранное» и при поиске
       const box = $('#ccList');
       if (box) box.innerHTML = ccItemRows(kind, list);
       if (c) c.textContent = ccCountLabel(arr.length, Math.min(list.length, CC_MAX_ROWS));
     } else if (tab === 'switches') {
       const arr = (S.snap.switches || []);
-      const list = ccFilterArr(arr, q);
+      const list = ccFavFilter('sw', ccFilterArr(arr, q));
       const tb = $('#ccTbody');
       if (tb) tb.innerHTML = ccSwitchRows(list);
       if (c) c.textContent = ccCountLabel(arr.length, Math.min(list.length, CC_MAX_ROWS));
     } else if (tab === 'variables') {
       const arr = (S.snap.variables || []);
-      const list = ccFilterArr(arr, q);
+      const list = ccFavFilter('var', ccFilterArr(arr, q));
       const tb = $('#ccTbody');
       if (tb) tb.innerHTML = ccVarRows(list);
       if (c) c.textContent = ccCountLabel(arr.length, Math.min(list.length, CC_MAX_ROWS));
     } else if (tab === 'actors') {
       const arr = (S.snap.actors || []);
-      const list = ccFilterArr(arr, q);
+      const list = ccFavFilter('actor', ccFilterArr(arr, q));
       const box = $('#ccList');
       if (box) box.innerHTML = ccActorRows(list);
       if (c) c.textContent = ccCountLabel(arr.length, Math.min(list.length, CC_MAX_ROWS));
@@ -5592,6 +5848,11 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
       const box = $('#ccList');
       if (box) box.innerHTML = ccEventRows(list);
       if (c) c.textContent = ccCountLabel(arr.length, Math.min(list.length, CC_MAX_ROWS));
+    } else if (tab === 'loc') {
+      // : поиск в таблице локализации (раньше #ccSearch здесь не фильтровал).
+      ccRenderBody(true);
+      const inp = $('#ccSearch');
+      if (inp) { inp.focus(); try { inp.setSelectionRange(inp.value.length, inp.value.length); } catch (e) { /* noop */ } }
     }
   }
 
@@ -5732,7 +5993,8 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     S.locks.switches.clear(); S.locks.variables.clear(); S.locks.items.clear();
     S.zoom = 16; S.follow = true; S.pending = false;
     S.loc = { edit: '', msg: '' };
-    S.hist = { entries: [], snaps: [], loaded: false, busy: false, msg: '', diff: null };
+    if (S.hist.jobTimer) { clearInterval(S.hist.jobTimer); }
+    S.hist = { entries: [], snaps: [], loaded: false, busy: false, msg: '', diff: null, diffKind: '', cmpId: '', job: '', jobTimer: null };
     S.presets.loaded = false; S.presets.msg = ''; S.presets.edit = '';
     S.favOnly = false;
     ccFavLoad();
@@ -6064,21 +6326,36 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
       '<span class="hint">' + esc(h.msg || '') + '</span>' +
       '</div>';
     out += '<div class="sub-head">Снимки состояния (' + h.snaps.length + ')</div>';
+    // 0.86: сравнение снимка с другим снимком или с текущей игрой (выбор).
+    if (h.snaps.length) {
+      out += '<div class="inline-form"><label class="field"><span>' + esc(tr('Сравнивать с')) + '</span>' +
+        '<select id="ccHistCmp" data-cc="hist-cmp"><option value="">' + esc(tr('текущим состоянием игры')) + '</option>' +
+        h.snaps.map(s => '<option value="' + esc(s.id) + '"' + (h.cmpId === s.id ? ' selected' : '') + '>' + esc(s.name) + '</option>').join('') +
+        '</select></label></div>';
+    }
     if (h.diff && h.diff.diff) {
       const df = h.diff.diff;
       const bTitle = h.diff.b && h.diff.b.id === 'current' ? tr('Текущее состояние игры') : ((h.diff.b && h.diff.b.name) || '—');
       const findNm = (arr, id) => { const x = (arr || []).find(y => Number(y.id) === Number(id)); return x && x.name ? OTLoc.label(x.name) : ''; };
       const dfRow = (what, a, b) => '<tr><td>' + esc(what) + '</td><td>' + esc(typeof a === 'string' ? a : JSON.stringify(a)) + '</td><td>' + esc(typeof b === 'string' ? b : JSON.stringify(b)) + '</td></tr>';
+      const dk = h.diffKind || '';
+      const kindsAvail = [['variables', tr('Переменные')], ['switches', tr('Переключатели')], ['items', tr('Предметы')], ['weapons', tr('Оружие')], ['armors', tr('Броня')], ['gold', tr('Золото')]]
+        .filter(k => (k[0] === 'gold' ? !!df.gold : (df[k[0]] || []).length));
       out += '<div class="sub-block"><div class="sub-head">' + esc(tr('Сравнение снимка')) + ': «' + esc(h.diff.a.name) + '» ↔ ' + esc(bTitle) + ' · ' + esc(tr('различий')) + ': ' + df.total + '</div>';
+      if (kindsAvail.length > 1) {
+        out += '<div class="inline-form"><label class="field"><span>' + esc(tr('Тип')) + '</span><select id="ccDiffKind" data-cc="diff-kind"><option value="">' +
+          esc(tr('все')) + '</option>' + kindsAvail.map(k => '<option value="' + k[0] + '"' + (dk === k[0] ? ' selected' : '') + '>' + esc(k[1]) + '</option>').join('') + '</select></label></div>';
+      }
       if (!df.total) out += '<p class="hint">' + esc(tr('Различий нет.')) + '</p>';
       else {
         let rowsD = '';
-        if (df.gold) rowsD += dfRow(tr('Золото'), df.gold.a, df.gold.b);
-        for (const v of df.variables) rowsD += dfRow(tr('Переменная') + ' ' + v.id + (findNm(S.snap && S.snap.variables, v.id) ? ' (' + findNm(S.snap && S.snap.variables, v.id) + ')' : ''), v.a, v.b);
-        for (const v of df.switches) rowsD += dfRow(tr('Переключатель') + ' ' + v.id + (findNm(S.snap && S.snap.switches, v.id) ? ' (' + findNm(S.snap && S.snap.switches, v.id) + ')' : ''), v.a ? tr('вкл') : tr('выкл'), v.b ? tr('вкл') : tr('выкл'));
-        for (const v of df.items) rowsD += dfRow(tr('Предмет') + ' ' + v.id + (findNm(S.snap && S.snap.items, v.id) ? ' (' + findNm(S.snap && S.snap.items, v.id) + ')' : ''), v.a, v.b);
-        for (const v of df.weapons) rowsD += dfRow(tr('Оружие') + ' ' + v.id + (findNm(S.snap && S.snap.weapons, v.id) ? ' (' + findNm(S.snap && S.snap.weapons, v.id) + ')' : ''), v.a, v.b);
-        for (const v of df.armors) rowsD += dfRow(tr('Броня') + ' ' + v.id + (findNm(S.snap && S.snap.armors, v.id) ? ' (' + findNm(S.snap && S.snap.armors, v.id) + ')' : ''), v.a, v.b);
+        if ((!dk || dk === 'gold') && df.gold) rowsD += dfRow(tr('Золото'), df.gold.a, df.gold.b);
+        if (!dk || dk === 'variables') for (const v of df.variables) rowsD += dfRow(tr('Переменная') + ' ' + v.id + (findNm(S.snap && S.snap.variables, v.id) ? ' (' + findNm(S.snap && S.snap.variables, v.id) + ')' : ''), v.a, v.b);
+        if (!dk || dk === 'switches') for (const v of df.switches) rowsD += dfRow(tr('Переключатель') + ' ' + v.id + (findNm(S.snap && S.snap.switches, v.id) ? ' (' + findNm(S.snap && S.snap.switches, v.id) + ')' : ''), v.a ? tr('вкл') : tr('выкл'), v.b ? tr('вкл') : tr('выкл'));
+        if (!dk || dk === 'items') for (const v of df.items) rowsD += dfRow(tr('Предмет') + ' ' + v.id + (findNm(S.snap && S.snap.items, v.id) ? ' (' + findNm(S.snap && S.snap.items, v.id) + ')' : ''), v.a, v.b);
+        if (!dk || dk === 'weapons') for (const v of df.weapons) rowsD += dfRow(tr('Оружие') + ' ' + v.id + (findNm(S.snap && S.snap.weapons, v.id) ? ' (' + findNm(S.snap && S.snap.weapons, v.id) + ')' : ''), v.a, v.b);
+        if (!dk || dk === 'armors') for (const v of df.armors) rowsD += dfRow(tr('Броня') + ' ' + v.id + (findNm(S.snap && S.snap.armors, v.id) ? ' (' + findNm(S.snap && S.snap.armors, v.id) + ')' : ''), v.a, v.b);
+        if (!rowsD) rowsD = '<tr><td colspan="3" class="hint">' + esc(tr('Нет различий этого типа.')) + '</td></tr>';
         out += '<div class="table-wrap scroll-260"><table class="grid"><thead><tr><th>' + esc(tr('Что')) + '</th><th>' + esc(tr('Было')) + '</th><th>' + esc(tr('Стало')) + '</th></tr></thead><tbody>' + rowsD + '</tbody></table></div>';
       }
       out += '<div class="inline-form"><button type="button" class="btn small secondary" data-cc="hist-diff-close">' + esc(tr('Закрыть')) + '</button></div></div>';
@@ -6136,20 +6413,84 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     S.hist.loaded = false;
     await ccHistLoad();
   }
+  // 0.86: восстановление снимка — сначала предпросмотр (сколько команд и
+  // каких типов), затем фоновое задание с прогрессом и проверкой результата.
+  // Частичное восстановление показывается как частичное (не «успешно»).
+  function ccHistStopJob() {
+    if (S.hist.jobTimer) { clearInterval(S.hist.jobTimer); S.hist.jobTimer = null; }
+    S.hist.job = '';
+  }
   async function ccHistRestore(id, name) {
     if (!id) return;
-    if (typeof window.confirm === 'function' && !window.confirm(tr('Восстановить снимок') + ' «' + name + '»? ' + tr('Текущие значения переменных, переключателей, золота и предметов будут перезаписаны.'))) return;
-    S.hist.msg = '… восстановление';
-    ccRenderBody(true);
+    let plan = null;
     try {
-      const r = await api('/api/cheat/snapshot/restore', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gameExe: S.exe, id: id }) });
-      S.hist.msg = r && r.ok
-        ? ('Восстановлено команд: ' + r.applied + ' / ' + r.total)
-        : ('Ошибка восстановления: ' + ((r && r.error) || ((r && r.errors && r.errors[0]) || 'нет ответа')));
-      if (r && r.ok) await ccLoadState();
-    } catch (e) { S.hist.msg = 'Ошибка: ' + e.message; }
+      plan = await api('/api/cheat/snapshot/restore', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gameExe: S.exe, id: id, dryRun: true }) });
+    } catch (e) { S.hist.msg = tr('Ошибка восстановления: ') + e.message; ccRenderBody(true); return; }
+    if (!plan || !plan.ok) { S.hist.msg = tr('Ошибка восстановления: ') + ((plan && plan.error) || 'нет ответа'); ccRenderBody(true); return; }
+    if (!plan.total) { S.hist.msg = tr('В снимке нет значений для восстановления.'); ccRenderBody(true); return; }
+    const k = plan.kinds || {};
+    const parts = [];
+    if (k.switches) parts.push(tr('Переключатели') + ': ' + k.switches);
+    if (k.variables) parts.push(tr('Переменные') + ': ' + k.variables);
+    if (k.gold) parts.push(tr('Золото') + ': ' + k.gold);
+    if (k.items) parts.push(tr('Предметы') + ': ' + k.items);
+    if (k.weapons) parts.push(tr('Оружие') + ': ' + k.weapons);
+    if (k.armors) parts.push(tr('Броня') + ': ' + k.armors);
+    const txt = tr('Восстановить снимок') + ' «' + (plan.name || name) + '»?\n' +
+      tr('Команд:') + ' ' + plan.total + ' (' + tr('пачек') + ': ' + plan.batches + (plan.total > 1200 ? ', ' + tr('восстановление идёт пачками') : '') + ')\n' +
+      parts.join(' · ') + '\n\n' + tr('Текущие значения переменных, переключателей, золота и предметов будут перезаписаны.');
+    if (typeof window.confirm === 'function' && !window.confirm(txt)) return;
+    S.hist.msg = tr('… восстановление') + ' 0/' + plan.total;
     S.hist.loaded = false;
-    await ccHistLoad();
+    try {
+      const r = await api('/api/cheat/snapshot/restore', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gameExe: S.exe, id: id, async: true }) });
+      if (!r || !r.ok) { S.hist.msg = tr('Ошибка восстановления: ') + ((r && r.error) || 'нет ответа'); ccRenderBody(true); return; }
+      if (!r.job) {
+        // Сервер ответил синхронно (старая версия) — показываем как раньше.
+        S.hist.msg = r.ok ? (tr('Восстановлено команд: ') + r.applied + ' / ' + r.total) : (tr('Ошибка восстановления: ') + ((r.error) || ((r.errors && r.errors[0]) || 'нет ответа')));
+        await ccHistLoad(); return;
+      }
+      S.hist.job = r.job;
+      ccHistPollJob(id);
+    } catch (e) { S.hist.msg = tr('Ошибка: ') + e.message; ccRenderBody(true); }
+  }
+  function ccHistPollJob(id, already) {
+    if (S.hist.jobTimer) clearInterval(S.hist.jobTimer);
+    const job = S.hist.job;
+    const tick = async () => {
+      try {
+        const st = await api('/api/cheat/snapshot/restore/status?job=' + encodeURIComponent(job));
+        // : чужой/неизвестный job — гасим таймер (раньше интервал крутился вечно)
+        if (!st || st.job !== job) { clearInterval(S.hist.jobTimer); S.hist.jobTimer = null; return; }
+        if (st.running) {
+          S.hist.msg = tr('… восстановление') + ' ' + st.done + '/' + st.total + ' (' + tr('выполнено') + ': ' + st.applied + ', ' + tr('ошибок') + ': ' + st.failed + ')';
+          ccRenderBody(true);
+          return;
+        }
+        clearInterval(S.hist.jobTimer); S.hist.jobTimer = null; S.hist.job = '';
+        const res = st.result || {};
+        let msg;
+        if (res.ok) {
+          msg = tr('Восстановлено команд: ') + res.applied + ' / ' + res.total;
+          if (res.verify && res.verify.ok === false) msg += ' · ' + tr('проверка: расхождений') + ' ' + (res.verify.total || '?');
+          else if (res.verify && res.verify.ok) msg += ' · ' + tr('проверка пройдена');
+        } else if (st.state === 'cancelled') {
+          msg = tr('Восстановление отменено:') + ' ' + (res.applied || 0) + ' / ' + (res.total || 0);
+        } else {
+          msg = tr('Восстановлено частично:') + ' ' + (res.applied || 0) + ' / ' + (res.total || 0) +
+            ' · ' + tr('ошибок') + ': ' + (res.failed || (res.errors && res.errors.length) || 0) +
+            (res.errors && res.errors.length ? ' (' + String(res.errors[0]).slice(0, 120) + ')' : '');
+        }
+        S.hist.msg = msg;
+        S.hist.loaded = false;
+        if (res.applied) { try { await ccLoadState(); } catch (e) { /* noop */ } }
+        await ccHistLoad();
+      } catch (e) { /* повторим на следующем тике */ }
+    };
+    if (!already) S.hist.msg = tr('… восстановление');
+    ccRenderBody(true);
+    S.hist.jobTimer = setInterval(tick, 600);
+    tick();
   }
   async function ccHistDel(id) {
     try {
@@ -6192,12 +6533,15 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     await ccHistLoad();
   }
   // : сравнение снимка с текущим состоянием игры (POST snapshot/diff).
+  // 0.86: если выбран второй снимок (S.hist.cmpId) — сравнение снимок↔снимок.
   async function ccHistDiff(id) {
     if (!id) return;
     S.hist.msg = tr('… сравнение');
     ccRenderBody(true);
     try {
-      const r = await api('/api/cheat/snapshot/diff', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gameExe: S.exe, id: id }) });
+      const body = { gameExe: S.exe, id: id };
+      if (S.hist.cmpId && S.hist.cmpId !== id) body.id2 = S.hist.cmpId;
+      const r = await api('/api/cheat/snapshot/diff', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       if (r && r.ok) {
         S.hist.diff = { a: r.a, b: r.b, diff: r.diff };
         S.hist.msg = tr('Различий: ') + (r.diff && r.diff.total != null ? r.diff.total : 0);
@@ -6238,10 +6582,15 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
         const compat = p.compatible !== false;
         h += '<tr><td>' + (p.fav ? '★ ' : '') + esc(p.name) + (p.desc ? '<div class="hint">' + esc(p.desc) + '</div>' : '') +
           (p.enabled === 0 ? ' <span class="hint">(' + esc(tr('отключён')) + ')</span>' : '') +
+          (p.source === 'import' ? ' <span class="hint">(' + esc(tr('импортирован')) + ')</span>' : '') +
+          (p.gameExe ? ' <span class="hint">(' + esc(tr('привязан к игре')) + ')</span>' : '') +
           (!compat ? ' <span class="hint">(' + esc(tr('другой движок')) + ')</span>' : '') + '</td>' +
           '<td>' + esc(p.engine) + '</td><td class="hint">' + esc(p.category || '—') + '</td><td>' + esc((p.commands || []).length) + '</td>' +
           '<td><button type="button" class="btn small" data-cc="preset-apply" data-id="' + esc(p.id) + '" data-name="' + esc(p.name) + '">' + esc(tr('Применить')) + '</button> ' +
           '<button type="button" class="btn small secondary" data-cc="preset-fav" data-id="' + esc(p.id) + '" data-v="' + (p.fav ? 0 : 1) + '">' + (p.fav ? '★' : '☆') + '</button> ' +
+          '<button type="button" class="btn small secondary" data-cc="preset-toggle" data-id="' + esc(p.id) + '" data-v="' + (p.enabled === 0 ? 1 : 0) + '" title="' + esc(tr('Включить или отключить пресет')) + '">' + esc(p.enabled === 0 ? tr('Вкл') : tr('Выкл')) + '</button> ' +
+          '<button type="button" class="btn small secondary" data-cc="preset-bind" data-id="' + esc(p.id) + '" data-v="' + (p.gameExe ? '' : esc(S.exe || '')) + '" title="' + esc(tr('Привязать пресет к текущей игре или отвязать')) + '">' + esc(p.gameExe ? tr('Отвязать') : tr('К игре')) + '</button> ' +
+          '<button type="button" class="btn small secondary" data-cc="preset-copy" data-id="' + esc(p.id) + '" data-name="' + esc(p.name) + '">' + esc(tr('Копия')) + '</button> ' +
           '<button type="button" class="btn small secondary" data-cc="preset-edit" data-id="' + esc(p.id) + '">' + esc(tr('Правка')) + '</button> ' +
           '<button type="button" class="btn small secondary" data-cc="preset-del" data-id="' + esc(p.id) + '" data-name="' + esc(p.name) + '">' + esc(tr('Удалить')) + '</button></td></tr>';
       }
@@ -6276,9 +6625,25 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     S.presets.loaded = false;
     await ccPresetsLoad();
   }
+  // 0.86: перед применением — предпросмотр (dryRun): название, описание,
+  // движок, привязка и список команд; пользователь подтверждает осознанно.
   async function ccPresetApply(id, name) {
     if (!id) return;
-    if (typeof window.confirm === 'function' && !window.confirm(tr('Применить пресет') + ' «' + name + '»? ' + tr('Команды будут записаны в файл читов игры и применятся хуком.'))) return;
+    let info = null;
+    try {
+      info = await api('/api/cheat/presets/apply', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gameExe: S.exe, id: id, dryRun: true }) });
+    } catch (e) { S.presets.msg = tr('Ошибка: ') + e.message; ccRenderBody(true); return; }
+    if (!info || !info.ok) { S.presets.msg = tr('Ошибка: ') + ((info && info.error) || '?'); ccRenderBody(true); return; }
+    if (!info.enabled) { S.presets.msg = tr('Пресет отключён — включите его перед применением.'); ccRenderBody(true); return; }
+    if (!info.compatible) { S.presets.msg = tr('Пресет для другого движка — применение невозможно.'); ccRenderBody(true); return; }
+    if (!info.bound) { S.presets.msg = tr('Пресет привязан к другой игре.'); ccRenderBody(true); return; }
+    const cmds = (info.commands || []).slice(0, 10).map(c => '• ' + String(c).slice(0, 120)).join('\n') +
+      ((info.commands || []).length > 10 ? '\n… ' + (info.commands.length - 10) + ' …' : '');
+    const txt = tr('Применить пресет') + ' «' + (info.name || name) + '»?\n' +
+      (info.desc ? info.desc + '\n' : '') +
+      tr('Движок') + ': ' + info.engine + (info.game ? ' (' + info.game + ')' : '') + '\n' +
+      tr('Команды будут записаны в файл читов игры и применятся хуком.') + '\n\n' + cmds;
+    if (typeof window.confirm === 'function' && !window.confirm(txt)) return;
     S.presets.msg = tr('… применение');
     ccRenderBody(true);
     try {
@@ -6303,6 +6668,16 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     try {
       await api('/api/cheat/presets/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: id }) });
       S.presets.msg = tr('Пресет удалён.');
+    } catch (e) { S.presets.msg = tr('Ошибка: ') + e.message; }
+    S.presets.loaded = false;
+    await ccPresetsLoad();
+  }
+  // 0.86: копия пресета (новый id, «(копия)», включена).
+  async function ccPresetCopy(id, name) {
+    if (!id) return;
+    try {
+      const r = await api('/api/cheat/presets/copy', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: id }) });
+      S.presets.msg = (r && r.ok) ? (tr('Пресет скопирован: ') + r.preset.name) : (tr('Ошибка: ') + ((r && r.error) || '?'));
     } catch (e) { S.presets.msg = tr('Ошибка: ') + e.message; }
     S.presets.loaded = false;
     await ccPresetsLoad();
@@ -6413,17 +6788,39 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
       case 'preset-save': ccPresetSave(); break;
       case 'preset-apply': ccPresetApply(el.dataset.id, el.dataset.name || ''); break;
       case 'preset-fav': ccPresetMeta(el.dataset.id, { fav: el.dataset.v === '1' ? 1 : 0 }); break;
+      case 'preset-toggle': ccPresetMeta(el.dataset.id, { enabled: el.dataset.v === '1' }); break;
+      case 'preset-bind': ccPresetMeta(el.dataset.id, { gameExe: el.dataset.v || '' }); break;
+      case 'preset-copy': ccPresetCopy(el.dataset.id, el.dataset.name || ''); break;
       case 'preset-edit': S.presets.edit = el.dataset.id || ''; S.presets.msg = ''; ccRenderBody(true); break;
       case 'preset-cancel': S.presets.edit = ''; ccRenderBody(true); break;
       case 'preset-del': ccPresetDel(el.dataset.id, el.dataset.name || ''); break;
       case 'preset-export': ccPresetExport(); break;
       case 'preset-import': { const f = $('#ccPresetFile'); if (f) f.click(); break; }
       case 'var-set': {
-        const tr = el.closest('tr');
-        const inp = tr && tr.querySelector('input[data-cc="var-val"]');
+        const row = el.closest('tr');
+        const inp = row && row.querySelector('input[data-cc="var-val"]');
+        if (inp && inp.dataset.str === '1') {
+          ccDo('var.set', { id: Number(el.dataset.id), v: String(inp.value == null ? '' : inp.value) });
+          break;
+        }
         const v = ccNum(inp && inp.value);
         if (isNaN(v)) { ccMsg('Переменная: введите число.', true); break; }
         ccDo('var.set', { id: Number(el.dataset.id), v: v });
+        break;
+      }
+      // 0.86: быстрый шаг ±1/±10 — читаем текущее значение из снимка и шлём
+      // var.set с новым числом (штатная команда движка, без новых act-ов).
+      case 'var-gain': {
+        const id = Number(el.dataset.id);
+        const dn = Number(el.dataset.n) || 0;
+        const row = el.closest('tr');
+        const inp = row && row.querySelector('input[data-cc="var-val"]');
+        let cur = NaN;
+        const src = Array.isArray(S.snap && S.snap.variables) ? S.snap.variables.find(x => Number(x.id) === id) : null;
+        if (src && typeof src.v === 'number') cur = src.v;
+        if (isNaN(cur) && inp && inp.dataset.str !== '1') cur = ccNum(inp.value);
+        if (isNaN(cur)) cur = 0;
+        ccDo('var.set', { id: id, v: cur + dn });
         break;
       }
       case 'actor-info': {
@@ -6493,6 +6890,9 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
       case 'actor-field': ccActorFieldChange(el); break;
       case 'map-sel': S.sel.map = Number(el.value); ccRenderBody(true); break;
       case 'doc-which': S.doc.which = el.value; break;
+      case 'loc-kind': S.q.locKind = el.value || ''; ccRenderBody(true); break;
+      case 'hist-cmp': S.hist.cmpId = el.value || ''; break;
+      case 'diff-kind': S.hist.diffKind = el.value || ''; ccRenderBody(true); break;
       case 'follow': S.follow = !!el.checked; ccDrawMapEx(); break;
       case 'item-lock': break; /* локальные локи — обработка в ccOnClickItemLock */
       case 'fav-only': S.favOnly = !!el.checked; ccRenderBody(true); break;

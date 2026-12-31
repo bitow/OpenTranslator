@@ -806,19 +806,21 @@ async function wolfTranslateDatBuffer(buf, translateFn) {
 function wolfBufferIsUtf8(buf) {
   const recs = wolfScanTextRecords(buf);
   const tdStrict = new TextDecoder('utf-8', { fatal: true });
-  let validUtf8 = 0, invalid = 0;
+  let validUtf8 = 0, invalid = 0, ascii = 0;
   for (const r of recs) {
     let body = buf.subarray(r.off + 4, r.off + 4 + r.len);
     if (body.length && body[body.length - 1] === 0) body = body.subarray(0, -1);
     let hasHigh = false;
     for (let i = 0; i < body.length; i++) if (body[i] >= 0x80) { hasHigh = true; break; }
-    if (!hasHigh) continue;
+    // : чисто ASCII-запись — валидный UTF-8 (раньше пропускалась и карта с
+    // английским текстом считалась НЕ-UTF8 и не переводилась).
+    if (!hasHigh) { ascii++; continue; }
     try { tdStrict.decode(body); validUtf8++; } catch (e) { invalid++; }
   }
   // Wolf3-карта: реальные японские записи — валидный UTF-8; случайные
   // бинарные «записи» (ложные срабатывания сканера) могут не быть UTF-8,
   // поэтому решает большинство, а не «все записи».
-  return validUtf8 > 0 && validUtf8 >= invalid;
+  return (validUtf8 + ascii) > 0 && validUtf8 >= invalid;
 }
 
 // Перевод .mps (текст событий карт: реплики/выборы/подписи). Только UTF-8
@@ -997,7 +999,7 @@ function wolfPatchGameDatFonts(buf, family) {
   const out = Buffer.from(Buffer.concat(parts));
   // filesize = размер файла - 1 (поле сразу после строк); пересчитываем,
   // только если исходное поле было валидным (не у всех сборок совпадает).
-  const oldFs = buf.readUInt32LE(gd.stringsEnd);
+  const oldFs = (gd.stringsEnd + 4 <= buf.length) ? buf.readUInt32LE(gd.stringsEnd) : -1; // : не читаем за границей усечённого Game.dat
   const newEnd = gd.stringsEnd + (out.length - buf.length);
   if (oldFs === buf.length - 1 && newEnd + 4 <= out.length) {
     out.writeUInt32LE(out.length - 1, newEnd);

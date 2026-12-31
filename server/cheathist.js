@@ -36,8 +36,15 @@ function keyFor(exe) {
 
 const MAX_ENTRIES = 500;
 const MAX_SNAPS = 20;
-const MAX_RESTORE = 1200;       // максимум команд восстановления за раз
+// 0.86: MAX_RESTORE больше НЕ обрезает план восстановления молча.
+// Раньше restorePlan() делал .slice(0, MAX_RESTORE) — снимок восстанавливался
+// частично, а API/UI сообщали об успехе. Теперь план возвращается целиком
+// и исполняется пачками (RESTORE_CHUNK) с прогрессом и проверкой результата.
+// Константа осталась для совместимости: это «мягкий порог», выше которого
+// API включает пакетный режим с прогрессом и предупреждением в ответе.
+const MAX_RESTORE = 1200;
 const RESTORE_CHUNK = 80;       // команд в одной пачке очереди хука
+const RESTORE_HARD_LIMIT = 20000; // абсолютный потолок плана (защита от бесконечности)
 // Потолки полного снимка (защита от гигантских игр/зависаний).
 const MAX_STATE_VARS = 4000;
 const MAX_STATE_SWITCHES = 4000;
@@ -96,7 +103,8 @@ function extractState(snap) {
     if (!v || v.id == null) continue;
     if (!prim(v.v)) continue;
     const id = Number(v.id);
-    if (!Number.isFinite(id) || id <= 0) continue;
+    // : только целые id (иначе снимок с id:1.5 восстанавливался в переменную 1)
+    if (!Number.isFinite(id) || id <= 0 || !Number.isInteger(id)) continue;
     if (nv >= MAX_STATE_VARS) { truncated = true; break; }
     st.variables[String(id)] = v.v;
     nv++;
@@ -105,7 +113,7 @@ function extractState(snap) {
   for (const sw of (Array.isArray(s.switches) ? s.switches : [])) {
     if (!sw || sw.id == null) continue;
     const id = Number(sw.id);
-    if (!Number.isFinite(id) || id <= 0) continue;
+    if (!Number.isFinite(id) || id <= 0 || !Number.isInteger(id)) continue;
     if (ns >= MAX_STATE_SWITCHES) { truncated = true; break; }
     st.switches[String(id)] = sw.v ? 1 : 0;
     ns++;
@@ -159,7 +167,14 @@ function stateDiff(a, b) {
 }
 
 // План восстановления: список штатных act-действий (в безопасном порядке).
-function restorePlan(state) {
+// 0.86: план возвращается ЦЕЛИКОМ (без .slice(0, MAX_RESTORE)) — частичное
+// восстановление больше не маскируется под успешное: вызывающая сторона
+// получает полный список, показывает количество изменений и исполняет его
+// пачками (applyActPlan). opts.max — явный потолок (по умолчанию
+// RESTORE_HARD_LIMIT), о превышении сообщает restorePlanInfo().capped.
+function restorePlan(state, opts) {
+  const o = opts || {};
+  const max = Number.isFinite(Number(o.max)) && Number(o.max) > 0 ? Math.floor(Number(o.max)) : RESTORE_HARD_LIMIT;
   const plan = [];
   if (!state || typeof state !== 'object') return plan;
   const sw = state.switches && typeof state.switches === 'object' ? state.switches : {};
@@ -170,7 +185,11 @@ function restorePlan(state) {
   const vv = state.variables && typeof state.variables === 'object' ? state.variables : {};
   for (const id of Object.keys(vv)) {
     const n = Math.floor(Number(id));
-    if (n > 0) plan.push({ act: 'var.set', args: { id: n, v: vv[id] } });
+    // Только примитивы: объект/массив в переменной штатным var.set не восстановить.
+    const val = vv[id];
+    const prim = val === null ? null
+      : ((typeof val === 'number' && isFinite(val)) || typeof val === 'string' || typeof val === 'boolean') ? val : undefined;
+    if (n > 0 && prim !== undefined) plan.push({ act: 'var.set', args: { id: n, v: prim } });
   }
   if (typeof state.gold === 'number' && isFinite(state.gold) && state.gold >= 0) {
     plan.push({ act: 'gold.set', args: { v: Math.floor(state.gold) } });
@@ -183,7 +202,47 @@ function restorePlan(state) {
       if (n > 0) plan.push({ act: 'item.set', args: { kind: kind, id: n, n: cnt } });
     }
   }
-  return plan.slice(0, MAX_RESTORE);
+  if (plan.length > max) return plan.slice(0, max);
+  return plan;
+}
+
+// Сводка плана восстановления для API: сколько команд и каких типов, есть ли
+// обрезка по жёсткому лимиту. Ничего не исполняет.
+function restorePlanInfo(state, opts) {
+  const o = opts || {};
+  const max = Number.isFinite(Number(o.max)) && Number(o.max) > 0 ? Math.floor(Number(o.max)) : RESTORE_HARD_LIMIT;
+  const full = restorePlan(state, { max: RESTORE_HARD_LIMIT + 1 });
+  const kinds = { switches: 0, variables: 0, gold: 0, items: 0, weapons: 0, armors: 0 };
+  for (const p of full) {
+    if (p.act === 'switch.set') kinds.switches++;
+    else if (p.act === 'var.set') kinds.variables++;
+    else if (p.act === 'gold.set') kinds.gold++;
+    else if (p.act === 'item.set') {
+      if (p.args.kind === 'weapon') kinds.weapons++;
+      else if (p.args.kind === 'armor') kinds.armors++;
+      else kinds.items++;
+    }
+  }
+  const total = full.length;
+  return {
+    total: Math.min(total, max),
+    fullTotal: total,
+    capped: total > max,
+    kinds: kinds,
+    batches: Math.ceil(Math.min(total, max) / RESTORE_CHUNK)
+  };
+}
+
+// Очистка импортируемого состояния снимка: типы, пределы, без объектов и
+// прототипных ключей. Используется при импорте файла снимков (недоверенные
+// данные) — защита от гигантских/вредоносных структур.
+function sanitizeState(st) {
+  const s = (st && typeof st === 'object' && !Array.isArray(st)) ? st : {};
+  const out = extractState(s);
+  if (String(s.engine || '').length > 16) out.engine = String(s.engine).slice(0, 16);
+  out.engine = String(s.engine || '').slice(0, 16).toLowerCase();
+  out.full = 1;
+  return out;
 }
 
 class CheatHistoryStore {
@@ -237,6 +296,9 @@ class CheatHistoryStore {
       act: String(r.act || '').slice(0, 60),
       args: sanitizeArgs(r.args),
       ok: r.ok !== false,
+      // 0.86: статус выполнения строкой — ok | failed | unsupported | partial.
+      // Неуспешная команда никогда не пишется как успешно применённый чит.
+      status: r.status ? String(r.status).slice(0, 20) : ((r.ok !== false) ? 'ok' : 'failed'),
       result: result,
       error: r.error ? String(r.error).slice(0, 200) : ''
     };
@@ -322,11 +384,13 @@ class CheatHistoryStore {
       if (!st) continue;
       // Снимок без привязки к движку не применяем к чужому движку:
       // проверка движка — на стороне восстановления (engineState).
+      // 0.86: импорт — недоверенные данные: чистим состояние (типы, пределы,
+      // только примитивы; объекты/массивы/прототипные ключи отбрасываются).
       const clean = {
         id: 'sn-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 7),
         name: String(s.name || 'Импорт').slice(0, 80),
         t: Number(s.t) || Date.now(),
-        state: st
+        state: sanitizeState(st)
       };
       doc.snaps.push(clean);
       imported++;
@@ -338,8 +402,9 @@ class CheatHistoryStore {
 }
 
 module.exports = {
-  CheatHistoryStore, isMutatingAct, sanitizeArgs, extractState, restorePlan, stateDiff,
-  MAX_ENTRIES, MAX_SNAPS, MAX_RESTORE, RESTORE_CHUNK, maxStateCaps: () => ({
+  CheatHistoryStore, isMutatingAct, sanitizeArgs, extractState, restorePlan, restorePlanInfo,
+  sanitizeState, stateDiff,
+  MAX_ENTRIES, MAX_SNAPS, MAX_RESTORE, RESTORE_CHUNK, RESTORE_HARD_LIMIT, maxStateCaps: () => ({
     vars: MAX_STATE_VARS, switches: MAX_STATE_SWITCHES, items: MAX_STATE_ITEMS
   }), normExe, keyFor
 };

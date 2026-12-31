@@ -216,7 +216,7 @@ function buildPckV2(items, opts) {
     buildPckV2([{ path: 'x.txt', data: Buffer.from('x') }]));
   const items = [
     { name: 'GodotGame', path: gdir.replace(/\//g, '\\'), exes: ['Game.exe'], engine: 'godot' },
-    { name: 'NotGodot', path: 'F:/games/other', exes: ['Other.exe'], engine: 'renpy' },
+    { name: 'NotGodot', path: 'C:/Games/other', exes: ['Other.exe'], engine: 'renpy' },
     { name: 'GodotMissing', path: (tmp + '/lib/missing').replace(/\\/g, '/'), exes: ['M.exe'], engine: 'godot' }
   ];
   fs.writeFileSync(inv, JSON.stringify(items));

@@ -36,9 +36,9 @@
 </head>
 <body>
 <div id="plate">
-  <div id="src"></div>
+  <div id="src" data-i18n-skip></div>
   <div id="dst">Жду строку из игры…</div>
-  <div id="hint"></div>
+  <div id="hint" data-i18n-skip></div>
 </div>
 <script src="i18n.js"></script>
 <script>
@@ -55,6 +55,19 @@
 // варианты A/B — hooks/overlay/README.md.
 // ============================================================
 'use strict';
+// : #dst — данные игры (перевод строки), i18n не должна их трогать
+// (контейнер помечается data-i18n-skip); стартовую подсказку переводим сами.
+(function () {
+  var d = document.getElementById('dst');
+  if (!d) return;
+  d.setAttribute('data-i18n-skip', '');
+  try {
+    if (window.I18N && typeof I18N.t === 'function') {
+      var t0 = I18N.t('Жду строку из игры…');
+      if (t0) d.textContent = t0;
+    }
+  } catch (e) { /* noop */ }
+})();
 var lastT = 0; // метка времени последней показанной строки
 // : настройки оверлея с сервера (GET /api/overlay/settings):
 // позиция плашки, прозрачность подложки, размер шрифта. Опрос раз в 2 с —
@@ -143,6 +156,54 @@ window.addEventListener('resize', function () { applyOverlaySettings(); });
 if (window.visualViewport && window.visualViewport.addEventListener) {
   window.visualViewport.addEventListener('resize', function () { applyOverlaySettings(); });
 }
+// 0.86: геометрия окна (позиция/размер) — сохраняется на сервере
+// (data/overlay.json, поле geo) при перемещении/изменении размера и
+// восстанавливается при следующем открытии. Состояние переживает перезапуск
+// сервера и приложения; окно за пределами экрана не восстанавливается.
+(function () {
+  var lastGeo = '';
+  var saveT = null;
+  function curGeo() {
+    var w = Math.round(window.outerWidth || 0), h = Math.round(window.outerHeight || 0);
+    var x = Math.round(window.screenX), y = Math.round(window.screenY);
+    // 0.86/T-04: отрицательные x/y — монитор левее или выше основного.
+    if (!(w > 0 && h > 0) || !isFinite(x) || !isFinite(y)) return null;
+    return { x: x, y: y, w: w, h: h };
+  }
+  function save() {
+    var g = curGeo();
+    if (!g) return;
+    var s = g.x + ',' + g.y + ',' + g.w + ',' + g.h;
+    if (s === lastGeo) return;
+    lastGeo = s;
+    try {
+      fetch('/api/overlay/geometry', {
+        method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(g)
+      }).catch(function () { /* сервер перезапускается */ });
+    } catch (e) { /* noop */ }
+  }
+  function schedule() { if (saveT) clearTimeout(saveT); saveT = setTimeout(save, 400); }
+  window.addEventListener('resize', schedule);
+  window.addEventListener('mouseup', schedule);
+  setInterval(save, 1500);
+  try {
+    fetch('/api/overlay/geometry', { cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        var g = d && d.geo;
+        if (!g) return;
+        var sw = (window.screen && window.screen.availWidth) || 1920;
+        var sh = (window.screen && window.screen.availHeight) || 1080;
+        if (g.w < 240 || g.h < 80 || g.x + 40 > sw || g.y + 30 > sh) return;
+        if (Math.abs(window.screenX - g.x) < 4 && Math.abs(window.screenY - g.y) < 4 &&
+            Math.abs(window.outerWidth - g.w) < 4 && Math.abs(window.outerHeight - g.h) < 4) return;
+        try { window.moveTo(g.x, g.y); window.resizeTo(g.w, g.h); } catch (e) { /* окно не script-opened */ }
+      })
+      .catch(function () { /* нет геометрии */ });
+  } catch (e) { /* noop */ }
+})();
+
 // Присутствие окна программы: оверлей — тоже окно OpenTranslator, пока оно
 // открыто, сервер не останавливается (heartbeat, см. /api/ui/* в server/index.js).
 (function () {

@@ -32,6 +32,20 @@
 // ============================================================
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
+
+// 0.87/T-06: профили маппера по играм. Ключ профиля — sha1 от
+// нормализованного пути exe (нижний регистр, '/' → '\'), как в data/cheats.
+function normExeKey(exe) {
+  return String(exe || '').trim().toLowerCase().replace(/\//g, '\\');
+}
+function profileKey(exe) {
+  const s = normExeKey(exe);
+  if (!s) return '';
+  return crypto.createHash('sha1').update(s, 'utf8').digest('hex');
+}
+const PROFILE_KEY_RE = /^[a-f0-9]{40}$/;
+const IMPORT_MAX_ACTIONS = 100;
 
 // Каталог действий: id + читаемое название (для UI-карточки).
 const ACTIONS = [
@@ -309,6 +323,10 @@ class Mapper {
     this.file = file;
     this.data = cloneBindings(DEFAULT_MAPPINGS);
     this.devices = []; // handle-конфиги устройств (mapping.devices в файле)
+    // 0.87/T-06: профили по играм: ключ profileKey(exe) -> своя таблица привязок.
+    // В файле — спец-ключ games: { "<sha1(exe)>": { action: binding, ... } }.
+    // Старый плоский файл без games читается как раньше.
+    this.games = {};
   }
 
   // Читаем data/mappings.json. Старый плоский формат (action->{key,gamepad})
@@ -331,6 +349,24 @@ class Mapper {
             }
             continue;
           }
+          // 0.87/T-06: профили маппера по играм (спец-ключ games).
+          if (k === 'games') {
+            if (parsed.games && typeof parsed.games === 'object' && !Array.isArray(parsed.games)) {
+              for (const gk of Object.keys(parsed.games)) {
+                if (!PROFILE_KEY_RE.test(gk)) continue;
+                const raw = parsed.games[gk];
+                if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+                const tbl = {};
+                for (const a of Object.keys(raw)) {
+                  if (a === '__proto__' || a === 'constructor' || a === 'prototype') continue;
+                  if (RESERVED_KEYS[a]) continue;
+                  try { tbl[a] = cloneBinding(normalizeBinding(raw[a], { legacy: true })); } catch (e) { /* битая запись — пропускаем */ }
+                }
+                if (Object.keys(tbl).length) this.games[gk] = tbl;
+              }
+            }
+            continue;
+          }
           try {
             const norm = normalizeBinding(parsed[k], { legacy: true });
             this.data[k] = cloneBinding(norm);
@@ -348,6 +384,12 @@ class Mapper {
     const out = {};
     for (const k of Object.keys(this.data)) out[k] = cloneBinding(this.data[k]);
     if (this.devices.length) out.devices = this.devices.map(cloneDevice);
+    // 0.87/T-06: профили по играм — спец-ключ games (пустой не пишем).
+    const gk = Object.keys(this.games);
+    if (gk.length) {
+      out.games = {};
+      for (const k of gk) out.games[k] = cloneBindings(this.games[k]);
+    }
     // Атомарная запись (tmp + rename): файл привязок не бывает полузаписан.
     const tmp = this.file + '.' + process.pid + '.tmp';
     try {
@@ -362,11 +404,53 @@ class Mapper {
 
   all() { return cloneBindings(this.data); }
 
+  // ---------- 0.87/T-06: профили по играм ----------
+  // Таблица для игры: профиль игры, если он создан, иначе общая (this.data).
+  _table(exe) {
+    const k = profileKey(exe);
+    return (k && this.games[k]) ? this.games[k] : null;
+  }
+  allFor(exe) { return cloneBindings(this._table(exe) || this.data); }
+  hasProfile(exe) { const k = profileKey(exe); return !!(k && this.games[k]); }
+  profileKeys() { return Object.keys(this.games); }
+  // Экспорт профиля игры (полная эффективная таблица — пригодна для импорта).
+  exportProfile(exe) { return { v: 1, key: profileKey(exe), mappings: this.allFor(exe) }; }
+  // Удалить профиль игры (игра снова использует общую таблицу).
+  removeProfile(exe) {
+    const k = profileKey(exe);
+    if (!k || !this.games[k]) return false;
+    delete this.games[k];
+    this.save();
+    return true;
+  }
+  // Импорт профиля: таблица начинается с DEFAULT_MAPPINGS, поверх — валидные
+  // привязки из файла (лимит IMPORT_MAX_ACTIONS, невалидные пропускаются).
+  importProfile(exe, data) {
+    const k = profileKey(exe);
+    if (!k) throw new Error('нужен gameExe: профиль привязан к игре');
+    const obj = (data && typeof data === 'object' && !Array.isArray(data)) ? data : null;
+    const src = obj && obj.mappings && typeof obj.mappings === 'object' && !Array.isArray(obj.mappings) ? obj.mappings : obj;
+    if (!src || typeof src !== 'object' || Array.isArray(src)) throw new Error('import: нужен объект привязок');
+    const keys = Object.keys(src);
+    if (keys.length > IMPORT_MAX_ACTIONS) throw new Error('import: не больше ' + IMPORT_MAX_ACTIONS + ' привязок');
+    const tbl = cloneBindings(DEFAULT_MAPPINGS);
+    let imported = 0, skipped = 0;
+    for (const a of keys) {
+      if (a === '__proto__' || a === 'constructor' || a === 'prototype' || RESERVED_KEYS[a]) { skipped++; continue; }
+      if (!ACTION_RE.test(a)) { skipped++; continue; }
+      try { tbl[a] = cloneBinding(normalizeBinding(src[a])); imported++; } catch (e) { skipped++; }
+    }
+    this.games[k] = tbl;
+    this.save();
+    return { ok: true, key: k, imported: imported, skipped: skipped };
+  }
+
   devicesList() { return this.devices.map(cloneDevice); }
 
-  get(action) {
-    if (!Object.prototype.hasOwnProperty.call(this.data, action)) return null;
-    const b = this.data[action];
+  get(action, exe) {
+    const tbl = (exe && this._table(exe)) || this.data;
+    if (!Object.prototype.hasOwnProperty.call(tbl, action)) return null;
+    const b = tbl[action];
     return b ? cloneBinding(b) : null;
   }
 
@@ -375,16 +459,18 @@ class Mapper {
   // нескольким действиям. Возвращает [{type, value, actions:[...]}].
   // Хуки при срабатывании применяют первое действие по порядку таблицы,
   // поэтому конфликт — повод показать предупреждение в UI.
-  conflicts() {
+  // exe — проверить конфликты в таблице игры (профиль, если есть).
+  conflicts(exe) {
+    const table = (exe && this._table(exe)) || this.data;
     const byToken = new Map();
     const add = (token, type, value, action) => {
       let cur = byToken.get(token);
       if (!cur) { cur = { type: type, value: value, actions: [] }; byToken.set(token, cur); }
       if (cur.actions.indexOf(action) < 0) cur.actions.push(action);
     };
-    for (const action of Object.keys(this.data)) {
+    for (const action of Object.keys(table)) {
       if (RESERVED_KEYS[action]) continue;
-      const b = this.data[action];
+      const b = table[action];
       if (!b || typeof b !== 'object') continue;
       if (b.key) {
         const mods = Array.isArray(b.modifiers) && b.modifiers.length ? b.modifiers.join('+') : '';
@@ -413,13 +499,17 @@ class Mapper {
   // undefined/null = «не трогать», '' / [] / '' для threshold = «очистить»).
   // Бросаем на невалидный action/key/gamepad/axes/modifiers/threshold/device —
   // маршрут отдаёт 400.
-  set(action, binding) {
+  set(action, binding, exe) {
     if (typeof action !== 'string' || !ACTION_RE.test(action) || RESERVED_KEYS[action]) {
       throw new Error('невалидное действие: ' + action);
     }
+    // 0.87/T-06: с exe пишем в профиль игры (при первом изменении он
+    // создаётся копией текущей общей таблицы).
+    const k = exe ? profileKey(exe) : '';
+    const table = k ? (this.games[k] || (this.games[k] = cloneBindings(this.data))) : this.data;
     const b = binding || {};
-    const cur = Object.prototype.hasOwnProperty.call(this.data, action) && this.data[action]
-      ? cloneBinding(this.data[action]) : { key: '', gamepad: '' };
+    const cur = Object.prototype.hasOwnProperty.call(table, action) && table[action]
+      ? cloneBinding(table[action]) : { key: '', gamepad: '' };
     // Собираем «сырую» привязку из текущей, затем накатываем патч.
     const raw = { key: cur.key, gamepad: cur.gamepad };
     if (cur.modifiers) raw.modifiers = cur.modifiers.slice();
@@ -470,23 +560,30 @@ class Mapper {
     }
 
     const norm = normalizeBinding(raw); // финальная проверка инвариантов
-    this.data[action] = cloneBinding(norm);
+    table[action] = cloneBinding(norm);
     this.save();
     return cloneBinding(norm);
   }
 
   // Удалить привязку действия (CRUD-удаление). Возвращает был ли.
-  remove(action) {
-    if (!Object.prototype.hasOwnProperty.call(this.data, action) || !this.data[action]) return false;
-    delete this.data[action];
+  remove(action, exe) {
+    // : с exe без созданного профиля — нечего удалять в профиле; общую
+    // таблицу не трогаем (раньше удаление уходило в неё, как у всех игр).
+    const table = exe ? this._table(exe) : this.data;
+    if (!table) return false;
+    if (!Object.prototype.hasOwnProperty.call(table, action) || !table[action]) return false;
+    delete table[action];
     this.save();
     return true;
   }
 
-  // Сбросить всю таблицу привязок к дефолтам (устройства не трогаем —
-  // это обнаруженные handle-конфиги, их забывают точечно).
-  reset() {
-    this.data = cloneBindings(DEFAULT_MAPPINGS);
+  // Сбросить таблицу привязок к дефолтам (устройства не трогаем — это
+  // обнаруженные handle-конфиги, их забывают точечно). С exe — сброс/создание
+  // профиля игры к дефолтам, общая таблица не меняется.
+  reset(exe) {
+    const k = exe ? profileKey(exe) : '';
+    if (k) this.games[k] = cloneBindings(DEFAULT_MAPPINGS);
+    else this.data = cloneBindings(DEFAULT_MAPPINGS);
     this.save();
     return this;
   }
@@ -513,9 +610,13 @@ class Mapper {
     if (idx < 0) return false;
     const dev = this.devices[idx];
     this.devices.splice(idx, 1);
-    for (const a of Object.keys(this.data)) {
-      const b = this.data[a];
-      if (b && b.device && (b.device === dev.handle || b.device === dev.id)) delete b.device;
+    // 0.87/T-06: ссылки на устройство снимаем и в общей таблице, и в профилях игр.
+    const tables = [this.data].concat(Object.keys(this.games).map(k => this.games[k]));
+    for (const table of tables) {
+      for (const a of Object.keys(table)) {
+        const b = table[a];
+        if (b && b.device && (b.device === dev.handle || b.device === dev.id)) delete b.device;
+      }
     }
     this.save();
     return true;
@@ -531,5 +632,7 @@ module.exports = {
   deviceHandle,
   normalizeBinding,
   normalizeAxes,
-  normalizeMods
+  normalizeMods,
+  profileKey,
+  normExeKey
 };

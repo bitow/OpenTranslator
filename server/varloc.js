@@ -41,6 +41,12 @@ function ctxKey(engine, lang, orig) {
 
 // Языки интерфейса приложения (public/i18n.js: en, ru, ja, zh, hi).
 const UI_LANGS = ['ru', 'en', 'ja', 'zh', 'hi'];
+// 0.87: язык локализации — только из UI_LANGS (иначе '__proto__' и т.п.
+// попадает ключом в doc.langs и пишет в Object.prototype).
+function isUiLang(l) { return typeof l === 'string' && UI_LANGS.indexOf(l) >= 0; }
+// 0.86: потолок импорта локализации (недоверенный файл не должен раздувать
+// хранилище игры до бесконечности).
+const MAX_IMPORT_ENTRIES = 5000;
 
 // ============================================================
 // Офлайн-словарь: точные имена (нормализованные, без регистра и
@@ -48,146 +54,146 @@ const UI_LANGS = ['ru', 'en', 'ja', 'zh', 'hi'];
 // RPG Maker / Ren'Py, которые чаще всего встречаются в играх.
 // ============================================================
 const PHRASES = {
-  playergold: { ru: 'Золото игрока', ja: 'プレイヤーのゴールド', zh: '玩家金币' },
-  currenthp: { ru: 'Текущее здоровье', ja: '現在のHP', zh: '当前生命值' },
-  currentmp: { ru: 'Текущая мана', ja: '現在のMP', zh: '当前法力值' },
-  questcompleted: { ru: 'Задание выполнено', ja: 'クエスト完了', zh: '任务完成' },
-  enemycount: { ru: 'Количество противников', ja: '敵の数', zh: '敌人数量' },
-  gametime: { ru: 'Игровое время', ja: 'ゲーム時間', zh: '游戏时间' },
-  playerlevel: { ru: 'Уровень игрока', ja: 'プレイヤーのレベル', zh: '玩家等级' },
-  playerexp: { ru: 'Опыт игрока', ja: 'プレイヤーの経験値', zh: '玩家经验' },
-  playerhp: { ru: 'Здоровье игрока', ja: 'プレイヤーのHP', zh: '玩家生命值' },
-  playermp: { ru: 'Мана игрока', ja: 'プレイヤーのMP', zh: '玩家法力值' },
-  maxhp: { ru: 'Максимальное здоровье', ja: '最大HP', zh: '最大生命值' },
-  maxmp: { ru: 'Максимальная мана', ja: '最大MP', zh: '最大法力值' },
-  itemcount: { ru: 'Количество предметов', ja: 'アイテム数', zh: '物品数量' },
-  gold: { ru: 'Золото', ja: 'ゴールド', zh: '金币' },
-  money: { ru: 'Деньги', ja: '所持金', zh: '金钱' },
-  hp: { ru: 'Здоровье', ja: 'HP', zh: '生命值' },
-  mp: { ru: 'Мана', ja: 'MP', zh: '法力值' },
-  tp: { ru: 'Тактический запас', ja: 'TP', zh: '战术点' },
-  exp: { ru: 'Опыт', ja: '経験値', zh: '经验' },
-  level: { ru: 'Уровень', ja: 'レベル', zh: '等级' },
-  time: { ru: 'Время', ja: '時間', zh: '时间' },
-  score: { ru: 'Счёт', ja: 'スコア', zh: '得分' },
-  kills: { ru: 'Убийства', ja: '撃破数', zh: '击杀数' },
-  deaths: { ru: 'Смерти', ja: '死亡数', zh: '死亡次数' },
-  quest: { ru: 'Задание', ja: 'クエスト', zh: '任务' },
-  chapter: { ru: 'Глава', ja: 'チャプター', zh: '章节' },
-  stage: { ru: 'Этап', ja: 'ステージ', zh: '关卡' },
-  map: { ru: 'Карта', ja: 'マップ', zh: '地图' },
-  player: { ru: 'Игрок', ja: 'プレイヤー', zh: '玩家' },
-  playerx: { ru: 'Координата игрока X', ja: 'プレイヤーのX座標', zh: '玩家X坐标' },
-  playery: { ru: 'Координата игрока Y', ja: 'プレイヤーのY座標', zh: '玩家Y坐标' },
-  day: { ru: 'День', ja: '日', zh: '天数' },
-  year: { ru: 'Год', ja: '年', zh: '年份' },
-  month: { ru: 'Месяц', ja: '月', zh: '月份' },
-  hour: { ru: 'Час', ja: '時', zh: '小时' },
-  minute: { ru: 'Минута', ja: '分', zh: '分钟' },
-  difficulty: { ru: 'Сложность', ja: '難易度', zh: '难度' },
-  progress: { ru: 'Прогресс', ja: '進行度', zh: '进度' },
-  ending: { ru: 'Концовка', ja: 'エンディング', zh: '结局' },
-  route: { ru: 'Маршрут', ja: 'ルート', zh: '路线' },
-  affection: { ru: 'Привязанность', ja: '好感度', zh: '好感度' },
-  trust: { ru: 'Доверие', ja: '信頼', zh: '信任' },
-  love: { ru: 'Любовь', ja: '愛情', zh: '爱情' },
-  fear: { ru: 'Страх', ja: '恐怖', zh: '恐惧' },
-  stress: { ru: 'Стресс', ja: 'ストレス', zh: '压力' },
-  stamina: { ru: 'Выносливость', ja: 'スタミナ', zh: '体力' },
-  energy: { ru: 'Энергия', ja: 'エネルギー', zh: '能量' },
-  hunger: { ru: 'Голод', ja: '空腹', zh: '饥饿' },
-  thirst: { ru: 'Жажда', ja: '渇き', zh: '口渴' },
-  fatigue: { ru: 'Усталость', ja: '疲労', zh: '疲劳' },
-  attack: { ru: 'Атака', ja: '攻撃', zh: '攻击' },
-  defense: { ru: 'Защита', ja: '防御', zh: '防御' },
-  speed: { ru: 'Скорость', ja: '速度', zh: '速度' },
-  luck: { ru: 'Удача', ja: '運', zh: '幸运' },
-  agility: { ru: 'Ловкость', ja: '敏捷', zh: '敏捷' },
-  magic: { ru: 'Магия', ja: '魔法', zh: '魔法' },
-  faith: { ru: 'Вера', ja: '信仰', zh: '信仰' },
-  sin: { ru: 'Грех', ja: '罪', zh: '罪孽' },
-  lust: { ru: 'Похоть', ja: '欲情', zh: '欲望' },
-  corruption: { ru: 'Порча', ja: '堕落', zh: '堕落' },
-  suspicion: { ru: 'Подозрение', ja: '疑念', zh: '怀疑' },
-  crime: { ru: 'Преступление', ja: '犯罪', zh: '罪行' },
-  bounty: { ru: 'Награда за голову', ja: '懸賞金', zh: '赏金' },
-  reputation: { ru: 'Репутация', ja: '評判', zh: '声望' },
-  fame: { ru: 'Известность', ja: '名声', zh: '名声' },
-  rank: { ru: 'Ранг', ja: 'ランク', zh: '排名' },
-  points: { ru: 'Очки', ja: 'ポイント', zh: '点数' },
-  token: { ru: 'Жетон', ja: 'トークン', zh: '代币' },
-  crystal: { ru: 'Кристалл', ja: 'クリスタル', zh: '水晶' },
-  key: { ru: 'Ключ', ja: '鍵', zh: '钥匙' },
-  haskey: { ru: 'Есть ключ', ja: '鍵を持っている', zh: '拥有钥匙' },
-  door: { ru: 'Дверь', ja: 'ドア', zh: '门' },
-  open: { ru: 'Открыто', ja: '開いている', zh: '已打开' },
-  locked: { ru: 'Заблокировано', ja: 'ロック中', zh: '已锁定' },
-  completed: { ru: 'Выполнено', ja: '完了', zh: '已完成' },
-  finished: { ru: 'Завершено', ja: '終了', zh: '已结束' },
-  started: { ru: 'Начато', ja: '開始済み', zh: '已开始' },
-  found: { ru: 'Найдено', ja: '発見済み', zh: '已找到' },
-  visited: { ru: 'Посещено', ja: '訪問済み', zh: '已访问' },
-  unlocked: { ru: 'Разблокировано', ja: '解放済み', zh: '已解锁' },
-  count: { ru: 'Количество', ja: '数', zh: '数量' },
-  total: { ru: 'Всего', ja: '合計', zh: '总计' },
-  current: { ru: 'Текущее', ja: '現在', zh: '当前' },
-  max: { ru: 'Максимум', ja: '最大', zh: '最大' },
-  min: { ru: 'Минимум', ja: '最小', zh: '最小' },
-  game: { ru: 'Игра', ja: 'ゲーム', zh: '游戏' },
-  world: { ru: 'Мир', ja: '世界', zh: '世界' },
-  name: { ru: 'Имя', ja: '名前', zh: '名字' },
-  playername: { ru: 'Имя игрока', ja: 'プレイヤー名', zh: '玩家名字' },
-  status: { ru: 'Статус', ja: 'ステータス', zh: '状态' },
-  flag: { ru: 'Флаг', ja: 'フラグ', zh: '标志' },
-  shop: { ru: 'Магазин', ja: 'ショップ', zh: '商店' },
-  inventory: { ru: 'Инвентарь', ja: 'インベントリ', zh: '背包' },
-  weapon: { ru: 'Оружие', ja: '武器', zh: '武器' },
-  armor: { ru: 'Броня', ja: '防具', zh: '护甲' },
-  item: { ru: 'Предмет', ja: 'アイテム', zh: '物品' },
-  skill: { ru: 'Навык', ja: 'スキル', zh: '技能' },
-  actor: { ru: 'Персонаж', ja: 'キャラクター', zh: '角色' },
-  party: { ru: 'Отряд', ja: 'パーティ', zh: '队伍' },
-  guild: { ru: 'Гильдия', ja: 'ギルド', zh: '公会' },
-  town: { ru: 'Город', ja: '街', zh: '城镇' },
-  dungeon: { ru: 'Подземелье', ja: 'ダンジョン', zh: '地下城' },
-  forest: { ru: 'Лес', ja: '森', zh: '森林' },
-  cave: { ru: 'Пещера', ja: '洞窟', zh: '洞穴' },
-  castle: { ru: 'Замок', ja: '城', zh: '城堡' },
-  village: { ru: 'Деревня', ja: '村', zh: '村庄' },
-  battle: { ru: 'Бой', ja: '戦闘', zh: '战斗' },
-  win: { ru: 'Победа', ja: '勝利', zh: '胜利' },
-  lose: { ru: 'Поражение', ja: '敗北', zh: '失败' },
-  turn: { ru: 'Ход', ja: 'ターン', zh: '回合' },
-  round: { ru: 'Раунд', ja: 'ラウンド', zh: '回合' },
-  damage: { ru: 'Урон', ja: 'ダメージ', zh: '伤害' },
-  heal: { ru: 'Лечение', ja: '回復', zh: '治疗' },
-  reward: { ru: 'Награда', ja: '報酬', zh: '奖励' },
-  price: { ru: 'Цена', ja: '価格', zh: '价格' },
-  cost: { ru: 'Стоимость', ja: 'コスト', zh: '消耗' },
-  event: { ru: 'Событие', ja: 'イベント', zh: '事件' },
-  hint: { ru: 'Подсказка', ja: 'ヒント', zh: '提示' },
-  tutorial: { ru: 'Обучение', ja: 'チュートリアル', zh: '教程' },
-  save: { ru: 'Сохранение', ja: 'セーブ', zh: '存档' },
-  load: { ru: 'Загрузка', ja: 'ロード', zh: '读取' },
-  volume: { ru: 'Громкость', ja: '音量', zh: '音量' },
-  bgm: { ru: 'Музыка', ja: 'BGM', zh: '音乐' },
-  fontsize: { ru: 'Размер шрифта', ja: '文字サイズ', zh: '字体大小' },
-  language: { ru: 'Язык', ja: '言語', zh: '语言' },
-  debug: { ru: 'Отладка', ja: 'デバッグ', zh: '调试' },
-  random: { ru: 'Случайно', ja: 'ランダム', zh: '随机' },
-  version: { ru: 'Версия', ja: 'バージョン', zh: '版本' },
-  enabled: { ru: 'Включено', ja: '有効', zh: '已启用' },
-  disabled: { ru: 'Отключено', ja: '無効', zh: '已禁用' },
-  on: { ru: 'Вкл', ja: 'オン', zh: '开' },
-  off: { ru: 'Выкл', ja: 'オフ', zh: '关' },
-  girlfriend: { ru: 'Девушка', ja: '彼女', zh: '女友' },
-  wife: { ru: 'Жена', ja: '妻', zh: '妻子' },
-  mother: { ru: 'Мать', ja: '母', zh: '母亲' },
-  sister: { ru: 'Сестра', ja: '姉妹', zh: '姐妹' },
-  daughter: { ru: 'Дочь', ja: '娘', zh: '女儿' },
-  friend: { ru: 'Друг', ja: '友達', zh: '朋友' },
-  relationship: { ru: 'Отношения', ja: '関係', zh: '关系' },
-  pregnancy: { ru: 'Беременность', ja: '妊娠', zh: '怀孕' }
+  playergold: { ru: 'Золото игрока', ja: 'プレイヤーのゴールド', zh: '玩家金币', hi: 'खिलाड़ी का सोना' },
+  currenthp: { ru: 'Текущее здоровье', ja: '現在のHP', zh: '当前生命值', hi: 'वर्तमान स्वास्थ्य' },
+  currentmp: { ru: 'Текущая мана', ja: '現在のMP', zh: '当前法力值', hi: 'वर्तमान माना' },
+  questcompleted: { ru: 'Задание выполнено', ja: 'クエスト完了', zh: '任务完成', hi: 'क्वेस्ट पूरी हुई' },
+  enemycount: { ru: 'Количество противников', ja: '敵の数', zh: '敌人数量', hi: 'दुश्मनों की संख्या' },
+  gametime: { ru: 'Игровое время', ja: 'ゲーム時間', zh: '游戏时间', hi: 'खेल का समय' },
+  playerlevel: { ru: 'Уровень игрока', ja: 'プレイヤーのレベル', zh: '玩家等级', hi: 'खिलाड़ी का स्तर' },
+  playerexp: { ru: 'Опыт игрока', ja: 'プレイヤーの経験値', zh: '玩家经验', hi: 'खिलाड़ी का अनुभव' },
+  playerhp: { ru: 'Здоровье игрока', ja: 'プレイヤーのHP', zh: '玩家生命值', hi: 'खिलाड़ी का स्वास्थ्य' },
+  playermp: { ru: 'Мана игрока', ja: 'プレイヤーのMP', zh: '玩家法力值', hi: 'खिलाड़ी की माना' },
+  maxhp: { ru: 'Максимальное здоровье', ja: '最大HP', zh: '最大生命值', hi: 'अधिकतम स्वास्थ्य' },
+  maxmp: { ru: 'Максимальная мана', ja: '最大MP', zh: '最大法力值', hi: 'अधिकतम माना' },
+  itemcount: { ru: 'Количество предметов', ja: 'アイテム数', zh: '物品数量', hi: 'वस्तुओं की संख्या' },
+  gold: { ru: 'Золото', ja: 'ゴールド', zh: '金币', hi: 'सोना' },
+  money: { ru: 'Деньги', ja: '所持金', zh: '金钱', hi: 'पैसा' },
+  hp: { ru: 'Здоровье', ja: 'HP', zh: '生命值', hi: 'स्वास्थ्य' },
+  mp: { ru: 'Мана', ja: 'MP', zh: '法力值', hi: 'माना' },
+  tp: { ru: 'Тактический запас', ja: 'TP', zh: '战术点', hi: 'रणनीतिक बिंदु' },
+  exp: { ru: 'Опыт', ja: '経験値', zh: '经验', hi: 'अनुभव' },
+  level: { ru: 'Уровень', ja: 'レベル', zh: '等级', hi: 'स्तर' },
+  time: { ru: 'Время', ja: '時間', zh: '时间', hi: 'समय' },
+  score: { ru: 'Счёт', ja: 'スコア', zh: '得分', hi: 'अंक' },
+  kills: { ru: 'Убийства', ja: '撃破数', zh: '击杀数', hi: 'हत्याएँ' },
+  deaths: { ru: 'Смерти', ja: '死亡数', zh: '死亡次数', hi: 'मौतें' },
+  quest: { ru: 'Задание', ja: 'クエスト', zh: '任务', hi: 'क्वेस्ट' },
+  chapter: { ru: 'Глава', ja: 'チャプター', zh: '章节', hi: 'अध्याय' },
+  stage: { ru: 'Этап', ja: 'ステージ', zh: '关卡', hi: 'चरण' },
+  map: { ru: 'Карта', ja: 'マップ', zh: '地图', hi: 'नक्शा' },
+  player: { ru: 'Игрок', ja: 'プレイヤー', zh: '玩家', hi: 'खिलाड़ी' },
+  playerx: { ru: 'Координата игрока X', ja: 'プレイヤーのX座標', zh: '玩家X坐标', hi: 'खिलाड़ी का X निर्देशांक' },
+  playery: { ru: 'Координата игрока Y', ja: 'プレイヤーのY座標', zh: '玩家Y坐标', hi: 'खिलाड़ी का Y निर्देशांक' },
+  day: { ru: 'День', ja: '日', zh: '天数', hi: 'दिन' },
+  year: { ru: 'Год', ja: '年', zh: '年份', hi: 'वर्ष' },
+  month: { ru: 'Месяц', ja: '月', zh: '月份', hi: 'महीना' },
+  hour: { ru: 'Час', ja: '時', zh: '小时', hi: 'घंटा' },
+  minute: { ru: 'Минута', ja: '分', zh: '分钟', hi: 'मिनट' },
+  difficulty: { ru: 'Сложность', ja: '難易度', zh: '难度', hi: 'कठिनाई' },
+  progress: { ru: 'Прогресс', ja: '進行度', zh: '进度', hi: 'प्रगति' },
+  ending: { ru: 'Концовка', ja: 'エンディング', zh: '结局', hi: 'समापन' },
+  route: { ru: 'Маршрут', ja: 'ルート', zh: '路线', hi: 'मार्ग' },
+  affection: { ru: 'Привязанность', ja: '好感度', zh: '好感度', hi: 'स्नेह' },
+  trust: { ru: 'Доверие', ja: '信頼', zh: '信任', hi: 'विश्वास' },
+  love: { ru: 'Любовь', ja: '愛情', zh: '爱情', hi: 'प्रेम' },
+  fear: { ru: 'Страх', ja: '恐怖', zh: '恐惧', hi: 'डर' },
+  stress: { ru: 'Стресс', ja: 'ストレス', zh: '压力', hi: 'तनाव' },
+  stamina: { ru: 'Выносливость', ja: 'スタミナ', zh: '体力', hi: 'सहनशक्ति' },
+  energy: { ru: 'Энергия', ja: 'エネルギー', zh: '能量', hi: 'ऊर्जा' },
+  hunger: { ru: 'Голод', ja: '空腹', zh: '饥饿', hi: 'भूख' },
+  thirst: { ru: 'Жажда', ja: '渇き', zh: '口渴', hi: 'प्यास' },
+  fatigue: { ru: 'Усталость', ja: '疲労', zh: '疲劳', hi: 'थकान' },
+  attack: { ru: 'Атака', ja: '攻撃', zh: '攻击', hi: 'हमला' },
+  defense: { ru: 'Защита', ja: '防御', zh: '防御', hi: 'रक्षा' },
+  speed: { ru: 'Скорость', ja: '速度', zh: '速度', hi: 'गति' },
+  luck: { ru: 'Удача', ja: '運', zh: '幸运', hi: 'भाग्य' },
+  agility: { ru: 'Ловкость', ja: '敏捷', zh: '敏捷', hi: 'फुर्ती' },
+  magic: { ru: 'Магия', ja: '魔法', zh: '魔法', hi: 'जादू' },
+  faith: { ru: 'Вера', ja: '信仰', zh: '信仰', hi: 'आस्था' },
+  sin: { ru: 'Грех', ja: '罪', zh: '罪孽', hi: 'पाप' },
+  lust: { ru: 'Похоть', ja: '欲情', zh: '欲望', hi: 'वासना' },
+  corruption: { ru: 'Порча', ja: '堕落', zh: '堕落', hi: 'भ्रष्टता' },
+  suspicion: { ru: 'Подозрение', ja: '疑念', zh: '怀疑', hi: 'संदेह' },
+  crime: { ru: 'Преступление', ja: '犯罪', zh: '罪行', hi: 'अपराध' },
+  bounty: { ru: 'Награда за голову', ja: '懸賞金', zh: '赏金', hi: 'इनाम' },
+  reputation: { ru: 'Репутация', ja: '評判', zh: '声望', hi: 'प्रतिष्ठा' },
+  fame: { ru: 'Известность', ja: '名声', zh: '名声', hi: 'प्रसिद्धि' },
+  rank: { ru: 'Ранг', ja: 'ランク', zh: '排名', hi: 'रैंक' },
+  points: { ru: 'Очки', ja: 'ポイント', zh: '点数', hi: 'अंक' },
+  token: { ru: 'Жетон', ja: 'トークン', zh: '代币', hi: 'टोकन' },
+  crystal: { ru: 'Кристалл', ja: 'クリスタル', zh: '水晶', hi: 'क्रिस्टल' },
+  key: { ru: 'Ключ', ja: '鍵', zh: '钥匙', hi: 'चाबी' },
+  haskey: { ru: 'Есть ключ', ja: '鍵を持っている', zh: '拥有钥匙', hi: 'चाबी है' },
+  door: { ru: 'Дверь', ja: 'ドア', zh: '门', hi: 'दरवाज़ा' },
+  open: { ru: 'Открыто', ja: '開いている', zh: '已打开', hi: 'खुला' },
+  locked: { ru: 'Заблокировано', ja: 'ロック中', zh: '已锁定', hi: 'ताला लगा' },
+  completed: { ru: 'Выполнено', ja: '完了', zh: '已完成', hi: 'पूरा हुआ' },
+  finished: { ru: 'Завершено', ja: '終了', zh: '已结束', hi: 'समाप्त' },
+  started: { ru: 'Начато', ja: '開始済み', zh: '已开始', hi: 'शुरू हुआ' },
+  found: { ru: 'Найдено', ja: '発見済み', zh: '已找到', hi: 'मिला' },
+  visited: { ru: 'Посещено', ja: '訪問済み', zh: '已访问', hi: 'देखा गया' },
+  unlocked: { ru: 'Разблокировано', ja: '解放済み', zh: '已解锁', hi: 'अनलॉक' },
+  count: { ru: 'Количество', ja: '数', zh: '数量', hi: 'संख्या' },
+  total: { ru: 'Всего', ja: '合計', zh: '总计', hi: 'कुल' },
+  current: { ru: 'Текущее', ja: '現在', zh: '当前', hi: 'वर्तमान' },
+  max: { ru: 'Максимум', ja: '最大', zh: '最大', hi: 'अधिकतम' },
+  min: { ru: 'Минимум', ja: '最小', zh: '最小', hi: 'न्यूनतम' },
+  game: { ru: 'Игра', ja: 'ゲーム', zh: '游戏', hi: 'खेल' },
+  world: { ru: 'Мир', ja: '世界', zh: '世界', hi: 'दुनिया' },
+  name: { ru: 'Имя', ja: '名前', zh: '名字', hi: 'नाम' },
+  playername: { ru: 'Имя игрока', ja: 'プレイヤー名', zh: '玩家名字', hi: 'खिलाड़ी का नाम' },
+  status: { ru: 'Статус', ja: 'ステータス', zh: '状态', hi: 'स्थिति' },
+  flag: { ru: 'Флаг', ja: 'フラグ', zh: '标志', hi: 'फ़्लैग' },
+  shop: { ru: 'Магазин', ja: 'ショップ', zh: '商店', hi: 'दुकान' },
+  inventory: { ru: 'Инвентарь', ja: 'インベントリ', zh: '背包', hi: 'इन्वेंटरी' },
+  weapon: { ru: 'Оружие', ja: '武器', zh: '武器', hi: 'हथियार' },
+  armor: { ru: 'Броня', ja: '防具', zh: '护甲', hi: 'कवच' },
+  item: { ru: 'Предмет', ja: 'アイテム', zh: '物品', hi: 'वस्तु' },
+  skill: { ru: 'Навык', ja: 'スキル', zh: '技能', hi: 'कौशल' },
+  actor: { ru: 'Персонаж', ja: 'キャラクター', zh: '角色', hi: 'पात्र' },
+  party: { ru: 'Отряд', ja: 'パーティ', zh: '队伍', hi: 'दल' },
+  guild: { ru: 'Гильдия', ja: 'ギルド', zh: '公会', hi: 'गिल्ड' },
+  town: { ru: 'Город', ja: '街', zh: '城镇', hi: 'शहर' },
+  dungeon: { ru: 'Подземелье', ja: 'ダンジョン', zh: '地下城', hi: 'कालकोठरी' },
+  forest: { ru: 'Лес', ja: '森', zh: '森林', hi: 'जंगल' },
+  cave: { ru: 'Пещера', ja: '洞窟', zh: '洞穴', hi: 'गुफा' },
+  castle: { ru: 'Замок', ja: '城', zh: '城堡', hi: 'महल' },
+  village: { ru: 'Деревня', ja: '村', zh: '村庄', hi: 'गाँव' },
+  battle: { ru: 'Бой', ja: '戦闘', zh: '战斗', hi: 'युद्ध' },
+  win: { ru: 'Победа', ja: '勝利', zh: '胜利', hi: 'जीत' },
+  lose: { ru: 'Поражение', ja: '敗北', zh: '失败', hi: 'हार' },
+  turn: { ru: 'Ход', ja: 'ターン', zh: '回合', hi: 'बारी' },
+  round: { ru: 'Раунд', ja: 'ラウンド', zh: '回合', hi: 'दौर' },
+  damage: { ru: 'Урон', ja: 'ダメージ', zh: '伤害', hi: 'नुकसान' },
+  heal: { ru: 'Лечение', ja: '回復', zh: '治疗', hi: 'इलाज' },
+  reward: { ru: 'Награда', ja: '報酬', zh: '奖励', hi: 'पुरस्कार' },
+  price: { ru: 'Цена', ja: '価格', zh: '价格', hi: 'कीमत' },
+  cost: { ru: 'Стоимость', ja: 'コスト', zh: '消耗', hi: 'लागत' },
+  event: { ru: 'Событие', ja: 'イベント', zh: '事件', hi: 'घटना' },
+  hint: { ru: 'Подсказка', ja: 'ヒント', zh: '提示', hi: 'संकेत' },
+  tutorial: { ru: 'Обучение', ja: 'チュートリアル', zh: '教程', hi: 'ट्यूटोरियल' },
+  save: { ru: 'Сохранение', ja: 'セーブ', zh: '存档', hi: 'सेव' },
+  load: { ru: 'Загрузка', ja: 'ロード', zh: '读取', hi: 'लोड' },
+  volume: { ru: 'Громкость', ja: '音量', zh: '音量', hi: 'वॉल्यूम' },
+  bgm: { ru: 'Музыка', ja: 'BGM', zh: '音乐', hi: 'संगीत' },
+  fontsize: { ru: 'Размер шрифта', ja: '文字サイズ', zh: '字体大小', hi: 'फ़ॉन्ट आकार' },
+  language: { ru: 'Язык', ja: '言語', zh: '语言', hi: 'भाषा' },
+  debug: { ru: 'Отладка', ja: 'デバッグ', zh: '调试', hi: 'डिबग' },
+  random: { ru: 'Случайно', ja: 'ランダム', zh: '随机', hi: 'यादृच्छिक' },
+  version: { ru: 'Версия', ja: 'バージョン', zh: '版本', hi: 'संस्करण' },
+  enabled: { ru: 'Включено', ja: '有効', zh: '已启用', hi: 'सक्षम' },
+  disabled: { ru: 'Отключено', ja: '無効', zh: '已禁用', hi: 'अक्षम' },
+  on: { ru: 'Вкл', ja: 'オン', zh: '开', hi: 'चालू' },
+  off: { ru: 'Выкл', ja: 'オフ', zh: '关', hi: 'बंद' },
+  girlfriend: { ru: 'Девушка', ja: '彼女', zh: '女友', hi: 'प्रेमिका' },
+  wife: { ru: 'Жена', ja: '妻', zh: '妻子', hi: 'पत्नी' },
+  mother: { ru: 'Мать', ja: '母', zh: '母亲', hi: 'माँ' },
+  sister: { ru: 'Сестра', ja: '姉妹', zh: '姐妹', hi: 'बहन' },
+  daughter: { ru: 'Дочь', ja: '娘', zh: '女儿', hi: 'बेटी' },
+  friend: { ru: 'Друг', ja: '友達', zh: '朋友', hi: 'दोस्त' },
+  relationship: { ru: 'Отношения', ja: '関係', zh: '关系', hi: 'रिश्ता' },
+  pregnancy: { ru: 'Беременность', ja: '妊娠', zh: '怀孕', hi: 'गर्भावस्था' }
 };
 
 // ============================================================
@@ -197,74 +203,74 @@ const PHRASES = {
 // ja/zh — словоформ нет, собираем по порядку.
 // ============================================================
 const TOKENS = {
-  player: { ru: { n: 'Игрок', g: 'игрока', gender: 'm' }, ja: 'プレイヤー', zh: '玩家' },
-  gold: { ru: { n: 'Золото', g: 'золота', gender: 'n' }, ja: 'ゴールド', zh: '金币' },
-  money: { ru: { n: 'Деньги', g: 'денег', gender: 'pl' }, ja: '所持金', zh: '金钱' },
-  hp: { ru: { n: 'Здоровье', g: 'здоровья', gender: 'n' }, ja: 'HP', zh: '生命值' },
-  mp: { ru: { n: 'Мана', g: 'маны', gender: 'f' }, ja: 'MP', zh: '法力值' },
-  exp: { ru: { n: 'Опыт', g: 'опыта', gender: 'm' }, ja: '経験値', zh: '经验' },
-  level: { ru: { n: 'Уровень', g: 'уровня', gender: 'm' }, ja: 'レベル', zh: '等级' },
-  quest: { ru: { n: 'Задание', g: 'задания', gender: 'n' }, ja: 'クエスト', zh: '任务' },
-  enemy: { ru: { n: 'Противник', g: 'противников', gender: 'm' }, ja: '敵', zh: '敌人' },
-  count: { ru: { n: 'Количество', g: 'количества', gender: 'n' }, ja: '数', zh: '数量' },
-  game: { ru: { n: 'Игра', g: 'игры', gender: 'f' }, ja: 'ゲーム', zh: '游戏' },
-  time: { ru: { n: 'Время', g: 'времени', gender: 'n' }, ja: '時間', zh: '时间' },
-  current: { ru: { adj: { m: 'Текущий', f: 'Текущая', n: 'Текущее', pl: 'Текущие' } }, ja: '現在', zh: '当前' },
-  max: { ru: { adj: { m: 'Максимальный', f: 'Максимальная', n: 'Максимальное', pl: 'Максимальные' } }, ja: '最大', zh: '最大' },
-  min: { ru: { adj: { m: 'Минимальный', f: 'Минимальная', n: 'Минимальное', pl: 'Минимальные' } }, ja: '最小', zh: '最小' },
-  completed: { ru: { v: 'выполнено' }, ja: '完了', zh: '完成' },
-  finished: { ru: { v: 'завершено' }, ja: '終了', zh: '结束' },
-  started: { ru: { v: 'начато' }, ja: '開始', zh: '开始' },
-  locked: { ru: { v: 'заблокировано' }, ja: 'ロック', zh: '锁定' },
-  opened: { ru: { v: 'открыто' }, ja: '開', zh: '打开' },
-  item: { ru: { n: 'Предмет', g: 'предметов', gender: 'm' }, ja: 'アイテム', zh: '物品' },
-  weapon: { ru: { n: 'Оружие', g: 'оружия', gender: 'n' }, ja: '武器', zh: '武器' },
-  armor: { ru: { n: 'Броня', g: 'брони', gender: 'f' }, ja: '防具', zh: '护甲' },
-  actor: { ru: { n: 'Персонаж', g: 'персонажа', gender: 'm' }, ja: 'キャラクター', zh: '角色' },
-  map: { ru: { n: 'Карта', g: 'карты', gender: 'f' }, ja: 'マップ', zh: '地图' },
-  stage: { ru: { n: 'Этап', g: 'этапа', gender: 'm' }, ja: 'ステージ', zh: '关卡' },
-  chapter: { ru: { n: 'Глава', g: 'главы', gender: 'f' }, ja: 'チャプター', zh: '章节' },
-  day: { ru: { n: 'День', g: 'дня', gender: 'm' }, ja: '日', zh: '天数' },
-  point: { ru: { n: 'Очко', g: 'очков', gender: 'n' }, ja: 'ポイント', zh: '点数' },
-  score: { ru: { n: 'Счёт', g: 'счёта', gender: 'm' }, ja: 'スコア', zh: '得分' },
-  total: { ru: { n: 'Итог', g: 'итога', gender: 'm' }, ja: '合計', zh: '总计' },
-  bonus: { ru: { n: 'Бонус', g: 'бонуса', gender: 'm' }, ja: 'ボーナス', zh: '奖励' },
-  speed: { ru: { n: 'Скорость', g: 'скорости', gender: 'f' }, ja: '速度', zh: '速度' },
-  skill: { ru: { n: 'Навык', g: 'навыка', gender: 'm' }, ja: 'スキル', zh: '技能' },
-  flag: { ru: { n: 'Флаг', g: 'флага', gender: 'm' }, ja: 'フラグ', zh: '标志' },
-  name: { ru: { n: 'Имя', g: 'имени', gender: 'n' }, ja: '名前', zh: '名字' },
-  status: { ru: { n: 'Статус', g: 'статуса', gender: 'm' }, ja: 'ステータス', zh: '状态' },
-  boss: { ru: { n: 'Босс', g: 'босса', gender: 'm' }, ja: 'ボス', zh: '首领' },
-  wave: { ru: { n: 'Волна', g: 'волны', gender: 'f' }, ja: 'ウェーブ', zh: '波次' },
-  round: { ru: { n: 'Раунд', g: 'раунда', gender: 'm' }, ja: 'ラウンド', zh: '回合' },
-  turn: { ru: { n: 'Ход', g: 'хода', gender: 'm' }, ja: 'ターン', zh: '回合' },
-  kill: { ru: { n: 'Убийство', g: 'убийства', gender: 'n' }, ja: '撃破', zh: '击杀' },
-  death: { ru: { n: 'Смерть', g: 'смерти', gender: 'f' }, ja: '死亡', zh: '死亡' },
-  win: { ru: { n: 'Победа', g: 'победы', gender: 'f' }, ja: '勝利', zh: '胜利' },
-  lose: { ru: { n: 'Поражение', g: 'поражения', gender: 'n' }, ja: '敗北', zh: '失败' },
-  love: { ru: { n: 'Любовь', g: 'любви', gender: 'f' }, ja: '愛情', zh: '爱情' },
-  trust: { ru: { n: 'Доверие', g: 'доверия', gender: 'n' }, ja: '信頼', zh: '信任' },
-  fear: { ru: { n: 'Страх', g: 'страха', gender: 'm' }, ja: '恐怖', zh: '恐惧' },
-  timeleft: { ru: { n: 'Оставшееся время', g: 'оставшегося времени', gender: 'n' }, ja: '残り時間', zh: '剩余时间' },
-  potion: { ru: { n: 'Зелье', g: 'зелья', gender: 'n' }, ja: 'ポーション', zh: '药水' },
-  sword: { ru: { n: 'Меч', g: 'меча', gender: 'm' }, ja: '剣', zh: '剑' },
-  shield: { ru: { n: 'Щит', g: 'щита', gender: 'm' }, ja: '盾', zh: '盾牌' },
-  hero: { ru: { n: 'Герой', g: 'героя', gender: 'm' }, ja: '主人公', zh: '主角' },
-  warrior: { ru: { n: 'Воин', g: 'воина', gender: 'm' }, ja: '戦士', zh: '战士' },
-  guard: { ru: { n: 'Страж', g: 'стража', gender: 'm' }, ja: '衛兵', zh: '守卫' },
-  town: { ru: { n: 'Город', g: 'города', gender: 'm' }, ja: '街', zh: '城镇' },
-  dungeon: { ru: { n: 'Подземелье', g: 'подземелья', gender: 'n' }, ja: 'ダンジョン', zh: '地下城' },
-  tutorial: { ru: { n: 'Обучение', g: 'обучения', gender: 'n' }, ja: 'チュートリアル', zh: '教程' },
-  intro: { ru: { n: 'Вступление', g: 'вступления', gender: 'n' }, ja: 'イントロ', zh: '开场' },
-  bronze: { ru: { adj: { m: 'Бронзовый', f: 'Бронзовая', n: 'Бронзовое', pl: 'Бронзовые' } }, ja: 'ブロンズ', zh: '青铜' },
-  leather: { ru: { adj: { m: 'Кожаный', f: 'Кожаная', n: 'Кожаное', pl: 'Кожаные' } }, ja: '革', zh: '皮革' },
-  defeated: { ru: { v: 'побеждён' }, ja: '撃破', zh: '击败' },
-  played: { ru: { v: 'пройдено' }, ja: '済', zh: '已玩' },
-  unlocked: { ru: { v: 'разблокировано' }, ja: '解放', zh: '解锁' },
-  found: { ru: { v: 'найдено' }, ja: '発見', zh: '找到' },
-  visited: { ru: { v: 'посещено' }, ja: '訪問', zh: '访问' },
-  enabled: { ru: { v: 'включено' }, ja: '有効', zh: '启用' },
-  disabled: { ru: { v: 'отключено' }, ja: '無効', zh: '禁用' }
+  player: { ru: { n: 'Игрок', g: 'игрока', gender: 'm' }, ja: 'プレイヤー', zh: '玩家', hi: 'खिलाड़ी' },
+  gold: { ru: { n: 'Золото', g: 'золота', gender: 'n' }, ja: 'ゴールド', zh: '金币', hi: 'सोना' },
+  money: { ru: { n: 'Деньги', g: 'денег', gender: 'pl' }, ja: '所持金', zh: '金钱', hi: 'पैसा' },
+  hp: { ru: { n: 'Здоровье', g: 'здоровья', gender: 'n' }, ja: 'HP', zh: '生命值', hi: 'स्वास्थ्य' },
+  mp: { ru: { n: 'Мана', g: 'маны', gender: 'f' }, ja: 'MP', zh: '法力值', hi: 'माना' },
+  exp: { ru: { n: 'Опыт', g: 'опыта', gender: 'm' }, ja: '経験値', zh: '经验', hi: 'अनुभव' },
+  level: { ru: { n: 'Уровень', g: 'уровня', gender: 'm' }, ja: 'レベル', zh: '等级', hi: 'स्तर' },
+  quest: { ru: { n: 'Задание', g: 'задания', gender: 'n' }, ja: 'クエスト', zh: '任务', hi: 'क्वेस्ट' },
+  enemy: { ru: { n: 'Противник', g: 'противников', gender: 'm' }, ja: '敵', zh: '敌人', hi: 'दुश्मन' },
+  count: { ru: { n: 'Количество', g: 'количества', gender: 'n' }, ja: '数', zh: '数量', hi: 'संख्या' },
+  game: { ru: { n: 'Игра', g: 'игры', gender: 'f' }, ja: 'ゲーム', zh: '游戏', hi: 'खेल' },
+  time: { ru: { n: 'Время', g: 'времени', gender: 'n' }, ja: '時間', zh: '时间', hi: 'समय' },
+  current: { ru: { adj: { m: 'Текущий', f: 'Текущая', n: 'Текущее', pl: 'Текущие' } }, ja: '現在', zh: '当前', hi: 'वर्तमान' },
+  max: { ru: { adj: { m: 'Максимальный', f: 'Максимальная', n: 'Максимальное', pl: 'Максимальные' } }, ja: '最大', zh: '最大', hi: 'अधिकतम' },
+  min: { ru: { adj: { m: 'Минимальный', f: 'Минимальная', n: 'Минимальное', pl: 'Минимальные' } }, ja: '最小', zh: '最小', hi: 'न्यूनतम' },
+  completed: { ru: { v: 'выполнено' }, ja: '完了', zh: '完成', hi: 'पूर्ण' },
+  finished: { ru: { v: 'завершено' }, ja: '終了', zh: '结束', hi: 'समाप्त' },
+  started: { ru: { v: 'начато' }, ja: '開始', zh: '开始', hi: 'शुरू' },
+  locked: { ru: { v: 'заблокировано' }, ja: 'ロック', zh: '锁定', hi: 'बंद' },
+  opened: { ru: { v: 'открыто' }, ja: '開', zh: '打开', hi: 'खुला' },
+  item: { ru: { n: 'Предмет', g: 'предметов', gender: 'm' }, ja: 'アイテム', zh: '物品', hi: 'वस्तु' },
+  weapon: { ru: { n: 'Оружие', g: 'оружия', gender: 'n' }, ja: '武器', zh: '武器', hi: 'हथियार' },
+  armor: { ru: { n: 'Броня', g: 'брони', gender: 'f' }, ja: '防具', zh: '护甲', hi: 'कवच' },
+  actor: { ru: { n: 'Персонаж', g: 'персонажа', gender: 'm' }, ja: 'キャラクター', zh: '角色', hi: 'पात्र' },
+  map: { ru: { n: 'Карта', g: 'карты', gender: 'f' }, ja: 'マップ', zh: '地图', hi: 'नक्शा' },
+  stage: { ru: { n: 'Этап', g: 'этапа', gender: 'm' }, ja: 'ステージ', zh: '关卡', hi: 'चरण' },
+  chapter: { ru: { n: 'Глава', g: 'главы', gender: 'f' }, ja: 'チャプター', zh: '章节', hi: 'अध्याय' },
+  day: { ru: { n: 'День', g: 'дня', gender: 'm' }, ja: '日', zh: '天数', hi: 'दिन' },
+  point: { ru: { n: 'Очко', g: 'очков', gender: 'n' }, ja: 'ポイント', zh: '点数', hi: 'अंक' },
+  score: { ru: { n: 'Счёт', g: 'счёта', gender: 'm' }, ja: 'スコア', zh: '得分', hi: 'अंक' },
+  total: { ru: { n: 'Итог', g: 'итога', gender: 'm' }, ja: '合計', zh: '总计', hi: 'कुल' },
+  bonus: { ru: { n: 'Бонус', g: 'бонуса', gender: 'm' }, ja: 'ボーナス', zh: '奖励', hi: 'बोनस' },
+  speed: { ru: { n: 'Скорость', g: 'скорости', gender: 'f' }, ja: '速度', zh: '速度', hi: 'गति' },
+  skill: { ru: { n: 'Навык', g: 'навыка', gender: 'm' }, ja: 'スキル', zh: '技能', hi: 'कौशल' },
+  flag: { ru: { n: 'Флаг', g: 'флага', gender: 'm' }, ja: 'フラグ', zh: '标志', hi: 'फ़्लैग' },
+  name: { ru: { n: 'Имя', g: 'имени', gender: 'n' }, ja: '名前', zh: '名字', hi: 'नाम' },
+  status: { ru: { n: 'Статус', g: 'статуса', gender: 'm' }, ja: 'ステータス', zh: '状态', hi: 'स्थिति' },
+  boss: { ru: { n: 'Босс', g: 'босса', gender: 'm' }, ja: 'ボス', zh: '首领', hi: 'बॉस' },
+  wave: { ru: { n: 'Волна', g: 'волны', gender: 'f' }, ja: 'ウェーブ', zh: '波次', hi: 'लहर' },
+  round: { ru: { n: 'Раунд', g: 'раунда', gender: 'm' }, ja: 'ラウンド', zh: '回合', hi: 'दौर' },
+  turn: { ru: { n: 'Ход', g: 'хода', gender: 'm' }, ja: 'ターン', zh: '回合', hi: 'बारी' },
+  kill: { ru: { n: 'Убийство', g: 'убийства', gender: 'n' }, ja: '撃破', zh: '击杀', hi: 'हत्या' },
+  death: { ru: { n: 'Смерть', g: 'смерти', gender: 'f' }, ja: '死亡', zh: '死亡', hi: 'मृत्यु' },
+  win: { ru: { n: 'Победа', g: 'победы', gender: 'f' }, ja: '勝利', zh: '胜利', hi: 'जीत' },
+  lose: { ru: { n: 'Поражение', g: 'поражения', gender: 'n' }, ja: '敗北', zh: '失败', hi: 'हार' },
+  love: { ru: { n: 'Любовь', g: 'любви', gender: 'f' }, ja: '愛情', zh: '爱情', hi: 'प्रेम' },
+  trust: { ru: { n: 'Доверие', g: 'доверия', gender: 'n' }, ja: '信頼', zh: '信任', hi: 'विश्वास' },
+  fear: { ru: { n: 'Страх', g: 'страха', gender: 'm' }, ja: '恐怖', zh: '恐惧', hi: 'डर' },
+  timeleft: { ru: { n: 'Оставшееся время', g: 'оставшегося времени', gender: 'n' }, ja: '残り時間', zh: '剩余时间', hi: 'बचा समय' },
+  potion: { ru: { n: 'Зелье', g: 'зелья', gender: 'n' }, ja: 'ポーション', zh: '药水', hi: 'औषधि' },
+  sword: { ru: { n: 'Меч', g: 'меча', gender: 'm' }, ja: '剣', zh: '剑', hi: 'तलवार' },
+  shield: { ru: { n: 'Щит', g: 'щита', gender: 'm' }, ja: '盾', zh: '盾牌', hi: 'ढाल' },
+  hero: { ru: { n: 'Герой', g: 'героя', gender: 'm' }, ja: '主人公', zh: '主角', hi: 'नायक' },
+  warrior: { ru: { n: 'Воин', g: 'воина', gender: 'm' }, ja: '戦士', zh: '战士', hi: 'योद्धा' },
+  guard: { ru: { n: 'Страж', g: 'стража', gender: 'm' }, ja: '衛兵', zh: '守卫', hi: 'रक्षक' },
+  town: { ru: { n: 'Город', g: 'города', gender: 'm' }, ja: '街', zh: '城镇', hi: 'शहर' },
+  dungeon: { ru: { n: 'Подземелье', g: 'подземелья', gender: 'n' }, ja: 'ダンジョン', zh: '地下城', hi: 'कालकोठरी' },
+  tutorial: { ru: { n: 'Обучение', g: 'обучения', gender: 'n' }, ja: 'チュートリアル', zh: '教程', hi: 'ट्यूटोरियल' },
+  intro: { ru: { n: 'Вступление', g: 'вступления', gender: 'n' }, ja: 'イントロ', zh: '开场', hi: 'भूमिका' },
+  bronze: { ru: { adj: { m: 'Бронзовый', f: 'Бронзовая', n: 'Бронзовое', pl: 'Бронзовые' } }, ja: 'ブロンズ', zh: '青铜', hi: 'कांसा' },
+  leather: { ru: { adj: { m: 'Кожаный', f: 'Кожаная', n: 'Кожаное', pl: 'Кожаные' } }, ja: '革', zh: '皮革', hi: 'चमड़ा' },
+  defeated: { ru: { v: 'побеждён' }, ja: '撃破', zh: '击败', hi: 'पराजित' },
+  played: { ru: { v: 'пройдено' }, ja: '済', zh: '已玩', hi: 'खेला' },
+  unlocked: { ru: { v: 'разблокировано' }, ja: '解放', zh: '解锁', hi: 'अनलॉक' },
+  found: { ru: { v: 'найдено' }, ja: '発見', zh: '找到', hi: 'मिला' },
+  visited: { ru: { v: 'посещено' }, ja: '訪問', zh: '访问', hi: 'देखा' },
+  enabled: { ru: { v: 'включено' }, ja: '有効', zh: '启用', hi: 'सक्षम' },
+  disabled: { ru: { v: 'отключено' }, ja: '無効', zh: '禁用', hi: 'अक्षम' }
 };
 
 // Простые множественные числа английских токенов.
@@ -367,12 +373,27 @@ function dictLabel(raw, lang) {
     if (words.length !== tokens.length) return null;
     return { label: words.join(''), doubtful: false };
   }
-  // hi и прочие языки без встроенного словаря — только фразы/английский.
+  // 0.87/T-03: хинди — встроенный словарь (PHRASES.hi + TOKENS.hi). Составное
+  // имя собирается из слов в порядке оригинала (определение перед
+  // существительным), поэтому для >1 слов метка помечается doubtful: true —
+  // оригинал остаётся виден рядом. Незнакомые слова — null (оригинал или
+  // машинный перевод выбранного движка).
   if (lang === 'hi') {
-    const en = humanizeName(name);
-    return en ? { label: en, doubtful: true } : null;
+    const words = tokens.map(t => TOKENS[t].hi).filter(Boolean);
+    if (words.length !== tokens.length) return null;
+    return { label: words.join(' '), doubtful: words.length > 1 };
   }
   return null;
+}
+
+// Язык исходного имени по письменности (для поля srcLang записи).
+function scriptLangOfName(raw) {
+  const s = String(raw == null ? '' : raw);
+  if (/[\u3040-\u30ff]/.test(s)) return 'ja';
+  if (/[\u4e00-\u9fff]/.test(s)) return 'zh';
+  if (/[\u0400-\u04ff]/.test(s)) return 'ru';
+  if (/[A-Za-z]/.test(s)) return 'en';
+  return '';
 }
 
 // Пригодно ли имя для машинного перевода (не ID, не число, не значение).
@@ -431,6 +452,7 @@ class VarLocStore {
       const raw = JSON.parse(fs.readFileSync(this.fileFor(exe), 'utf8'));
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return this._empty();
       if (!raw.langs || typeof raw.langs !== 'object' || Array.isArray(raw.langs)) raw.langs = {};
+      for (const lk of Object.keys(raw.langs)) { if (!isUiLang(lk)) delete raw.langs[lk]; }
       return raw;
     } catch (e) {
       return this._empty();
@@ -453,6 +475,7 @@ class VarLocStore {
 
   // Карта локализации игры на язык: { orig: entry } (копия).
   getMap(exe, lang) {
+    if (!isUiLang(lang)) return {};
     const doc = this.read(exe);
     const m = (doc.langs && doc.langs[lang]) || {};
     return Object.assign({}, m);
@@ -476,17 +499,31 @@ class VarLocStore {
       if (!name || seen.has(name)) continue;
       seen.add(name);
       if (!isTranslatableName(name)) continue;
-      const cur = map[name];
+      let cur = map[name];
       const k = ctxKey(engine || '', lang, name);
+      // 0.86: тип сущности (variable/switch/item/actor/...) и язык оригинала
+      // хранятся отдельно от имени — для фильтрации в UI и отчёта.
+      const kind = String((it && it.kind) || '').slice(0, 24);
+      const srcLang = scriptLangOfName(name);
       // Пользовательская правка неприкосновенна.
       if (cur && cur.src === 'user') { entries[name] = cur; continue; }
       if (cur && cur.label && (cur.src === 'dict' || cur.src === 'auto') && (!cur.k || cur.k === k)) {
+        if ((kind && !cur.kind) || (srcLang && !cur.srcLang)) {
+          if (kind && !cur.kind) cur.kind = kind;
+          if (srcLang && !cur.srcLang) cur.srcLang = srcLang;
+          map[name] = cur;
+          changed = true;
+        }
         entries[name] = cur;
         continue;
       }
       const d = dictLabel(name, lang);
       if (d) {
-        const entry = { label: d.label, desc: (cur && cur.desc) || '', src: 'dict', doubtful: !!d.doubtful, t: Date.now(), k: k, engine: engine || '' };
+        const entry = {
+          label: d.label, desc: (cur && cur.desc) || '', src: 'dict', doubtful: !!d.doubtful,
+          t: Date.now(), k: k, engine: engine || '',
+          kind: kind || (cur && cur.kind) || '', srcLang: srcLang
+        };
         map[name] = entry;
         entries[name] = entry;
         changed = true;
@@ -494,6 +531,7 @@ class VarLocStore {
         if (cur && cur.label && cur.src === 'auto' && cur.k !== k) {
           // Контекст/движок сменился — старый машинный перевод устарел.
           delete map[name];
+          cur = null; // : не отдаём удалённый устаревший перевод ниже
           changed = true;
         }
         unknown.push({ name: name, kind: String(it.kind || '') });
@@ -506,6 +544,7 @@ class VarLocStore {
 
   // Записать машинный перевод (src='auto'). Не перезаписывает user/dict.
   putAuto(exe, lang, engine, orig, label, desc) {
+    if (!isUiLang(lang)) return null;
     const name = String(orig == null ? '' : orig).trim();
     const lbl = String(label == null ? '' : label).trim();
     if (!name || !lbl) return null;
@@ -514,7 +553,11 @@ class VarLocStore {
     const map = doc.langs[lang];
     const cur = map[name];
     if (cur && (cur.src === 'user' || cur.src === 'dict')) return cur;
-    const entry = { label: lbl.slice(0, 120), desc: String(desc == null ? '' : desc).slice(0, 300), src: 'auto', doubtful: true, t: Date.now(), k: ctxKey(engine || '', lang, name), engine: engine || '' };
+    const entry = {
+      label: lbl.slice(0, 120), desc: String(desc == null ? '' : desc).slice(0, 300), src: 'auto', doubtful: true,
+      t: Date.now(), k: ctxKey(engine || '', lang, name), engine: engine || '',
+      kind: (cur && cur.kind) || '', srcLang: scriptLangOfName(name)
+    };
     map[name] = entry;
     this.write(exe, doc);
     return entry;
@@ -523,6 +566,7 @@ class VarLocStore {
   // Ручная правка пользователя (высший приоритет). label === '' — сброс
   // на оригинал (запись удаляется).
   setUser(exe, lang, orig, label, desc) {
+    if (!isUiLang(lang)) return { ok: false, error: 'неизвестный язык: ' + lang };
     const name = String(orig == null ? '' : orig).trim();
     if (!name) return { ok: false, error: 'нужен orig' };
     const lbl = String(label == null ? '' : label).trim().slice(0, 120);
@@ -558,6 +602,7 @@ class VarLocStore {
   // Пользовательские записи импорта перекрывают существующие; auto/dict
   // заполняют только отсутствующие (не затирают ручные правки).
   importDoc(exe, lang, data) {
+    if (!isUiLang(lang)) return { ok: false, error: 'неизвестный язык: ' + lang };
     let entries = null;
     if (data && typeof data === 'object') {
       if (data.entries && typeof data.entries === 'object' && !Array.isArray(data.entries)) entries = data.entries;
@@ -568,8 +613,9 @@ class VarLocStore {
     const doc = this.read(exe);
     if (!doc.langs[lang]) doc.langs[lang] = {};
     const map = doc.langs[lang];
-    let imported = 0, skipped = 0;
+    let imported = 0, skipped = 0, limited = false;
     for (const orig of Object.keys(entries)) {
+      if (imported >= MAX_IMPORT_ENTRIES) { limited = true; skipped++; continue; }
       if (!orig || orig === '__proto__') { skipped++; continue; }
       let v = entries[orig];
       if (typeof v === 'string') v = { label: v };
@@ -579,20 +625,31 @@ class VarLocStore {
       if (!label) { skipped++; continue; }
       const src = (v.src === 'auto' || v.src === 'dict') ? v.src : 'user';
       const cur = map[orig];
-      if (cur && cur.src === 'user' && src !== 'user') { skipped++; continue; }
+      // 0.86: иерархия источников (7.3): ручной перевод пользователя >
+      // импортированный пользовательский перевод > проверенный словарь >
+      // машинный перевод > оригинал. Раньше импорт мог перезаписать ручную
+      // правку (src:'user') и словарь (src:'dict') записью src:'auto'.
+      const curLocalUser = !!(cur && cur.src === 'user' && !cur.imp);
+      if (curLocalUser) { skipped++; continue; }                       // ручная правка неприкосновенна
+      if (src === 'auto' && cur && (cur.src === 'dict' || cur.src === 'user')) { skipped++; continue; } // auto не бьёт словарь/импорт-пользователя
       map[orig] = {
         label: label, desc: desc, src: src,
         doubtful: src === 'auto' ? true : !!v.doubtful,
-        t: Date.now(), k: ctxKey(v.engine || '', lang, orig), engine: String(v.engine || '')
+        t: Date.now(), k: ctxKey(v.engine || '', lang, orig), engine: String(v.engine || '').slice(0, 24),
+        kind: String(v.kind == null ? '' : v.kind).slice(0, 24) || (cur && cur.kind) || '',
+        srcLang: scriptLangOfName(orig),
+        imp: 1
       };
       imported++;
     }
     this.write(exe, doc);
-    return { ok: true, imported: imported, skipped: skipped };
+    return limited
+      ? { ok: true, imported: imported, skipped: skipped, limited: true, limit: MAX_IMPORT_ENTRIES }
+      : { ok: true, imported: imported, skipped: skipped };
   }
 }
 
 module.exports = {
-  VarLocStore, dictLabel, splitName, humanizeName, isTranslatableName, ctxKey,
-  keyFor, normExe, UI_LANGS, PHRASES, TOKENS
+  VarLocStore, dictLabel, splitName, humanizeName, isTranslatableName, ctxKey, scriptLangOfName,
+  keyFor, normExe, UI_LANGS, isUiLang, PHRASES, TOKENS, MAX_IMPORT_ENTRIES
 };

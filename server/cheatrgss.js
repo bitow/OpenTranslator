@@ -35,19 +35,25 @@
 // Строка в одинарных кавычках Ruby: экранируем только \ и ' (интерполяции
 // #{...} в одинарных кавычках нет — безопасно).
 function rbStr(s) {
-  return "'" + String(s == null ? '' : s).replace(/\\/g, '\\\\').replace(/'/g, "\\'") + "'";
+  const esc = String(s == null ? '' : s).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+  // : перенос строки — через двойные кавычки "\n", иначе rbCode добавляет
+  // отступы к продолжению литерала и значение искажается.
+  return "'" + esc.split(/\r?\n/).join("' + \"\\n\" + '") + "'";
 }
 
 // Целое (или дефолт, если не число).
 function rbInt(v, def) {
-  const n = Math.trunc(Number(v));
+  // : null/''/boolean — это «значение не задано» → def (а не 0 из Number(null)).
+  const bad = v == null || typeof v === 'boolean' || v === '';
+  const n = bad ? NaN : Math.trunc(Number(v));
   if (!isFinite(n)) return String(def == null ? 0 : Math.trunc(Number(def)) || 0);
   return String(n);
 }
 
 // Число (int/float).
 function rbNum(v, def) {
-  const n = Number(v);
+  const bad = v == null || typeof v === 'boolean' || v === '';
+  const n = bad ? NaN : Number(v);
   if (!isFinite(n)) return String(def == null ? 0 : def);
   return String(n);
 }
@@ -1499,7 +1505,9 @@ function rbExpMult(p) {
     '      _ga.class_eval do',
     '        unless method_defined?(:__ot_orig_gain_exp) || private_method_defined?(:__ot_orig_gain_exp)',
     '          alias_method :__ot_orig_gain_exp, :gain_exp',
-    '          define_method(:gain_exp) do |n|',
+    '          # : VX Ace зовёт gain_exp(exp), VX (RGSS2) — gain_exp(exp, show):',
+    '          # обёртка с |*a| принимает любую арность и пробрасывает остаток.',
+    '          define_method(:gain_exp) do |*a|',
     '            _mm = 1.0',
     '            begin',
     "              _mm = $ot_speed['expMult'].to_f if $ot_speed.is_a?(Hash) && $ot_speed['expMult']",
@@ -1507,7 +1515,7 @@ function rbExpMult(p) {
     '              _mm = 1.0',
     '            end',
     '            _mm = 1.0 if _mm.nil? || _mm <= 0',
-    '            __ot_orig_gain_exp((n.to_f * _mm).to_i)',
+    '            __ot_orig_gain_exp((a[0].to_f * _mm).to_i, *a[1..-1])',
     '          end',
     '        end',
     '      end',
@@ -1719,7 +1727,7 @@ begin
       nm = ($data_actors[aid] && $data_actors[aid].name).to_s
       arr = [['actor_hp', 'HP', (a.hp rescue nil)], ['actor_mp', 'MP', (a.mp rescue nil)], ['actor_tp', 'TP', (a.respond_to?(:tp) ? (a.tp rescue nil) : nil)], ['actor_level', 'уровень', (a.level rescue nil)]]
       arr.each do |q|
-        if q[2] && q[2] == _want
+        if !q[2].nil? && q[2] == _want
           _add.call(q[0], aid, nm + ': ' + q[1], q[2])
         end
       end
@@ -1743,7 +1751,7 @@ function rbLockScan(p) {
   }
   return rbCode(`
 $ot_scan_locks = ${rbLit(clean)}
-if !$ot_scan_thread || (!$ot_scan_thread.alive? rescue true)
+if ${clean.length} > 0 && (!$ot_scan_thread || (!$ot_scan_thread.alive? rescue true))
   $ot_scan_thread = Thread.new do
     loop do
       begin
@@ -1821,7 +1829,8 @@ end
 }
 
 function rbLockScanRelease() {
-  return rbCode("$ot_scan_locks = nil\n'lock.scanRelease: ok'");
+  // : поток сканирования блокировок завершаем, иначе он вечно спит/просыпается.
+  return rbCode("$ot_scan_locks = nil\nbegin\n  $ot_scan_thread.kill if $ot_scan_thread && $ot_scan_thread.alive?\nrescue Exception\nend\n$ot_scan_thread = nil\n'lock.scanRelease: ok'");
 }
 
 // --- событие карты: страницы и команды (действия) для RGSS -------
@@ -1851,7 +1860,7 @@ else
     end
     cond = {}
     begin
-      cond['switch1Valid'] = pg.respond_to?(:condition) ? (pg.conditions.switch1_valid rescue nil) : nil
+      cond['switch1Valid'] = pg.respond_to?(:condition) ? (pg.condition.switch1_valid rescue nil) : nil
     rescue Exception
     end
     pages << { 'trigger' => (pg.respond_to?(:trigger) ? (pg.trigger rescue nil) : nil), 'list' => lst, 'cond' => cond }
@@ -2026,6 +2035,38 @@ const GENERATORS = {
 
 const ACTS = Object.keys(GENERATORS);
 
+// 0.86: честная карта неподдерживаемых в RGSS действий (XP/VX/VX Ace).
+// API /api/cheat/act отвечает на них status:'unsupported' и НЕ ставит
+// фиктивную команду в очередь хука (раньше в очередь уходил код-заглушка,
+// а UI/история могли счесть это выполненной операцией).
+// Причина и версии — для отчёта и UI (подсказка у кнопки).
+const UNSUPPORTED = {
+  autosave: 'автосохранение: в RGSS-хуке нет доступа к Scene_File/слоту сохранения; используйте штатное сохранение игры',
+  saveNow: 'Backup SaveData Now: сцена сохранения (Scene_File) из хука не вызывается',
+  saveRaw: 'SaveRaw: дамп сырых данных игры (Marshal) в RGSS-хуке не реализован',
+  loadRaw: 'LoadRaw: загрузка сырых данных в RGSS-хуке не реализована',
+  'lock.apply': 'Data Lock: удержание значений в RGSS-хуке не реализовано (нет фонового таймера записи)',
+  'lock.release': 'Data Lock: снятие удержания в RGSS-хуке не реализовано',
+  'doc.apply': 'DataEdit (запись данных): в RGSS-хуке не реализовано',
+  alwaysSpeedUp: 'AlwaysSpeedUp: постоянное ускорение в RGSS-хуке не реализовано (значение только сохраняется)',
+  'dataedit.write': 'DataEdit write: в RGSS-хуке не реализовано',
+  mapEx: 'MapEx (вспомогательные данные карты): в RGSS-хуке не реализовано',
+  scanLocks: 'сканер блокировок (scanLocks): в RGSS-хуке не реализован'
+};
+
+function unsupportedReason(act) {
+  const k = String(act == null ? '' : act);
+  if (Object.prototype.hasOwnProperty.call(UNSUPPORTED, k)) return UNSUPPORTED[k];
+  if (!Object.prototype.hasOwnProperty.call(GENERATORS, k)) return 'действие не поддерживается RGSS-хуком: ' + k;
+  return '';
+}
+
+// Статус действия для API: { status: 'ok'|'unsupported', reason? }.
+function actStatus(act) {
+  const why = unsupportedReason(act);
+  return why ? { status: 'unsupported', reason: why } : { status: 'ok' };
+}
+
 // Аргументы приходят плоско ({gameExe, act, id, v, ...}) — как шлёт
 // POST /api/cheat/act. Дополнительно понимаем вложенный args: {...}.
 function normalizeArgs(args) {
@@ -2052,4 +2093,4 @@ function actCode(act, args) {
   }
 }
 
-module.exports = { snapshotCode, actCode, ACTS };
+module.exports = { snapshotCode, actCode, ACTS, UNSUPPORTED, unsupportedReason, actStatus };

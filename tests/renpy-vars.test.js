@@ -122,7 +122,7 @@ const app = createApp({
 app.server.listen(0, '127.0.0.1');
 app.server.on('listening', async () => {
   const port = app.server.address().port;
-  const exe = 'F:/games/Games/5/Impurities-0.2.1-pc/Impurities.exe';
+  const exe = 'C:/Games/DemoGame-0.2.1-pc/DemoGame.exe';
   const q = '?gameExe=' + encodeURIComponent(exe);
   try {
     // пустой снимок до прихода хука

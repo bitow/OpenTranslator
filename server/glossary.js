@@ -115,7 +115,18 @@ class GlossaryStore {
 
   // Terms для игры: глобальные + per-game (per-game перекрывают глобальные).
   get(exe) {
-    return Object.assign({}, this.read(this.fileFor('')), exe ? this.read(this.fileFor(exe)) : {});
+    // : Object.assign теряет термин '__proto__' (сеттер прототипа) — кладём
+    // own-свойством, чтобы он был виден apply()/Object.keys.
+    const out = {};
+    const add = (m) => {
+      for (const k of Object.keys(m || {})) {
+        if (k === '__proto__') Object.defineProperty(out, k, { value: m[k], enumerable: true, writable: true, configurable: true });
+        else out[k] = m[k];
+      }
+    };
+    add(this.read(this.fileFor('')));
+    if (exe) add(this.read(this.fileFor(exe)));
+    return out;
   }
 
   // Только own-термины файла (для UI-таблицы «глобальные/игровые»).
@@ -192,14 +203,20 @@ class GlossaryStore {
     if (!terms) return { ok: false, error: 'нет terms' };
     let imported = 0, skipped = 0;
     const src = (terms.terms && typeof terms.terms === 'object' && !Array.isArray(terms.terms)) ? terms.terms : terms;
+    // : читаем и пишем файл один раз (раньше set() на каждый термин — O(n²) I/O).
+    const file = this.fileFor(exe);
+    const map = this.read(file);
     for (const k of Object.keys(src)) {
       const term = String(k == null ? '' : k).trim();
       const val = src[k];
       if (!term || term.length > 300 || (typeof val !== 'string' && typeof val !== 'number')) { skipped++; continue; }
       if (imported >= 5000) { skipped++; continue; }
-      this.set(exe, term, String(val));
+      const v = String(val);
+      if (term === '__proto__') Object.defineProperty(map, term, { value: v, enumerable: true, writable: true, configurable: true });
+      else map[term] = v;
       imported++;
     }
+    if (imported) this.write(file, map);
     return imported ? { ok: true, imported: imported, skipped: skipped } : { ok: false, error: 'нет корректных терминов' };
   }
 }

@@ -40,7 +40,7 @@ const PREVIEW_LIMIT = 10;
 const ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
 // Транслитерация кириллицы для slug'а id: имя файла — только [a-z0-9_-],
-// поэтому «Коллекция для Impurities» превращается в 'kollekciya-dlya-impurities'.
+// поэтому «Коллекция для DemoGame» превращается в 'kollekciya-dlya-impurities'.
 const TRANSLIT = {
   а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'e', ж: 'zh', з: 'z',
   и: 'i', й: 'y', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r',

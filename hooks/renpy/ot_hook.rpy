@@ -79,6 +79,15 @@ init -100 python:
     # exe игры приходит из окружения (launch.js / StartWithTool.bat его ставят);
     # sys.executable внутри Ren'Py — это интерпретатор, не exe игры.
     OT_GAME_EXE = os.environ.get("OT_GAME_EXE") or sys.executable
+    # 0.87/T-05: токен моста (env OT_HOOK_TOKEN от launch) — заголовок X-OT-Hook.
+    OT_HOOK_TOKEN = os.environ.get("OT_HOOK_TOKEN") or ""
+
+    def ot_hook_headers(base=None):
+        """Заголовки к мосту с токеном X-OT-Hook (если launch передал токен)."""
+        h = _B.dict(base or {})
+        if OT_HOOK_TOKEN:
+            h["X-OT-Hook"] = OT_HOOK_TOKEN
+        return h
     # Прямой запуск (ярлык, без лаунчера): env не задан, а sys.executable —
     # это интерпретатор. Берём exe игры из каталога запуска (basedir).
     if not os.environ.get("OT_GAME_EXE"):
@@ -180,7 +189,7 @@ init -100 python:
             req = Request(
                 OT_BRIDGE + "/api/overlay/push",
                 data=_json_mod.dumps({"text": text, "gameExe": OT_GAME_EXE}).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
+                headers=ot_hook_headers({"Content-Type": "application/json"}),
             )
             urlopen(req, timeout=2).read()
         except Exception:
@@ -310,7 +319,7 @@ init -100 python:
         try:
             url = OT_BRIDGE + path
             data = None
-            headers = {}
+            headers = ot_hook_headers()  # 0.87/T-05: X-OT-Hook
             if payload is not None:
                 data = _json_mod.dumps(payload).encode("utf-8")
                 headers["Content-Type"] = "application/json"
@@ -630,7 +639,7 @@ init -100 python:
             req = Request(
                 OT_BRIDGE + "/api/game/translate",
                 data=_json_mod.dumps({"text": text, "gameExe": OT_GAME_EXE}).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
+                headers=ot_hook_headers({"Content-Type": "application/json"}),
             )
             # ВАЖНО: без `with` — на Py2.7 (эта игра!) urlopen-объект не
             # поддерживает контекст-менеджер (addinfourl без __exit__).
@@ -643,9 +652,12 @@ init -100 python:
                 except Exception:
                     pass
             dst = out.get("translated") or text
+            # : кэшируем только удачный ответ (403/ошибка/таймаут → строка
+            # повторится при следующей реплике, а не залипнет оригиналом).
+            if out.get("translated") and not out.get("error"):
+                _ot_cache[text] = dst
         except Exception:
             dst = text
-        _ot_cache[text] = dst
         return dst
 
     def ot_translate_menu_items(items):
@@ -694,7 +706,7 @@ init -100 python:
             # Request/urlopen из импорта выше (Py2.7-фолбэк
             # на urllib2), без urllib.request и без with (addinfourl в Py2.7
             # не гарантирует context manager).
-            req = Request(OT_BRIDGE + "/api/mapper")
+            req = Request(OT_BRIDGE + "/api/mapper?gameExe=" + ot_q(OT_GAME_EXE), headers=ot_hook_headers())  # 0.87/T-06 профиль игры; T-05 токен
             resp = urlopen(req, timeout=5)
             try:
                 out = _json_mod.loads(resp.read().decode("utf-8"))
@@ -787,7 +799,7 @@ init -100 python:
             req = Request(
                 OT_BRIDGE + "/api/hook/hello",
                 data=_json_mod.dumps({"exe": OT_GAME_EXE, "info": info}).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
+                headers=ot_hook_headers({"Content-Type": "application/json"}),
             )
             # Без `with` — см. комментарий в ot_translate (Py2.7).
             resp = urlopen(req, timeout=5)
@@ -878,7 +890,7 @@ init -100 python:
                     if args:
                         args = (ot_translate_menu_items(args[0]),) + args[1:]
                     elif "items" in kwargs:
-                        kwargs = dict(kwargs)
+                        kwargs = _B.dict(kwargs)
                         kwargs["items"] = ot_translate_menu_items(kwargs["items"])
             except Exception:
                 pass
@@ -907,7 +919,7 @@ init -100 python:
                         args = (ot_translate(args[0]),) + args[1:]
                     elif ("prompt" in kwargs and isinstance(kwargs["prompt"], _ot_str_types)
                             and kwargs["prompt"].strip()):
-                        kwargs = dict(kwargs)
+                        kwargs = _B.dict(kwargs)
                         kwargs["prompt"] = ot_translate(kwargs["prompt"])
             except Exception:
                 pass
@@ -1017,7 +1029,7 @@ init 10 python:
                 _b = _ot_mapper_table.get("next-line") or {}
                 _k = _ot_keysym(_b.get("key"))
                 if _k and "dismiss" in _ot_cfg.keymap and _k not in _ot_cfg.keymap["dismiss"]:
-                    _ot_cfg.keymap["dismiss"] = list(_ot_cfg.keymap["dismiss"]) + [_k]
+                    _ot_cfg.keymap["dismiss"] = _B.list(_ot_cfg.keymap["dismiss"]) + [_k]
             except Exception:
                 pass
             try:

@@ -70,7 +70,7 @@
     try {
       fetch(BRIDGE + '/api/hook/hello', {
         method: 'POST',
-        headers: { 'Content-Type': 'text/plain' },
+        headers: hookHeaders({ 'Content-Type': 'text/plain' }),
         body: JSON.stringify(obj)
       });
     } catch (e) { /* молчим */ }
@@ -119,6 +119,7 @@
   var HELPER_SRC = 'const http=require("http");const u=new URL(process.argv[1]);' +
     'const body=process.argv[2]||"";const req=http.request({hostname:u.hostname,' +
     'port:u.port,path:u.pathname+u.search,method:"POST",headers:{"Content-Type":"application/json",' +
+    '"X-OT-Hook":process.argv[3]||"",' +
     '"Content-Length":Buffer.byteLength(body)}},res=>{let a="";res.on("data",c=>a+=c);' +
     'res.on("end",()=>{process.stdout.write(a)})});req.on("error",()=>{process.stdout.write("")});' +
     'req.write(body);req.end();';
@@ -135,6 +136,19 @@
   }
   var NODE_EXE = envOf('OT_NODE_EXE') || 'node';
   var hasNode = typeof require === 'function' && !!require('process');
+  // 0.87/T-05: токен моста (env OT_HOOK_TOKEN от launch) — шлётся заголовком
+  // X-OT-Hook во всех запросах к мосту; сервер после первого верного токена
+  // отклоняет запросы этой игры без него. Пусто (старый запуск/без env) —
+  // заголовок не шлём, сервер работает по мягкой схеме.
+  var HOOK_TOKEN = envOf('OT_HOOK_TOKEN') || '';
+  function hookHeader(x) {
+    try { if (HOOK_TOKEN) x.setRequestHeader('X-OT-Hook', HOOK_TOKEN); } catch (e) { /* noop */ }
+  }
+  function hookHeaders(base) {
+    var h = base || {};
+    if (HOOK_TOKEN) h['X-OT-Hook'] = HOOK_TOKEN;
+    return h;
+  }
 
   // ============================================================
   // Автозапуск моста при прямом запуске игры (ярлык/exe, без программы):
@@ -451,7 +465,7 @@
     try {
       fetch(BRIDGE + '/api/overlay/push', {
         method: 'POST',
-        headers: { 'Content-Type': 'text/plain' }, // text/plain evitaет CORS-preflight
+        headers: hookHeaders({ 'Content-Type': 'text/plain' }), // text/plain evitaет CORS-preflight
         body: JSON.stringify({ text: text, gameExe: GAME_EXE })
       });
     } catch (e) { /* молчим — оверлей не критичен для диалога */ }
@@ -675,7 +689,7 @@
 
   function fontTick() {
     try {
-      var p = fetch(BRIDGE + '/api/game/font?gameExe=' + encodeURIComponent(GAME_EXE || ''), { method: 'GET' });
+      var p = fetch(BRIDGE + '/api/game/font?gameExe=' + encodeURIComponent(GAME_EXE || ''), { method: 'GET', headers: hookHeaders() });
       if (!p || typeof p.then !== 'function') return; // нет fetch/тестовая песочница
       p.then(function (r) { return (r && typeof r.json === 'function') ? r.json() : null; })
         .then(function (j) { if (j) applyFontSettings(j); })
@@ -769,6 +783,7 @@
     try {
       var x = new XMLHttpRequest();
       x.open('GET', url, false);
+      hookHeader(x); // 0.87/T-05: X-OT-Hook
       x.send();
       if (x.status === 200) txt = x.responseText || '';
     } catch (e) { return; } // мост недоступен — следующий тик
@@ -795,7 +810,7 @@
     if (hasNode && body.length < 6000) {
       try {
         var out = require('child_process').execFileSync(
-          NODE_EXE, ['-e', HELPER_SRC, BRIDGE + pathName, body],
+          NODE_EXE, ['-e', HELPER_SRC, BRIDGE + pathName, body, HOOK_TOKEN],
           { encoding: 'utf8', timeout: 20000, windowsHide: true });
         return out ? JSON.parse(out) : null;
       } catch (e) {
@@ -808,6 +823,7 @@
       var x = new XMLHttpRequest();
       x.open('POST', BRIDGE + pathName, false);
       x.setRequestHeader('Content-Type', 'text/plain');
+      hookHeader(x); // 0.87/T-05: X-OT-Hook
       x.send(body);
       return JSON.parse(x.responseText);
     } catch (e) {
@@ -846,6 +862,7 @@
       var x = new XMLHttpRequest();
       x.open('POST', BRIDGE + '/api/game/translate', false);
       x.setRequestHeader('Content-Type', 'text/plain');
+      hookHeader(x); // 0.87/T-05: X-OT-Hook
       x.send(JSON.stringify({ text: text, gameExe: GAME_EXE }));
       if (x.status === 200) {
         var j = JSON.parse(x.responseText || '{}');
@@ -1028,7 +1045,7 @@
     try {
       fetch(BRIDGE + '/api/game/translate', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: hookHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ text: text, gameExe: GAME_EXE })
       }).then(function (r) { return r.json(); }).then(function (j) {
         // : ошибка движка (j.error) — не кэшируем оригинал как перевод,
@@ -1116,7 +1133,8 @@
   function mapperLoad() {
     try {
       var x = new XMLHttpRequest();
-      x.open('GET', BRIDGE + '/api/mapper', false); // синхронно — нужен до первого keydown
+      x.open('GET', BRIDGE + '/api/mapper?gameExe=' + encodeURIComponent(GAME_EXE || ''), false); // синхронно — нужен до первого keydown; 0.87/T-06: профиль игры
+      hookHeader(x); // 0.87/T-05: X-OT-Hook
       x.send();
       if (x.status === 200) {
         var d = JSON.parse(x.responseText);
@@ -1459,7 +1477,7 @@
     uiPending[text] = [cb];
     try {
       fetch(BRIDGE + '/api/game/translate', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        method: 'POST', headers: hookHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ text: text, gameExe: GAME_EXE })
       }).then(function (r) { return r.json(); }).then(function (j) {
         var dst = (j && j.translated) || '';
@@ -1467,6 +1485,10 @@
           cache[text] = dst;
           var cbs = uiPending[text] || [];
           for (var i = 0; i < cbs.length; i++) { try { cbs[i](dst); } catch (e) { /* noop */ } }
+        } else {
+          // : пустой/равный оригиналу ответ — не залипаем, повторим позже
+          // (ошибка движка/403/таймаут не должны навсегда блокировать строку).
+          delete uiSeen[text];
         }
         delete uiPending[text];
       }).catch(function () { delete uiPending[text]; delete uiSeen[text]; });

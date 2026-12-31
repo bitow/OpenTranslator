@@ -105,11 +105,21 @@ function readRpa(file) {
       const chunks = [];
       for (const d of list) {
         let off = d[0], len = d[1];
-        const prefix = d.length > 2 && d[2] ? Buffer.from(String(d[2]), 'latin1') : null;
+        // : d[2] — bytes (Buffer) из pickle; не гоняем через String().
+        const prefix = d.length > 2 && d[2] ? (Buffer.isBuffer(d[2]) ? d[2] : Buffer.from(String(d[2]), 'latin1')) : null;
         off = (off ^ key) >>> 0; len = (len ^ key) >>> 0;
-        let data = buf.slice(off, off + len);
-        if (prefix && prefix.length) data = Buffer.concat([prefix, data.slice(prefix.length)]);
-        // RPA-3.0: ключ XOR-ит только offset/len (данные лежат открытыми).
+        // : RPA-3.0: start — первые байты файла (prefix), которых нет в архиве
+        // по offset; в архиве лежит data[len(prefix):] длиной dlen-len(prefix)
+        // (dlen — полная длина). Раньше первые байты читаемого куска просто
+        // заменялись префиксом — файл терял байты после префикса.
+        const plen = prefix ? prefix.length : 0;
+        let data;
+        if (plen) {
+          const restLen = Math.max(0, len - plen);
+          data = Buffer.concat([prefix, buf.slice(off, off + restLen)]);
+        } else {
+          data = buf.slice(off, off + len);
+        }
         chunks.push(data);
       }
       return chunks.length ? Buffer.concat(chunks) : null;

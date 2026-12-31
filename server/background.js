@@ -221,7 +221,7 @@ function saveBackgroundUpload(root, name, data) {
   if (!buf || !buf.length) return { error: 'пустые данные изображения' };
   if (buf.length > MAX_BG_BYTES) return { error: 'файл больше 2.5 МБ' };
   const sniffed = sniffMime(buf);
-  const mime = sniffed || (IMG_MIME[path.extname(safeName(name)).toLowerCase()] ? mimeHint : '');
+  // : mimeHint не используется — тип определяется по сигнатуре буфера.
   if (!sniffed) return { error: 'не изображение (поддерживаются png/jpg/gif/webp)' };
   let safe = safeName(name) || 'background';
   if (!IMG_MIME[path.extname(safe).toLowerCase()]) {

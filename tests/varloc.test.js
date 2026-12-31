@@ -53,6 +53,16 @@ function req(port, method, p, body) {
   assert.ok(dictLabel('PlayerGold', 'zh').label.length > 0, 'zh-метка есть');
   assert.strictEqual(dictLabel('PlayerGold', 'ja').label, 'プレイヤーのゴールド');
   assert.strictEqual(dictLabel('PlayerGold', 'zh').label, '玩家金币');
+  // 0.87/T-03: встроенный словарь хинди (PHRASES.hi + TOKENS.hi).
+  assert.strictEqual(dictLabel('PlayerGold', 'hi').label, 'खिलाड़ी का सोना');
+  assert.strictEqual(dictLabel('CurrentHP', 'hi').label, 'वर्तमान स्वास्थ्य');
+  assert.strictEqual(dictLabel('Gold', 'hi').label, 'सोना');
+  assert.strictEqual(dictLabel('PlayerGold', 'hi').doubtful, false, 'фраза из PHRASES — не сомнительная');
+  assert.strictEqual(dictLabel('BossWave', 'hi').label, 'बॉस लहर', 'составное имя собирается из TOKENS.hi');
+  assert.strictEqual(dictLabel('BossWave', 'hi').doubtful, true, 'составное hi-имя помечается сомнительным');
+  assert.strictEqual(dictLabel('XyzzyFrobnicate', 'hi'), null, 'неизвестное имя для hi — null (не выдумка)');
+  assert.ok(Object.values(varloc.PHRASES).every(p => typeof p.hi === 'string' && p.hi.length > 0), 'у всех фраз есть hi');
+  assert.ok(Object.values(varloc.TOKENS).every(t => typeof t.hi === 'string' && t.hi.length > 0), 'у всех токенов есть hi');
   // Русское имя не «переводится» повторно.
   assert.strictEqual(dictLabel('Золото', 'ru'), null, 'кириллица для ru — оригинал');
   // Неизвестное имя — null (никаких выдумок).

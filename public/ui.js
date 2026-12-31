@@ -46,8 +46,6 @@
   mirror('#trsDocGame', '#sideGame');
   mirror('#trState', '#sideState');
   mirror('#btnSession', '#sideSession');
-  const side = $1('#sideSession');
-  if (side) side.addEventListener('click', () => $1('#btnSession').click());
 
   // Библиотека — стартовый раздел: загрузить список сразу.
   const lib = $1('.tab-btn[data-tab="library"]');

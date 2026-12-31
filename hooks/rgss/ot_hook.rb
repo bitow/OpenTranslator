@@ -36,6 +36,16 @@ require 'uri'
 module OpenTranslatorBridge
   BRIDGE = ENV['OT_BRIDGE'] || 'http://127.0.0.1:37883'
   GAME_EXE = ENV['OT_GAME_EXE'] || (ARGV[0] || '')
+  # 0.87/T-05: токен моста (env OT_HOOK_TOKEN от launch) — заголовок X-OT-Hook.
+  HOOK_TOKEN = (ENV['OT_HOOK_TOKEN'] || '').to_s
+
+  # Заголовки запроса к мосту с токеном (0.87/T-05): если launch передал
+  # OT_HOOK_TOKEN, добавляем X-OT-Hook (сервер после первого верного токена
+  # отклоняет запросы игры без него).
+  def self.hook_headers(h)
+    return h if HOOK_TOKEN.empty?
+    h.merge('X-OT-Hook' => HOOK_TOKEN)
+  end
   #  — эмуляция JA-локали: сервер ставит env OT_FORCE_LOCALE=ja
   # и LANG=ja_JP.UTF-8 при запуске mkxp-z (server/locale.js → launchGame
   # extraEnv). Хук читает флаг и логирует его (доказательство, что шов
@@ -67,16 +77,18 @@ module OpenTranslatorBridge
         http.read_timeout = 20
         req = Net::HTTP::Post.new(uri.request_uri)
         req['Content-Type'] = 'application/json'
+        req['X-OT-Hook'] = HOOK_TOKEN unless HOOK_TOKEN.empty?
         req.body = JSON.generate({ 'text' => text, 'gameExe' => GAME_EXE })
         res = http.request(req)
-        out = JSON.parse(res.body)
-        dst = out['translated']
-        CACHE[text] = (dst && !dst.empty?) ? dst : text
+        out = (res.code.to_s == '200') ? JSON.parse(res.body) : nil
+        dst = out && out['translated']
+        # : не кэшируем оригинал при ошибке/403/таймауте — строка повторится
+        # при следующей реплике (раньше один сбой закреплял строку навсегда).
+        CACHE[text] = dst if dst && !dst.to_s.empty? && !(out['error'] && dst.to_s == text)
       rescue StandardError => e
-        CACHE[text] = text
         OpenTranslatorBridge.log('translate error: ' + e.class.to_s + ' ' + e.message)
       end
-      cached = CACHE[text]
+      cached = CACHE[text] || text
     end
     # : каждая реплика (и кэш-хит тоже) — в оверлей-«плашку».
     overlay_push(cached)
@@ -93,7 +105,7 @@ module OpenTranslatorBridge
       http = Net::HTTP.new(uri.host, uri.port)
       http.open_timeout = 3
       http.read_timeout = 5
-      http.request(Net::HTTP::Post.new(uri.request_uri, { 'Content-Type' => 'application/json' }))
+      http.request(Net::HTTP::Post.new(uri.request_uri, hook_headers({ 'Content-Type' => 'application/json' })))
     rescue StandardError => e
       OpenTranslatorBridge.log('overlay_toggle error: ' + e.message)
     end
@@ -127,11 +139,12 @@ module OpenTranslatorBridge
   def self.mapper_load()
     return {} unless MAPPER_ON
     begin
-      uri = URI.parse(BRIDGE + '/api/mapper')
+      uri = URI.parse(BRIDGE + '/api/mapper?gameExe=' + URI.encode_www_form_component(OpenTranslatorBridge::GAME_EXE.to_s)) # 0.87/T-06: профиль игры
       http = Net::HTTP.new(uri.host, uri.port)
       http.open_timeout = 5
       http.read_timeout = 10
       req = Net::HTTP::Get.new(uri.request_uri)
+      req['X-OT-Hook'] = HOOK_TOKEN unless HOOK_TOKEN.empty?
       res = http.request(req)
       out = JSON.parse(res.body)
       out['mappings'] || {}
@@ -168,6 +181,7 @@ module OpenTranslatorBridge
       http.read_timeout = 10
       req = Net::HTTP::Post.new(uri.request_uri)
       req['Content-Type'] = 'application/json'
+      req['X-OT-Hook'] = HOOK_TOKEN unless HOOK_TOKEN.empty?
       req.body = JSON.generate({
         'exe' => GAME_EXE,
         'info' => { 'stage' => 'boot', 'via' => 'rgss-ruby-hook', 'rversion' => RUBY_VERSION }
@@ -197,6 +211,7 @@ module OpenTranslatorBridge
         http.read_timeout = 3
         req = Net::HTTP::Post.new(uri.request_uri)
         req['Content-Type'] = 'application/json'
+        req['X-OT-Hook'] = HOOK_TOKEN unless HOOK_TOKEN.empty?
         req.body = JSON.generate({ 'text' => text, 'gameExe' => GAME_EXE })
         http.request(req)
       rescue StandardError
@@ -347,7 +362,9 @@ module OpenTranslatorLiveFont
     http = Net::HTTP.new(uri.host, uri.port)
     http.open_timeout = 2
     http.read_timeout = 3
-    res = http.request(Net::HTTP::Get.new(uri.request_uri))
+    hreq = Net::HTTP::Get.new(uri.request_uri)
+    hreq['X-OT-Hook'] = OpenTranslatorBridge::HOOK_TOKEN unless OpenTranslatorBridge::HOOK_TOKEN.empty?
+    res = http.request(hreq)
     return unless res && res.code.to_s == '200'
     out = JSON.parse(res.body)
     pct = out['fontScale'].to_i
@@ -959,9 +976,11 @@ module OpenTranslatorBridge
       if method.to_s.upcase == 'POST'
         req = Net::HTTP::Post.new(uri.request_uri)
         req['Content-Type'] = 'application/json'
+        req['X-OT-Hook'] = HOOK_TOKEN unless HOOK_TOKEN.empty?
         req.body = body.nil? ? '{}' : JSON.generate(body)
       else
         req = Net::HTTP::Get.new(uri.request_uri)
+        req['X-OT-Hook'] = HOOK_TOKEN unless HOOK_TOKEN.empty?
       end
       res = http.request(req)
       out = nil

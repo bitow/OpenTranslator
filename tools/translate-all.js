@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 // translate-all.js — «перевести целиком весь текст» по корням игр (по порядку).
-// Запуск: node tools/translate-all.js --port=37984 --roots="F:/games/Games/3NProcent,F:/games/Games/4,F:/games/Games/5,C:/Games/Example"
+// Запуск: node tools/translate-all.js --port=37984 --roots="C:/Games,D:/Games"
 // Что делает: поднимает сервер, обходит корни, находит игры (exe с известным движком),
 // добавляет их в библиотеку, ставит пред-перевод всего текста (batch, launch:false —
 // кэш trs греется без запуска игры), пишет отчёт data/translate-all-report.jsonl
@@ -23,9 +23,7 @@ for (const a of process.argv.slice(2)) {
   if (m) args[m[1]] = m[2] === undefined ? true : m[2];
 }
 const PORT = Number(args.port) || 37984;
-const ROOTS = String(args.roots || [
-  'F:/games/Games/3NProcent', 'F:/games/Games/4', 'F:/games/Games/5', 'C:/Games/Example'
-].join(',')).split(',').map(s => s.trim()).filter(Boolean);
+const ROOTS = String(args.roots || 'C:/Games').split(',').map(s => s.trim()).filter(Boolean);
 const CONC = Number(args.concurrency) || 12;
 const MAXSTR = Number(args.maxStrings) || 400000;
 
@@ -66,7 +64,7 @@ function stopServer() { try { if (srv) srv.kill(); } catch (e) { } srv = null; }
 process.on('exit', stopServer);
 
 // Обход папок: игра = папка, где есть exe известного движка (renpy/mv/rgss/krkr/wolf).
-// Вложенность до 3 уровней (3NProcent/Maybe/<игра>). Внутрь найденной игры не лезем.
+// Вложенность до 3 уровней (<корень>/<категория>/<игра>). Внутрь найденной игры не лезем.
 function findGames(root) {
   const out = [];
   const seen = new Set();

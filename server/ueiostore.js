@@ -224,8 +224,11 @@ function buildFileMap(toc) {
   // base — путь родительского каталога (с ведущим mountPoint); у корня
   // base = mountPoint, у ребёнка — dirPath родителя + имя + '/'.
   const stack = [{ dir: 0, base: di.mountPoint }];
+  const seenDirs = new Set(); // : цикл в NextSibling/FirstChild = вечный цикл
   while (stack.length) {
     const { dir, base } = stack.pop();
+    if (seenDirs.has(dir)) continue;
+    seenDirs.add(dir);
     const e = di.dirEntries[dir];
     if (!e) continue;
     let dirPath = base;
@@ -236,8 +239,12 @@ function buildFileMap(toc) {
     if (e.nextSibling !== INVALID) stack.push({ dir: e.nextSibling, base: base });
     if (e.firstChild !== INVALID) stack.push({ dir: e.firstChild, base: dirPath });
     let file = e.firstFile;
+    const seenFiles = new Set();
     while (file !== INVALID) {
+      if (seenFiles.has(file)) break; // : цикл в цепочке файлов
+      seenFiles.add(file);
       const fe = di.fileEntries[file];
+      if (!fe) break; // : битый индекс файла — не падаем
       const nm = di.stringTable[fe.name] || '';
       files.set(dirPath + nm, fe.userData);
       file = fe.nextFile;

@@ -18,7 +18,7 @@ const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'mto-coll-'));
 
 // --- 1. unit: slugify / id / parseText / serializeText ---
 assert.strictEqual(coll.slugify('Привет Мир'), 'privet-mir');
-assert.strictEqual(coll.slugify('Impurities: fix v2'), 'impurities-fix-v2');
+assert.strictEqual(coll.slugify('DemoGame: fix v2'), 'demogame-fix-v2');
 assert.strictEqual(coll.slugify('!!!'), 'coll', 'пустой slug → coll');
 assert.strictEqual(coll.slugify('Аня и ёж'), 'anya-i-ezh');
 assert.strictEqual(coll.validId('my-coll_1'), true);

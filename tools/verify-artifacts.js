@@ -196,7 +196,7 @@ async function translatePo(poText, translateFn, limit) {
   const translated = [];
   let done = 0;
   for (let i = 0; i < lines.length && done < limit; i++) {
-    const m = lines[i].match(/^msgstr\s+"(.*)"$/);
+    const m = lines[i].match(/^msgstr\s+"(.*)"\r?$/); // : CRLF-файлы
     if (!m) continue;
     const src = poUnescape(m[1]);
     if (!src.trim() || src.trim().length < 8 || !JA_RE.test(src)) continue;
@@ -224,7 +224,7 @@ function findJaPoEntry(pk) {
     if (!raw) continue;
     const text = raw.toString('utf8');
     let ja = 0, total = 0;
-    for (const m of text.matchAll(/^msgstr\s+"(.*)"$/gm)) {
+    for (const m of text.matchAll(/^msgstr\s+"(.*)"\r?$/gm)) {
       total++;
       if (JA_RE.test(m[1]) && poUnescape(m[1]).trim().length >= 8) ja++;
     }

@@ -2,6 +2,160 @@
 
 [Русская версия](CHANGELOG.ru.md)
 
+## 0.86
+
+Release 0.86: full audit, snapshot restore without silent truncation (preview,
+batches, progress, verification), honest cheat action statuses, localization
+metadata and filters, safer preset import, file manager restore UI, overlay
+geometry persistence, mapper conflict fixes; plus Hindi dictionary, X-OT-Hook
+bridge token, per-game mapper profiles, MCenter performance and code-audit
+fixes. Details: `docs/AUDIT-086.md`, `docs/REPORT-086.md`,
+`docs/TEST-REPORT-086.md`, `docs/SECURITY-REPORT-086.md`,
+`docs/COMPATIBILITY-086.md`, `docs/AUDIT-FIXES-087.md`, `docs/TODO-087.md`.
+
+### Cheat history and state snapshots
+- Snapshot restore no longer truncates the plan at 1200 commands
+  (`restorePlan` used to `.slice(0, MAX_RESTORE)` and report success after a
+  partial restore). The full plan is computed, `dryRun: true` returns the
+  number of commands, their kinds and batches, and the restore runs in safe
+  chunks (`RESTORE_CHUNK = 80`).
+- `POST /api/cheat/snapshot/restore {async:true}` starts a background job;
+  `GET /api/cheat/snapshot/restore/status?job=` reports progress
+  (`done`/`total`/`applied`/`failed`), `POST .../restore/cancel` cancels after
+  the current chunk. After the restore the game state is re-read and compared
+  with the snapshot; mismatches and partial results are reported explicitly
+  (`ok:false, partial:true`), never as a full success.
+- Eval queue keeps the last 200 results instead of 50 (an 80-command restore
+  batch evicted early results before they were read); a lost result is now
+  reported immediately instead of a 20-second timeout.
+- History entries store an explicit `status` (`ok`, `failed`, `unsupported`,
+  `invalid_input`, `partial`); failed actions are never recorded as applied.
+- Snapshot import sanitizes the state (types, caps, primitives only).
+- UI: comparison with another snapshot, diff filter by entity type, restore
+  preview with command counts, progress polling and a cancel button.
+
+### Cheats MV/MZ and RGSS
+- `/api/cheat/act` returns a uniform `status`: `ok`, `unsupported`,
+  `invalid_input`, `game_not_connected`, `timeout`, `execution_error`
+  (the `ok` flag is kept for compatibility).
+- RGSS: unsupported actions (autosave, saveNow, saveRaw, loadRaw, lock.apply,
+  lock.release, doc.apply, alwaysSpeedUp, DataEdit write, MapEx, scanLocks)
+  answer `status: "unsupported"` with a reason and are never queued as fake
+  hook commands. The RGSS UI hides the AutoSave and SaveRaw sections and
+  disables the Load Lock Status / Apply to game buttons.
+- Arguments are validated before queueing (positive id, non-negative gold and
+  item counts, numeric coordinates); a disconnected game is reported at once.
+- Variables editor: string variables are edited as text (a number input
+  turned them into 0), numeric variables got ±1 and ±10 step buttons.
+
+### Localization of names
+- Localization entries store the entity `kind` and the source language
+  (`origLang` detection); the Localization tab has a type filter.
+- Hindi: the interface no longer shows an English word split as if it were a
+  Hindi translation; this release also adds a built-in Hindi dictionary
+  (140 phrases + 68 tokens, see Additions), unknown names fall back to the
+  original or machine translation.
+- Import is capped at 5000 entries; user edits keep the highest priority.
+
+### Cheat presets
+- Imported presets are created disabled (`enabled: 0`, `source: "import"`);
+  the import itself never applies or executes commands.
+- Copy, enable/disable and bind-to-game actions (API + UI).
+- Applying a preset first requests a preview (`dryRun: true`) and shows the
+  name, description, engine, binding and the command list for confirmation.
+
+### File manager
+- UI for restoring a file from `.otbak` and from the trash, file copy, and a
+  "Backups and trash" list (`GET /api/fm/backups`).
+- Deleted files remember their original path (`.otmeta.json` in `.trash/`)
+  and are restored to their folder; old trash entries still restore to the
+  game root.
+
+### Overlay
+- The overlay window geometry (position and size) is saved in
+  `data/overlay.json` (`geo`) and restored on the next open, clamped to the
+  visible screen area; old files without `geo` keep working. Negative `x`/`y`
+  (a monitor left of or above the primary one) are kept as-is; the accepted
+  range is −10000..10000.
+
+### Mapper
+- Binding conflicts are listed per conflict with "Remove" buttons for each
+  conflicting action (removing a binding re-runs the conflict check).
+- If the conflict check fails, the interface says so instead of claiming
+  there are no conflicts.
+
+### Security
+- `POST /api/hook/hello` writes `ot_hook_ok.json` only next to an existing
+  `.exe` (absolute path, `.exe`, file present); the endpoint is reachable
+  from game pages (`Origin: null`), so it must not be able to create files in
+  arbitrary directories.
+
+### Version
+- Version 0.86 in `package.json`, README (en/ru), CHANGELOG (en/ru) and the
+  version-consistency test; Unity hook sources keep the 0.85 build version
+  (hook binaries are unchanged in this release).
+
+### Release package
+- `tools/check-release.js <dir|zip> [--ver=0.86]` verifies a release package:
+  required runtime components (mkxp-z, rgss-launcher, BepInEx, MelonLoader,
+  UE4SS), the `package.json` version, and the absence of user data, secrets,
+  backups and git history; the zip is read without extracting.
+
+
+### Additions
+
+#### Variable-name localization: Hindi dictionary
+- `PHRASES` (140 entries) and `TOKENS` (68 entries) now carry `hi` translations;
+  `dictLabel(name, 'hi')` composes composite names from tokens (marked doubtful for
+  more than one word), unknown words still fall back to the original or machine
+  translation. Existing ru/en/ja/zh behaviour is unchanged.
+
+#### Bridge hook token (X-OT-Hook)
+- `data/hook-secret` (32 random bytes, created on first start) plus `sha256(secret + exe)`
+  produce a per-game token passed to hooks in `OT_HOOK_TOKEN`; MV/MZ, RGSS and Ren'Py
+  hooks send it as `X-OT-Hook` (CORS allows the header). Soft enforcement: requests for
+  a game without the header are allowed until its hook presents a valid token; after
+  that, requests without it (or with a wrong token) get 403. Legacy 0.85 hooks and the
+  NW.js page keep working.
+
+#### Per-game mapper profiles
+- `data/mappings.json` gained the `games` key (`sha1(exe)` -> bindings);
+- the flat top level stays the shared table. API: `GET /api/mapper?gameExe=`,
+  `POST /api/mapper {gameExe, ...}`, `removeProfile`, `import`/`export`; hooks pass
+  `gameExe` when reading the table; UI has a profile selector and a delete-profile
+  button. Conflicts are computed inside the selected table.
+
+#### MCenter performance on large snapshots
+- Eval queue result limit raised from 400000 to 2000000 characters: a 4000-variable
+  snapshot (~275 KB) and a 20000-variable snapshot (~0.75 MB) now arrive intact
+  (previously a 5000-variable game could exceed the old limit and fail with
+  "snapshot is not JSON (too large?)").
+- Measured in Chromium on a 0.86 stand (fake MV hook): 4000 variables — variables tab
+  6.6 ms (300 rows, 3600 nodes), search 4.9-6.2 ms; 20000 variables — 5.5 ms, search
+  8.2-9.1 ms; 2000 switches — 6.6 ms; 500 items — 3.4 ms. Rows are capped at
+  `CC_MAX_ROWS = 300` with the "shown / total" label, so no virtualization is needed.
+
+#### Code audit fixes (details: `docs/AUDIT-FIXES-087.md`)
+- Bridge token: OPTIONS preflight and `GET /api/game/font` are open for hook pages,
+  `--launch` and batch launches pass `OT_HOOK_TOKEN`, the NW.js hook sends `X-OT-Hook`,
+  the Ren'Py hook avoids store-shadowed `dict`/`list`.
+- Cheats/validators: `null`/empty numeric arguments are rejected instead of becoming 0;
+  `__proto__` guards in doc.apply/doc.get/glossary/varloc; lock timers are released;
+  eval queue honours TTL; Ren'Py queue limit is enforced; RGSS `expMult` works in VX
+  (2-argument `gain_exp`); snapshot ids must be integers; preset ids are stable.
+- Mapper/profile `remove` with a game exe no longer touches the shared table when the game
+  has no profile; overlay geometry rejects `null` coordinates.
+- Formats: `.locres` v0/v1 source-string hash; XP3 archives embedded in an MZ image;
+  `mergePatchXp3` no longer drops files on read errors; RPA-3.0 prefix data; RSCC block
+  count matches Godot; UE pak v8A flag and 64 KB zlib blocks; UE IoStore cycle guard;
+  wolf ASCII UTF-8 detection; scn value escaping; FM `.otbak` symlink guard; `.po` CRLF.
+- UI: i18n no longer translates game data/logs/overlay text (data-i18n-skip), word
+  boundaries are checked on every phrase occurrence, duplicate header button handler
+  removed, `toggleSession`/`btnSave` error handling, favourites filter kept while
+  searching, localization tab search works, restore polling timer is cleared.
+- Release hygiene: `runtime/mkxp-z/mkxp.json` (per-game generated config) is no longer
+  shipped; `tools/check-release.js` rejects a package containing it.
+
 ## 0.85
 
 Release 0.85: full project audit, localization of in-game variable names,

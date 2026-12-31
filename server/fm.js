@@ -43,6 +43,7 @@ const MAX_SCAN = 50000;                // сколько записей обхо
 const MAX_ARCHIVES = 100;              // сколько архивов перечисляем
 const BACKUP_EXT = '.otbak';
 const TRASH_DIR = '.trash';
+const TRASH_META_EXT = '.otmeta.json';   // 0.86: метка исходного пути записи корзины
 
 // Ошибка с кодом (маршруты маппят code -> HTTP-статус).
 function fmError(code, message) {
@@ -288,7 +289,13 @@ class Fm {
     }
     let backup = null;
     if (existed && !t.rel.endsWith(BACKUP_EXT) && !o.noBackup) {
-      fs.copyFileSync(t.abs, t.abs + BACKUP_EXT);
+      const bakPath = t.abs + BACKUP_EXT;
+      // : .otbak не должен быть символической ссылкой наружу (иначе запись вне песочницы).
+      try {
+        const bst = fs.lstatSync(bakPath);
+        if (bst.isSymbolicLink()) throw fmError('invalid', 'бэкап — символическая ссылка: ' + t.rel + BACKUP_EXT);
+      } catch (e) { if (e && e.code !== 'ENOENT') throw e; }
+      fs.copyFileSync(t.abs, bakPath);
       backup = t.rel + BACKUP_EXT;
     }
     fs.mkdirSync(path.dirname(t.abs), { recursive: true });
@@ -342,6 +349,11 @@ class Fm {
     let k = 1;
     while (fs.existsSync(dest)) dest = path.join(trashDir, stamp + '-' + k++ + '-' + base);
     fs.renameSync(t.abs, dest);
+    // 0.86: рядом с записью корзины — метка исходного пути (t.rel), чтобы
+    // restoreTrash вернул файл в его папку, а не в корень игры.
+    try {
+      fs.writeFileSync(dest + TRASH_META_EXT, JSON.stringify({ rel: t.rel, t: Date.now() }), 'utf8');
+    } catch (e) { /* метка необязательна */ }
     return { ok: true, file: t.rel, trashedTo: TRASH_DIR + '/' + path.basename(dest) };
   }
 
@@ -376,6 +388,8 @@ class Fm {
     if (t.rel.endsWith(BACKUP_EXT)) throw fmError('invalid', 'укажите исходный файл без ' + BACKUP_EXT);
     const bak = t.abs + BACKUP_EXT;
     if (!fs.existsSync(bak)) throw fmError('not_found', 'бэкап не найден: ' + t.rel + BACKUP_EXT);
+    // : не читаем и не удаляем внешнюю цель симлинка.
+    try { if (fs.lstatSync(bak).isSymbolicLink()) throw fmError('invalid', 'бэкап — символическая ссылка: ' + t.rel + BACKUP_EXT); } catch (e) { if (e && e.code !== 'ENOENT') throw e; }
     const st = fs.statSync(bak);
     if (st.size > this.maxWrite) throw fmError('too_large', 'бэкап ' + st.size + ' байт больше лимита ' + this.maxWrite);
     if (fs.existsSync(t.abs)) {
@@ -391,21 +405,76 @@ class Fm {
   // --- восстановление файла из корзины .trash ---------------------------------
   // trashed — имя записи в .trash (как вернул remove: '1234567890-Имя'
   // или '.trash/1234567890-1-Имя'). Исходное имя — без префикса метки.
+  // 0.86: если next to записи есть метка .otmeta.json с исходным путём,
+  // файл возвращается в свою папку (иначе — как раньше, в корень игры).
   restoreTrash(req, trashed) {
     const r = req || {};
     const root = this.rootFor(r.gameExe, r.root);
     let name = String(trashed || '').replace(/\\/g, '/');
     if (name.startsWith(TRASH_DIR + '/')) name = name.slice(TRASH_DIR.length + 1);
     if (!name || name.indexOf('/') >= 0 || name === TRASH_DIR) throw fmError('traversal', 'нужно имя файла из .trash');
+    if (name.endsWith(TRASH_META_EXT)) throw fmError('invalid', 'это метка корзины, а не файл');
     const t = safePath(root, TRASH_DIR + '/' + name);
     if (!fs.existsSync(t.abs)) throw fmError('not_found', 'в корзине нет: ' + name);
-    const base = name.replace(/^\d+(-\d+)?-/, '');
+    let base = name.replace(/^\d+(-\d+)?-/, '');
+    // Метка исходного пути (0.86).
+    try {
+      const meta = JSON.parse(fs.readFileSync(t.abs + TRASH_META_EXT, 'utf8'));
+      if (meta && typeof meta.rel === 'string' && meta.rel.trim()) {
+        const rel = normalizeRel(meta.rel);
+        if (rel && rel !== TRASH_DIR && !rel.startsWith(TRASH_DIR + '/')) base = rel;
+      }
+    } catch (e) { /* старой записи метки нет — восстановим в корень */ }
     if (!base) throw fmError('invalid', 'не удалось определить исходное имя');
     const dst = safePath(root, base);
     if (!dst.rel) throw fmError('invalid', 'не удалось определить исходное имя');
     if (fs.existsSync(dst.abs)) throw fmError('exists', 'файл уже существует: ' + dst.rel);
+    fs.mkdirSync(path.dirname(dst.abs), { recursive: true });
     fs.renameSync(t.abs, dst.abs);
+    try { fs.unlinkSync(t.abs + TRASH_META_EXT); } catch (e) { /* метки могло не быть */ }
     return { ok: true, trashed: t.rel, restoredTo: dst.rel };
+  }
+
+  // 0.86: список восстановимого — .otbak в каталоге + записи корзины.
+  // Нужен UI: кнопки «Восстановить из .otbak» и «Восстановить из корзины».
+  backups(req, dir) {
+    const r = req || {};
+    const root = this.rootFor(r.gameExe, r.root);
+    const t = safePath(root, dir || '');
+    const out = { ok: true, dir: t.rel, backups: [], trash: [] };
+    try {
+      if (fs.existsSync(t.abs) && fs.statSync(t.abs).isDirectory()) {
+        for (const name of fs.readdirSync(t.abs)) {
+          if (!name.endsWith(BACKUP_EXT)) continue;
+          const abs = path.join(t.abs, name);
+          let st; try { st = fs.statSync(abs); } catch (e) { continue; }
+          if (!st.isFile()) continue;
+          const rel = (t.rel ? t.rel + '/' : '') + name;
+          out.backups.push({ file: rel.slice(0, -BACKUP_EXT.length), backup: rel, size: st.size, mtime: Math.round(st.mtimeMs) });
+        }
+        out.backups.sort((a, b) => b.mtime - a.mtime);
+        out.backups = out.backups.slice(0, 200);
+      }
+    } catch (e) { /* нет каталога — пусто */ }
+    try {
+      const trashDir = path.join(root, TRASH_DIR);
+      if (fs.existsSync(trashDir) && fs.statSync(trashDir).isDirectory()) {
+        for (const name of fs.readdirSync(trashDir)) {
+          if (name.endsWith(TRASH_META_EXT)) continue;
+          const abs = path.join(trashDir, name);
+          let st; try { st = fs.statSync(abs); } catch (e) { continue; }
+          const item = { name: name, original: name.replace(/^\d+(-\d+)?-/, ''), size: st.size, mtime: Math.round(st.mtimeMs) };
+          try {
+            const meta = JSON.parse(fs.readFileSync(abs + TRASH_META_EXT, 'utf8'));
+            if (meta && meta.rel) item.original = String(meta.rel);
+          } catch (e) { /* метки нет */ }
+          out.trash.push(item);
+        }
+        out.trash.sort((a, b) => b.mtime - a.mtime);
+        out.trash = out.trash.slice(0, 200);
+      }
+    } catch (e) { /* корзины нет — пусто */ }
+    return out;
   }
 
   // --- поиск по имени (рекурсивно, с лимитом) ---------------------------------

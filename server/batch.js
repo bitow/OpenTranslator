@@ -542,7 +542,6 @@ class BatchRunner {
       if (cancelled()) return;
 
       // 5. Запуск через launchGame с env-мостом (OT_BRIDGE) — опция.
-      if (cancelled()) return;
       let launched = false;
       if (this.opts.launch !== false) {
         item.step = 'launch';

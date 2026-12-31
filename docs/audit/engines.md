@@ -298,7 +298,7 @@
 
 `mv-hook`, `nw-hook`, `launch-hooks`, `cheatmv`, `cheatrgss`, `cheats`, `mv-eval`, `renpy-vars`, `overlay`, `locale`, `scn`, `krkr-xp3`, `xp3write`, `godot-launch`, `godot`, `godot-text`, `godotwrite`, `unity`, `unity-bepinex`, `unity-il2cpp`, `unity-il2cpp-live`, `wolf`, `wolf-read`, `ue`, `ue4ss`, `ue-pak`, `ue-iostore`, `launch`, `uninstall`, `mv-message-refresh`, `verify-artifacts`, `engines`, `security`, `varloc` — 34 файла.
 
-ВАЖНО: эти тесты работают на синтетических фикстурах и vm-песочницах (см. шапки файлов), реальные игры не запускались. Живые утверждения README (README.ru.md:24-25; hooks/README.md:140-143 — прогоны 27.12.2026 на MV, Ren'Py и RGSS-играх) в этом аудите не воспроизводились.
+ВАЖНО: эти тесты работают на синтетических фикстурах и vm-песочницах (см. шапки файлов), реальные игры не запускались. Живые утверждения README (README.ru.md:24-25; hooks/README.md:140-143 — прогоны 27.12.2026 на MV MV-игра, Ren'Py Ren'Py-игра A, RGSS RGSS-игра) в этом аудите не воспроизводились.
 
 ---
 

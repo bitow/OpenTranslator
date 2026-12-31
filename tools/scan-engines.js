@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 'use strict';
-// Классификация всех игр в 4 корнях по движкам (для живых тестов по КАЖДОМУ движку).
+// Классификация всех игр в корнях (OT_SCAN_ROOTS) по движкам (для живых тестов по КАЖДОМУ движку).
 // renpy/mv/rgss/krkr/wolf — через batch.detectEngine; остальные — по маркерам:
 // nw (package.json+www/index.html/js без rpg_core), godot (*.pck), unity mono
 // (*_Data/Managed/Assembly-CSharp.dll), unity il2cpp (GameAssembly.dll), ue (Content/Paks).
 const fs = require('fs');
 const path = require('path');
 const { detectEngine } = require('../server/batch.js');
-const ROOTS = ['F:/games/Games/3NProcent', 'F:/games/Games/4', 'F:/games/Games/5', 'C:/Games/Example'];
+// Корни для сканирования: через env OT_SCAN_ROOTS (через запятую) или C:/Games.
+const ROOTS = String(process.env.OT_SCAN_ROOTS || 'C:/Games').split(',').map(s => s.trim()).filter(Boolean);
 
 // --- Выбор игрового exe в каталоге игры -------------------------------------
 // В папке игры часто лежит несколько .exe: сам бинарь игры + служебные
@@ -93,7 +94,7 @@ function walk(root) {
       const best = pickExe(p, exes.map(s => s.name));
       if (best) (out[best.engine] = out[best.engine] || []).push({ exe: best.exe, name: e.name });
     } else if (root === ROOTS[0] || /^(Maybe|Not|Progress)$/i.test(e.name)) {
-      walk(p); // 3NProcent/Maybe/<игра>
+      walk(p); // подпапка-категория: <корень>/<категория>/<игра>
     }
   }
 }

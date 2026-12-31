@@ -59,6 +59,15 @@ class LiveRegistry {
     const t = (typeof nowMs === 'number' && isFinite(nowMs)) ? nowMs : Date.now();
     const orig = String(exe == null ? '' : exe).trim();
     const rec = { exe: orig, lastSeen: t };
+    // : не копим мёртвые записи (трогаем произвольные exe в GET /api/game/commands)
+    if (this.games.size > 64) {
+      try { this.prune(t); } catch (e) { /* noop */ }
+      if (this.games.size >= 1000 && !this.games.has(key)) {
+        let oldK = null, oldT = Infinity;
+        for (const [k, g] of this.games) { if (g.lastSeen < oldT) { oldT = g.lastSeen; oldK = k; } }
+        if (oldK != null) this.games.delete(oldK);
+      }
+    }
     this.games.set(key, rec);
     return rec;
   }
@@ -201,7 +210,14 @@ const PRELUDE = `var G = function (n) {
   try { if (typeof window !== 'undefined' && window) { var w = window[n]; if (w !== undefined) return w; } } catch (e) {}
   return undefined;
 };
-var W = (typeof window !== 'undefined') ? window : {};`;
+var W = (typeof window !== 'undefined') ? window : {};
+// : булев аргумент (true/1/'1'/'true'/'on'/'yes'); строка "false" — это false.
+var OT_B = function (v) {
+  if (v === true || v === 1) return true;
+  if (v === false || v === 0 || v == null) return false;
+  var s = String(v).trim().toLowerCase();
+  return s === '1' || s === 'true' || s === 'on' || s === 'yes' || s === 'y';
+};`;
 
 // Обёртка тела действия: прелюд + аргументы (A) + try/catch, чтобы
 // ошибка не всплывала в очередь eval, а возвращалась объектом.
@@ -1025,6 +1041,7 @@ if (field === 'name') {
     } catch (e) {}
   }
 } else if (field === 'hp' || field === 'mp' || field === 'tp') {
+  if (v == null || v === '' || typeof v === 'boolean' || !isFinite(Number(v))) return { ok: false, error: 'нужно число для ' + field };
   var val = Math.floor(Number(v));
   if (!isFinite(val) || val < 0) val = 0;
   out.v = val;
@@ -1040,7 +1057,7 @@ return out;`);
     case 'actor.party':
       return wrapAct(a, `
 var id = Math.floor(Number(A.id) || 0);
-var inTeam = !!A.inTeam;
+var inTeam = OT_B(A.inTeam);
 if (id <= 0) return { ok: false, error: 'неверный id: ' + A.id };
 var party = G('$gameParty');
 if (!party) return { ok: false, error: '$gameParty недоступен' };
@@ -1298,6 +1315,7 @@ return { ok: true, id: id, erased: er };`);
     case 'map.eventMove':
       return wrapAct(a, `
 var id = Math.floor(Number(A.id) || 0);
+if (A.x == null || A.y == null || A.x === '' || A.y === '' || typeof A.x === 'boolean' || typeof A.y === 'boolean') return { ok: false, error: 'нужны координаты x,y' };
 var x = Math.floor(Number(A.x));
 var y = Math.floor(Number(A.y));
 if (!isFinite(x) || !isFinite(y)) return { ok: false, error: 'нужны координаты x,y' };
@@ -1327,7 +1345,7 @@ var map = {
   status: 'Scene_Status', equip: 'Scene_Equip', skill: 'Scene_Skill', item: 'Scene_Item',
   menu: 'Scene_Menu', load: 'Scene_Load', save: 'Scene_Save', options: 'Scene_Options', debug: 'Scene_Debug'
 };
-var cls = map[want.toLowerCase()] || null;
+var cls = Object.prototype.hasOwnProperty.call(map, want.toLowerCase()) ? map[want.toLowerCase()] : null;
 if (!cls && /^Scene_[A-Za-z0-9_]+$/.test(want)) cls = want;
 if (!cls) return { ok: false, error: 'неизвестная сцена: ' + want };
 var C = null;
@@ -1463,7 +1481,7 @@ return { ok: false, error: 'неизвестный fix: ' + name };`);
     case 'enable':
       return wrapAct(a, `
 var name = String(A.name == null ? '' : A.name);
-var on = !!A.on;
+var on = OT_B(A.on);
 if (name === 'noclip') {
   var pl = G('$gamePlayer');
   if (!pl) return { ok: false, error: '$gamePlayer недоступен' };
@@ -1643,9 +1661,9 @@ if (mode !== 'hp' && mode !== 'mp' && mode !== 'tp') return { ok: false, error: 
 if (!W.__otGod || typeof W.__otGod !== 'object') W.__otGod = {};
 var cur = W.__otGod[mode] || { on: false, value: 1, max: true };
 var cfg = {
-  on: !!A.on,
+  on: OT_B(A.on),
   value: (A.value != null) ? Number(A.value) : cur.value,
-  max: (A.max != null) ? !!A.max : cur.max
+  max: (A.max != null) ? OT_B(A.max) : cur.max
 };
 if (!isFinite(cfg.value)) cfg.value = cur.value;
 W.__otGod[mode] = cfg;
@@ -1832,8 +1850,8 @@ return { ok: true, moveSpeedAdd: n, moveSpeed: pl ? pl._moveSpeed : null };`);
 
     case 'expMult':
       return wrapAct(a, `
+if (A.n == null || A.n === '' || typeof A.n === 'boolean' || !isFinite(Number(A.n)) || Number(A.n) <= 0) return { ok: false, error: 'нужно число > 0' };
 var n = Number(A.n);
-if (!isFinite(n) || n < 0) n = 1;
 W.__otExpMult = n;
 var patched = false;
 try {
@@ -1861,16 +1879,17 @@ return 'ok';`);
 
     case 'alwaysSpeedUp':
       return wrapAct(a, `
-var on = !!A.on;
+var on = OT_B(A.on);
 W.__otAlwaysSpeedUp = on;
 return { ok: true, on: on };`);
 
     // --- автосохранение / сейвы -----------------------------
     case 'autosave':
       return wrapAct(a, `
-var enable = !!A.enable;
+var enable = OT_B(A.enable);
 var min = Number(A.min);
 if (!isFinite(min) || min < 1) min = 5;
+if (min > 1440) min = 1440; // : > 24 ч даёт задержку > 2^31 мс и setInterval крутится ~каждый мс
 W.__otAutoSave = { enable: enable, min: min };
 if (W.__otAutoSaveTimer) {
   try { clearInterval(W.__otAutoSaveTimer); } catch (e) {}
@@ -1960,10 +1979,10 @@ var anyLeft = false;
 for (var k in W.__otLocks) {
   if (Object.prototype.hasOwnProperty.call(W.__otLocks, k)) { anyLeft = true; break; }
 }
-if (!anyLeft && !W.__otGod) {
-  if (W.__otLockTimer) { try { clearInterval(W.__otLockTimer); } catch (e) {} W.__otLockTimer = null; }
-  if (W.__otGodTimer) { try { clearInterval(W.__otGodTimer); } catch (e) {} W.__otGodTimer = null; }
-}
+// : таймеры снимаем каждый по своему условию (раньше при снятии god с
+// оставшимися блокировками __otGodTimer продолжал тикать).
+if (!anyLeft && W.__otLockTimer) { try { clearInterval(W.__otLockTimer); } catch (e) {} W.__otLockTimer = null; }
+if (!W.__otGod && W.__otGodTimer) { try { clearInterval(W.__otGodTimer); } catch (e) {} W.__otGodTimer = null; }
 return { ok: true, kind: kind, released: had };`);
 
     // --- сканер значений (Data Lock, аналог панели DataLock MTool) ---
@@ -2057,6 +2076,9 @@ return { ok: true, count: clean.length };`);
     case 'lock.scanRelease':
       return wrapAct(a, `
 if (W.__otLocks && typeof W.__otLocks === 'object') delete W.__otLocks.scan;
+var leftScan = false;
+if (W.__otLocks && typeof W.__otLocks === 'object') for (var kq in W.__otLocks) { if (Object.prototype.hasOwnProperty.call(W.__otLocks, kq)) { leftScan = true; break; } }
+if (!leftScan && W.__otLockTimer) { try { clearInterval(W.__otLockTimer); } catch (e) {} W.__otLockTimer = null; }
 return { ok: true };`);
 
     // --- DataEdit -------------------------------------------
@@ -2064,7 +2086,7 @@ return { ok: true };`);
       return wrapAct(a, `
 var targets = ${jsLit(DOC_TARGETS)};
 var which = String(A.which == null ? '' : A.which);
-var gname = targets[which];
+var gname = Object.prototype.hasOwnProperty.call(targets, which) ? targets[which] : '';
 if (!gname) return { ok: false, error: 'неизвестный which: ' + which };
 var obj = G(gname);
 if (!obj) return { ok: false, error: gname + ' недоступен' };
@@ -2089,7 +2111,7 @@ return { ok: true, which: which, json: json };`);
       return wrapAct(a, `
 var targets = ${jsLit(DOC_TARGETS)};
 var which = String(A.which == null ? '' : A.which);
-var gname = targets[which];
+var gname = Object.prototype.hasOwnProperty.call(targets, which) ? targets[which] : '';
 if (!gname) return { ok: false, error: 'неизвестный which: ' + which };
 var target = G(gname);
 if (!target || typeof target !== 'object') return { ok: false, error: gname + ' недоступен' };
@@ -2104,6 +2126,8 @@ var mergeDeep = function (t, sr, depth) {
   for (var i = 0; i < ks.length; i++) {
     var k = ks[i];
     if (!Object.prototype.hasOwnProperty.call(sr, k)) continue;
+    // : __proto__/constructor/prototype из JSON — не поля объекта игры.
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
     var sv = sr[k];
     if (sv === '[circular]') continue;
     var tv = null;
@@ -2167,4 +2191,13 @@ const ACTS = [
   'map.eventMove'
 ];
 
-module.exports = { LiveRegistry, LockStore, snapshotCode, actCode, ACTS, normExe, keyFor };
+// 0.86: статус действия для API (MV/MZ): всё из ACTS поддерживается,
+// неизвестное имя — честный 'unsupported' (раньше actCode бросал Error,
+// и роут отвечал 500-подобной ошибкой без статуса).
+function actStatus(act) {
+  const k = String(act == null ? '' : act);
+  if (ACTS.indexOf(k) < 0) return { status: 'unsupported', reason: 'действие не поддерживается MV/MZ-хуком: ' + k };
+  return { status: 'ok' };
+}
+
+module.exports = { LiveRegistry, LockStore, snapshotCode, actCode, actStatus, ACTS, normExe, keyFor };

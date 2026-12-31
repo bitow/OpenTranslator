@@ -137,7 +137,11 @@ async function translateAttrBody(inner, allowed, trFn) {
     // Заменяем только значение (кавычки исходника сохраняются).
     const valStart = m.index + m[0].length - (quote ? val.length + quote.length : val.length);
     const valEnd = valStart + val.length;
-    out += inner.slice(last, valStart) + tr;
+    // : экранируем кавычку/переносы перевода — иначе «"…"» от LLM ломает команду KAG3.
+    let outVal = tr;
+    if (quote === '"') outVal = String(tr).replace(/"/g, '\\"').replace(/\r?\n/g, ' ');
+    else if (quote === "'") outVal = String(tr).replace(/'/g, "\\'").replace(/\r?\n/g, ' ');
+    out += inner.slice(last, valStart) + outVal;
     last = valEnd;
     changed = true;
   }

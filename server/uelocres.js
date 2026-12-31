@@ -88,8 +88,9 @@ function parseLocres(buf) {
       let keyHash = null;
       if (version >= 2) { keyHash = Buffer.from(buf.slice(pos, pos + 4)); pos += 4; }
       const key = readFString(buf, pos); pos = key.pos;
-      let ssh = null;
-      if (version >= 2) { ssh = Buffer.from(buf.slice(pos, pos + 4)); pos += 4; }
+      // : SourceStringHash (u32) есть во всех версиях .locres (в т.ч. v0/v1):
+      // читаем всегда, иначе v0/v1 съезжают на 4 байта.
+      const ssh = Buffer.from(buf.slice(pos, pos + 4)); pos += 4;
       let stringIndex = null;
       let value = null;
       if (version >= 1) { stringIndex = buf.readInt32LE(pos); pos += 4; }

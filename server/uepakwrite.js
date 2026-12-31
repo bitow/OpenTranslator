@@ -147,12 +147,20 @@ function packPak(opts) {
     let blockSize = 0;
     let blocks = null;
     if (e.compress === 'zlib') {
-      payload = zlib.deflateSync(payload);
+      // : UE сжимает блоками по 64 КБ (каждый — отдельный zlib-поток);
+      // один поток на запись > 64 КБ читался с неверным размером блока.
+      const BS = 65536;
+      const pieces = [];
+      for (let i = 0; i < payload.length; i += BS) pieces.push(zlib.deflateSync(payload.slice(i, i + BS)));
+      if (!pieces.length) pieces.push(zlib.deflateSync(Buffer.alloc(0)));
       slot = 0; // слот 0 футера = 'Zlib'
+      blockSize = BS;
+      const hs = entryHeaderSize(version, isV8A, slot, pieces.length);
+      blocks = [];
+      let boff = hs;
+      for (const piece of pieces) { blocks.push({ start: boff, end: boff + piece.length }); boff += piece.length; }
+      payload = Buffer.concat(pieces);
       compSize = payload.length;
-      blockSize = 65536;
-      const hs = entryHeaderSize(version, isV8A, slot, 1);
-      blocks = [{ start: hs, end: hs + compSize }]; // абсолютные от начала записи
     }
     const hash = sha1(payload); // хэш записи == SHA1 payload на диске (живые паки)
     const headerSize = entryHeaderSize(version, isV8A, slot, blocks ? blocks.length : 0);

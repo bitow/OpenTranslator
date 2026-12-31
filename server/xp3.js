@@ -56,10 +56,12 @@ function openXp3(src) {
     } else if (!head.slice(base, base + 11).equals(MAGIC)) {
       throw new Error('xp3: bad magic');
     }
-    let infoOffset = Number(readAt(base + 0x0b, 8).readBigInt64LE(0));
+    // : смещения внутри XP3 (info и cushion-переход) отсчитываются от начала
+    // архива (base): для MZ-вложения это base + offset, как и у сегментов.
+    let infoOffset = base + Number(readAt(base + 0x0b, 8).readBigInt64LE(0));
     // v2-кэф: если по infoOffset лежит 0x80 — двойной переход
     if (readAt(infoOffset, 4).readUInt32LE(0) === 0x80) {
-      infoOffset = Number(readAt(infoOffset + 9, 8).readBigInt64LE(0));
+      infoOffset = base + Number(readAt(infoOffset + 9, 8).readBigInt64LE(0));
     }
     const type = readAt(infoOffset, 1).readUInt8(0);
     let table;

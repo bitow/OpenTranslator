@@ -20,6 +20,17 @@
   // Прямой запуск без лаунчера: OT_GAME_EXE нет — в NW.js exe игры это
   // process.execPath (нужен как ключ кэша и для per-game настроек).
   if (!GAME_EXE) { try { var _otEp2 = require('process').execPath || ''; if (/\.exe$/i.test(_otEp2)) GAME_EXE = _otEp2; } catch (e) { /* noop */ } }
+  // 0.87/T-05: токен моста (env OT_HOOK_TOKEN от launch) — заголовок X-OT-Hook
+  // во всех запросах к мосту. NW.js-страница имеет доступ к env через
+  // require('process').env, поэтому в отличие от старого предположения
+  // «NW.js-хук токен не умеет» — умеет; пусто (старый запуск) — не шлём.
+  var OT_HOOK_TOKEN = '';
+  try { OT_HOOK_TOKEN = String(require('process').env.OT_HOOK_TOKEN || ''); } catch (e) { OT_HOOK_TOKEN = ''; }
+  function nwHookHeaders(base) {
+    var h = base || {};
+    if (OT_HOOK_TOKEN) h['X-OT-Hook'] = OT_HOOK_TOKEN;
+    return h;
+  }
 
   // ============================================================
   // Автозапуск моста при прямом запуске игры (ярлык/exe, без программы):
@@ -256,7 +267,7 @@
 
   function nwFontTick() {
     try {
-      var p = fetch(BRIDGE + '/api/game/font?gameExe=' + encodeURIComponent(GAME_EXE || ''), { method: 'GET' });
+      var p = fetch(BRIDGE + '/api/game/font?gameExe=' + encodeURIComponent(GAME_EXE || ''), { method: 'GET', headers: nwHookHeaders() });
       if (!p || typeof p.then !== 'function') return; // нет fetch/тестовая песочница
       p.then(function (r) { return (r && typeof r.json === 'function') ? r.json() : null; })
         .then(function (j) { if (j) applyNwFontConfig(j); })
@@ -288,11 +299,16 @@
       if (pending[text]) { pending[text].then(resolve); return; }
       var p = fetch(BRIDGE + '/api/game/translate', {
         method: 'POST',
-        headers: { 'Content-Type': 'text/plain' },
+        headers: nwHookHeaders({ 'Content-Type': 'text/plain' }),
         body: JSON.stringify({ text: text, gameExe: GAME_EXE })
       }).then(function (r) { return r.json(); })
-        .then(function (j) { cache[text] = (j && j.translated) || text; return cache[text]; })
-        .catch(function () { cache[text] = text; return text; });
+        .then(function (j) {
+          delete pending[text];
+          // : не кэшируем оригинал при сбое/ошибке движка — строка повторится
+          if (j && !j.error && j.translated) { cache[text] = j.translated; return j.translated; }
+          return text;
+        })
+        .catch(function () { delete pending[text]; return text; });
       pending[text] = p;
       // ВАЖНО: первый вызов должен резолвиться сам — иначе promise виснет
       // вечно (кэш при этом заполнится, и симптом — «непереведённый DOM»).
@@ -398,7 +414,7 @@
     try {
       fetch(BRIDGE + '/api/hook/hello', {
         method: 'POST',
-        headers: { 'Content-Type': 'text/plain' },
+        headers: nwHookHeaders({ 'Content-Type': 'text/plain' }),
         body: JSON.stringify({ exe: GAME_EXE, info: { stage: 'boot', via: 'nw-dom-hook', href: location.href } })
       });
     } catch (e) { /* молчим */ }

@@ -77,6 +77,11 @@ function cleanPreset(rec, base) {
     gameExe: r.gameExe !== undefined ? String(r.gameExe || '') : String(b.gameExe || ''),
     fav: (r.fav !== undefined ? (r.fav ? 1 : 0) : (b.fav ? 1 : 0)),
     enabled: (r.enabled !== undefined ? (r.enabled ? 1 : 0) : (b.enabled === undefined ? 1 : (b.enabled ? 1 : 0))),
+    // 0.86: источник пресета — 'user' (создан в UI) или 'import' (из файла).
+    // Импортированные пресеты приходят ВЫКЛЮЧЕННЫМИ (enabled:0): их команды
+    // исполняются в игре через eval-мост, поэтому включать их должен
+    // пользователь осознанно, а не импорт.
+    source: (r.source === 'import' || b.source === 'import') ? 'import' : 'user',
     t: b.t || Date.now()
   };
   if (!out.commands.length) throw new Error('нужна хотя бы одна команда');
@@ -98,7 +103,9 @@ class CheatPresetStore {
     for (const p of raw.presets) {
       try {
         const clean = cleanPreset(p, p);
-        if (!clean.id) clean.id = 'up-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+        // : стабильный id (раньше случайный генерировался при каждом чтении и
+        // не сохранялся — get/remove по id из list() не находили пресет).
+        if (!clean.id) clean.id = 'up-' + require('crypto').createHash('sha1').update(JSON.stringify(p) + '#' + String(presets.length)).digest('hex').slice(0, 12);
         presets.push(clean);
       } catch (e) { /* битая запись — пропускаем */ }
       if (presets.length >= MAX_PRESETS) break;
@@ -166,6 +173,9 @@ class CheatPresetStore {
 
   // Импорт: валидные записи добавляются как новые пресеты (id новый,
   // чтобы импорт не затёр локальные правки). Битые пропускаются.
+  // 0.86: импортированные пресеты ВЫКЛЮЧЕНЫ (enabled:0) и помечены
+  // source:'import' — команды в них исполняются через eval-мост игры,
+  // поэтому импорт ничего не применяет и не выполняет сам по себе.
   importDoc(data) {
     const list = Array.isArray(data && data.presets) ? data.presets : (Array.isArray(data) ? data : null);
     if (!list) return { ok: false, error: 'нет presets' };
@@ -177,12 +187,52 @@ class CheatPresetStore {
         const clean = cleanPreset(p, p);
         clean.id = 'up-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
         clean.t = Date.now();
+        clean.enabled = 0;
+        clean.source = 'import';
         doc.presets.push(clean);
         imported++;
       } catch (e) { skipped++; }
     }
     if (imported) this.writeDoc(doc);
-    return imported ? { ok: true, imported: imported, skipped: skipped } : { ok: false, error: 'нет корректных пресетов' };
+    return imported ? { ok: true, imported: imported, skipped: skipped, disabled: true } : { ok: false, error: 'нет корректных пресетов' };
+  }
+
+  // 0.86: копия пресета (новый id, имя «<имя> (копия)», включена).
+  copy(id, name) {
+    const src = this.get(id);
+    if (!src) throw new Error('пресет не найден: ' + id);
+    const doc = this.readDoc();
+    if (doc.presets.length >= MAX_PRESETS) throw new Error('уже ' + MAX_PRESETS + ' пресетов');
+    let nm = String(name == null ? '' : name).trim();
+    if (!nm) {
+      nm = (src.name + ' (копия)').slice(0, 80);
+    }
+    const clean = cleanPreset(Object.assign({}, src, { id: '', name: nm, enabled: 1, source: 'user' }), {});
+    clean.id = 'up-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+    clean.t = Date.now();
+    doc.presets.push(clean);
+    this.writeDoc(doc);
+    return clean;
+  }
+
+  // 0.86: включить/выключить пресет (импортированные по умолчанию выключены).
+  setEnabled(id, on) {
+    const doc = this.readDoc();
+    const p = doc.presets.find(x => x.id === String(id));
+    if (!p) throw new Error('пресет не найден: ' + id);
+    p.enabled = on ? 1 : 0;
+    this.writeDoc(doc);
+    return p;
+  }
+
+  // 0.86: привязать пресет к игре (exe) или отвязать ('').
+  bindGame(id, exe) {
+    const doc = this.readDoc();
+    const p = doc.presets.find(x => x.id === String(id));
+    if (!p) throw new Error('пресет не найден: ' + id);
+    p.gameExe = String(exe || '');
+    this.writeDoc(doc);
+    return p;
   }
 }
 

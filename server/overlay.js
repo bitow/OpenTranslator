@@ -17,6 +17,27 @@ const path = require('path');
 
 const MAX_TEXT = 8192;
 
+// 0.86: проверка геометрии окна оверлея: целые x/y/w/h; x/y в −10000..10000
+// (0.87/T-04: отрицательные координаты — монитор левее/выше основного; см. overlay.html
+// curGeo), w 240..3840, h 80..2160. Мусор/частичные поля → null (позиция по умолчанию).
+function sanitizeGeo(g) {
+  if (!g || typeof g !== 'object' || Array.isArray(g)) return null;
+  const n = (v, min, max) => {
+    // : null/''/boolean — «не задано», а не 0 (Number(null)===0 раньше давал x:0).
+    if (v == null || v === '' || typeof v === 'boolean') return null;
+    const x = Math.floor(Number(v));
+    if (!isFinite(x)) return null;
+    if (x < min || x > max) return null;
+    return x;
+  };
+  const w = n(g.w, 240, 3840);
+  const h = n(g.h, 80, 2160);
+  const x = n(g.x, -10000, 10000);
+  const y = n(g.y, -10000, 10000);
+  if (w == null || h == null || x == null || y == null) return null;
+  return { x: x, y: y, w: w, h: h };
+}
+
 class OverlayStore {
   constructor(file) {
     this.file = file || null;
@@ -26,6 +47,9 @@ class OverlayStore {
     // get() не меняем — старые проверки deepStrictEqual {text,t,gameExe}
     // остаются в силе; состояние отдаёт отдельный /api/overlay/state.
     this.visible = true;
+    // 0.86: геометрия окна-плашки (x, y, w, h в пикселях экрана). Хранится
+    // в том же data/overlay.json — старые файлы без geo читаются как раньше.
+    this.geo = null;
     if (this.file) this._load();
   }
 
@@ -41,6 +65,8 @@ class OverlayStore {
           gameExe: String(d.last.gameExe || '')
         };
       }
+      const g = sanitizeGeo(d.geo);
+      if (g) this.geo = g;
     } catch (e) { /* файла нет/битый — начинаем с чистого состояния */ }
   }
 
@@ -49,9 +75,22 @@ class OverlayStore {
     try {
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
       const tmp = this.file + '.' + process.pid + '.tmp';
-      fs.writeFileSync(tmp, JSON.stringify({ visible: this.visible, last: this.last }), 'utf8');
+      const doc = { visible: this.visible, last: this.last };
+      if (this.geo) doc.geo = this.geo;
+      fs.writeFileSync(tmp, JSON.stringify(doc), 'utf8');
       fs.renameSync(tmp, this.file);
     } catch (e) { /* запись состояния не должна ломать оверлей */ }
+  }
+
+  // 0.86: геометрия окна оверлея (для восстановления позиции/размера).
+  getGeo() { return this.geo ? Object.assign({}, this.geo) : null; }
+
+  setGeo(g) {
+    const v = sanitizeGeo(g);
+    if (!v) return null;
+    this.geo = v;
+    this._save();
+    return this.getGeo();
   }
 
   // Показать/скрыть плашку. Возвращает новое состояние видимости.
@@ -94,4 +133,4 @@ class OverlayStore {
   }
 }
 
-module.exports = { OverlayStore, MAX_TEXT };
+module.exports = { OverlayStore, MAX_TEXT, sanitizeGeo };

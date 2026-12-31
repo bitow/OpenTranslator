@@ -230,7 +230,13 @@ app.server.on('listening', async () => {
     assert.strictEqual((await req(port, 'GET', '/api/mv/result')).code, 400, 'нужен id в query');
 
     // ================= 3. Класс EvalMvQueue =================
-    const q = new EvalMvQueue();
+    // 0.86: дефолтный потолок результатов — 200 (пачка восстановления
+    // снимка RESTORE_CHUNK=80 должна помещаться целиком, иначе первые
+    // результаты вытеснялись до чтения и восстановление ложно падало).
+    const qDef = new EvalMvQueue();
+    assert.strictEqual(qDef.maxResults, 200, 'дефолтный потолок результатов — 200 (0.86)');
+    // Вытеснение проверяем на явном маленьком потолке.
+    const q = new EvalMvQueue({ maxResults: 50 });
     let firstId = null, lastId = null;
     for (let i = 0; i < 55; i++) {
       const e = q.enqueue('G.exe', 'return ' + i);
@@ -241,9 +247,20 @@ app.server.on('listening', async () => {
       assert.strictEqual(cmds[0].id, e.id);
       q.setResult({ id: e.id, ok: true, result: i });
     }
-    assert.strictEqual(q.results.size, 50, 'хранятся последние 50 результатов');
+    assert.strictEqual(q.results.size, 50, 'хранятся последние maxResults результатов');
     assert.strictEqual(q.getResult(firstId), null, 'самый старый результат вытеснен');
     assert.strictEqual(q.getResult(lastId).result, 54, 'последний результат на месте');
+    // 0.86: 80 результатов (пачка восстановления) не вытесняются при дефолте.
+    const q80 = new EvalMvQueue();
+    const ids80 = [];
+    for (let i = 0; i < 80; i++) {
+      const e = q80.enqueue('G.exe', 'return ' + i);
+      ids80.push(e.id);
+    }
+    const cmds80 = q80.poll('G.exe');
+    assert.strictEqual(cmds80.length, 20, 'за один опрос хук забирает maxPoll=20 команд');
+    for (let i = 0; i < 20; i++) q80.setResult({ id: ids80[i], ok: true, result: i });
+    assert.strictEqual(q80.getResult(ids80[0]).result, 0, 'первый результат пачки не потерян');
 
     // Объектный результат сохраняет JSON-тип.
     const qo = new EvalMvQueue();

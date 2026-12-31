@@ -282,7 +282,7 @@ try {
           <input type="text" id="trsDictQ" placeholder="Поиск: оригинал или перевод…">
           <span id="trsDictCount" class="hint"></span>
         </div>
-        <div id="trsDictList" class="out scroll-320"></div>
+        <div id="trsDictList" class="out scroll-320" data-i18n-skip></div>
         <div class="actions">
           <button id="btnTrsDictRestore" class="btn secondary" type="button">Восстановить оригинал (очистить кэш)</button>
         </div>
@@ -372,12 +372,12 @@ try {
             <button type="submit" class="btn">Перевести</button>
           </div>
         </form>
-        <div id="manualOut" class="out"></div>
+        <div id="manualOut" class="out" data-i18n-skip></div>
       </div>
       <div class="card">
         <h2>Живой лог сессии</h2>
         <div class="table-wrap">
-          <table class="grid" id="logTable">
+          <table class="grid" id="logTable" data-i18n-skip>
             <thead><tr><th>Время</th><th>Оригинал</th><th>Перевод</th></tr></thead>
             <tbody></tbody>
           </table>
@@ -518,6 +518,8 @@ try {
             <div class="fm-toolbar">
               <button id="btnFmSave" class="btn small" type="button">Сохранить</button>
               <button id="btnFmRename" class="btn small secondary" type="button">Переименовать</button>
+              <button id="btnFmCopy" class="btn small secondary" type="button" title="Копировать выбранный файл в другой путь внутри папки игры">Копировать</button>
+              <button id="btnFmRestoreBackup" class="btn small secondary" type="button" title="Вернуть выбранному файлу содержимое его резервной копии .otbak">Восстановить из .otbak</button>
               <button id="btnFmDelete" class="btn small danger" type="button">Удалить</button>
               <button id="btnFmDownload" class="btn small secondary" type="button" title="Скачать файл целиком (без лимита предпросмотра)">Скачать</button>
             </div>
@@ -532,6 +534,15 @@ try {
           </div>
           <div id="fmArchiveEntries" class="fm-list hidden-box"></div>
           <div id="fmArchiveView" class="out scroll-220 hidden-box"></div>
+        </div>
+        <div class="sub-block">
+          <div class="sub-head">Бэкапы и корзина</div>
+          <p class="hint">Восстановление файла из резервной копии .otbak (текущее содержимое файла заменяется) и возврат удалённых файлов из корзины на прежнее место.</p>
+          <div class="fm-toolbar">
+            <button id="btnFmBackupsRefresh" class="btn small secondary" type="button">Обновить список</button>
+            <span id="fmBackupsMsg" class="hint"></span>
+          </div>
+          <div id="fmBackups" class="fm-list hidden-box"></div>
         </div>
         <div id="fmLog" class="hint pre-wrap"></div>
       </div>
@@ -594,6 +605,12 @@ try {
           <button id="btnMapperAdd" class="btn">Добавить привязку</button>
           <button id="btnMapperReset" class="btn secondary">Сбросить дефолты</button>
           <span id="mapperMsg" class="hint"></span>
+        </div>
+        <div class="mapper-toolbar">
+          <label class="hint" for="mapProfile">Профиль:</label>
+          <select id="mapProfile" title="Общий профиль или профиль конкретной игры"></select>
+          <button id="btnMapProfileDel" class="btn secondary" hidden>Удалить профиль игры</button>
+          <span class="hint">Профиль игры хранит свои привязки отдельно; хук игры читает его при запуске.</span>
         </div>
         <div id="mapperConflicts" class="hint"></div>
         <div class="table-wrap">
