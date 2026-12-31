@@ -1,0 +1,7 @@
+{
+  "//": "Пин SDK 6.0.404: OtHook.dll — .NET 6 assembly для CoreCLR-хоста MelonLoader IL2CPP. dotnet build из этого каталога (tools/build-il2cpp-hook.js) берёт SDK отсюда.",
+  "sdk": {
+    "version": "6.0.404",
+    "rollForward": "latestFeature"
+  }
+}

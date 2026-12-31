@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<!-- Маркер заголовка окна: tools/overlay-topmost.ps1 ищет окно именно по
+     этому точному тайтлу и крепит его поверх всех (SetWindowPos TOPMOST).
+     Браузерный popup сам always-on-top не гарантирует — см. заголовок ниже
+     и hooks/overlay/README.md. НЕ меняй строку без правки topmost-скрипта. -->
+<title>OpenTranslator Overlay</title>
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="alternate icon" href="favicon.ico">
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; background: transparent; overflow: hidden; }
+  body {
+    display: flex; align-items: flex-end; justify-content: center;
+    font-family: system-ui, 'Segoe UI', sans-serif;
+  }
+  /* Полупрозрачная «плашка» внизу окна popup: тёмная подложка + рамка.
+     Истинная пиксельная прозрачность браузерным окнам недоступна
+     (variant A limitation — см. hooks/overlay/README.md), поэтому
+     тёмный полупрозрачный фон выглядит как оверлей поверх игры. */
+  #plate {
+    max-width: 94%;
+    margin: 8px;
+    padding: 9px 14px 10px;
+    border-radius: 8px;
+    background: rgba(15, 17, 21, 0.82);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 4px 18px rgba(0, 0, 0, 0.42);
+    color: #e8eaee;
+  }
+  #src { font-size: 11px; opacity: 0.55; margin-bottom: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #dst { font-size: 16px; line-height: 1.35; word-wrap: break-word; }
+  #hint { font-size: 11px; opacity: 0.5; margin-top: 4px; }
+</style>
+</head>
+<body>
+<div id="plate">
+  <div id="src"></div>
+  <div id="dst">Жду строку из игры…</div>
+  <div id="hint"></div>
+</div>
+<script src="i18n.js"></script>
+<script>
+// ============================================================
+// OpenTranslator — оверлей-«плашка».
+// Отдельное маленькое окно поверх игры с последней переведённой
+// строкой. Хуки игры (env OT_OVERLAY=1) шлют строки на
+// /api/overlay/push; эта страница опрашивает /api/overlay/last
+// каждые 500 мс и показывает последнюю (по метке времени t).
+//
+// Почему опрос, а не WebSocket: ноль зависимостей (в проекте нет
+// ws-библиотеки, а поднимать протокол upgrade+frames руками —
+// оверкилл); для диалогов задержка полусекунды незаметна. Протокол и
+// варианты A/B — hooks/overlay/README.md.
+// ============================================================
+'use strict';
+var lastT = 0; // метка времени последней показанной строки
+// : настройки оверлея с сервера (GET /api/overlay/settings):
+// позиция плашки, прозрачность подложки, размер шрифта. Опрос раз в 2 с —
+// правки в UI-карточке «Оверлей» (Настройки) применяются на лету,
+// без перезапуска окна оверлея.
+var overlaySettings = { position: 'bottom', opacity: 82, fontSize: 16 };
+
+function applyOverlaySettings() {
+  var s = overlaySettings;
+  var body = document.body;
+  // Позиция: flex-end (внизу) / center / flex-start (сверху).
+  body.style.alignItems = s.position === 'top' ? 'flex-start' : (s.position === 'center' ? 'center' : 'flex-end');
+  // Прозрачность подложки: 0..100 -> 0..1 (минимум 0.05, чтобы плашка не была невидимой).
+  var plate = document.getElementById('plate');
+  if (plate) plate.style.background = 'rgba(14, 16, 24, ' + Math.max(0.05, s.opacity / 100) + ')';
+  // Размер шрифта переведённой строки.
+  var dst = document.getElementById('dst');
+  if (dst) dst.style.fontSize = s.fontSize + 'px';
+}
+
+function loadOverlaySettings() {
+  fetch('/api/overlay/settings', { cache: 'no-store' })
+    .then(function (r) { return r.json(); })
+    .then(function (s) {
+      if (!s || typeof s !== 'object') return;
+      // Прозрачность 0 — валидное значение; NaN (поле отсутствует) — дефолт 82.
+      var opRaw = parseInt(s.opacity, 10);
+      overlaySettings = {
+        position: s.position === 'top' || s.position === 'center' ? s.position : 'bottom',
+        opacity: isNaN(opRaw) ? 82 : Math.max(0, Math.min(100, opRaw)),
+        fontSize: Math.max(8, Math.min(72, parseInt(s.fontSize, 10) || 16))
+      };
+      applyOverlaySettings();
+    })
+    .catch(function () { /* сервер не ответил — дефолтные стили CSS */ });
+}
+
+// Имя игры из пути exe (последний каталог перед exe) — для подписи.
+function nameOf(exe) {
+  if (!exe) return '';
+  var s = String(exe).replace(/[\\/]+/g, '/');
+  var parts = s.split('/');
+  return parts.length >= 2 ? parts[parts.length - 2] : parts[0];
+}
+
+function render(j) {
+  if (!j || !j.text) return;      // строки ещё не было — ждём
+  if (j.t === lastT) return;      // та же строка — не перерисовываем
+  lastT = j.t;
+  document.getElementById('src').textContent = nameOf(j.gameExe);
+  document.getElementById('dst').textContent = j.text;
+  document.getElementById('hint').textContent = new Date(j.t).toLocaleTimeString();
+}
+
+function poll() {
+  fetch('/api/overlay/last', { cache: 'no-store' })
+    .then(function (r) { return r.json(); })
+    .then(render)
+    .catch(function () { /* сервер не ответил — повторим через полсекунды */ });
+}
+
+// : видимость плашки (действие маппера overlay-toggle →
+// POST /api/overlay/toggle). Состояние опрашиваем отдельным
+// /api/overlay/state (get() последней строки не трогаем).
+function pollOverlayState() {
+  fetch('/api/overlay/state', { cache: 'no-store' })
+    .then(function (r) { return r.json(); })
+    .then(function (s) {
+      if (!s || typeof s !== 'object') return;
+      var plate = document.getElementById('plate');
+      if (plate) plate.style.display = s.visible === false ? 'none' : '';
+    })
+    .catch(function () { /* сервер не ответил — оставляем как есть */ });
+}
+
+poll();
+setInterval(poll, 500);
+pollOverlayState();
+setInterval(pollOverlayState, 500);
+// : первичная загрузка настроек + периодический опрос (2 с).
+loadOverlaySettings();
+setInterval(loadOverlaySettings, 2000);
+// Присутствие окна программы: оверлей — тоже окно OpenTranslator, пока оно
+// открыто, сервер не останавливается (heartbeat, см. /api/ui/* в server/index.js).
+(function () {
+  var id = 'ov-' + Date.now() + '-' + Math.random().toString(36).slice(2, 10);
+  function beat(path) {
+    try {
+      fetch(path, {
+        method: 'POST', cache: 'no-store', keepalive: true,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: id })
+      }).catch(function () { /* сервер перезапускается */ });
+    } catch (e) { /* noop */ }
+  }
+  function bye() {
+    try {
+      if (navigator.sendBeacon) navigator.sendBeacon('/api/ui/bye', new Blob([JSON.stringify({ id: id })], { type: 'application/json' }));
+    } catch (e) { /* noop */ }
+  }
+  beat('/api/ui/hello');
+  setInterval(function () { beat('/api/ui/ping'); }, 2000);
+  window.addEventListener('pagehide', bye);
+  window.addEventListener('beforeunload', bye);
+})();
+</script>
+</body>
+</html>

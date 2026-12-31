@@ -1,0 +1,23 @@
+data/
+node_modules/
+*.log
+*.otbak
+*.corrupt
+.trash/
+
+# third-party and built binaries (docs/RUNTIME.md)
+runtime/mkxp-z/
+runtime/rgss-launcher/*.exe
+hooks/unity/bin/
+hooks/unity/refs/
+hooks/unity/bepinex/
+hooks/unity/il2cpp/bin/
+hooks/unity/il2cpp/obj/
+hooks/unity/melonloader/MelonLoader/
+hooks/unity/melonloader/**/*.dll
+hooks/ue/ue4ss/dwmapi.dll
+hooks/ue/ue4ss/ue4ss/*
+!hooks/ue/ue4ss/ue4ss/Mods/
+hooks/ue/ue4ss/ue4ss/Mods/*
+!hooks/ue/ue4ss/ue4ss/Mods/OtHook/
+!hooks/ue/ue4ss/ue4ss/Mods/mods.txt

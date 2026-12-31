@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- ============================================================
+       OpenTranslator — сборка OtHook.dll для Unity IL2CPP-хука.
+       Mod — .NET 6 dll: MelonLoader IL2CPP хостит моды на CoreCLR .NET 6
+       (MelonLoader/net6/MelonLoader.runtimeconfig.json). Сборка через
+       dotnet build (tools/build-il2cpp-hook.js); global.json в этом
+       каталоге пинит SDK 6.0.404 (rollForward — на случай 6.0.4xx).
+       Ссылки — vendored-рантайм hooks/unity/melonloader/ (dll-артефакты
+       в репозитории; MelonLoader Apache-2.0, Il2CppInterop LGPLv3).
+       Выход: bin/OtHook.dll -> копируется в melonloader/Mods/.
+       ============================================================ -->
+  <PropertyGroup>
+    <TargetFramework>net6.0</TargetFramework>
+    <OutputType>Library</OutputType>
+    <AssemblyName>OtHook</AssemblyName>
+    <RootNamespace>OpenTranslator</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <!-- Атрибуты мода (MelonInfo/MelonGame) объявлены в OtHook.cs -->
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <!-- MelonLoader.dll (net6) — AMD64: мод x64 -->
+    <PlatformTarget>x64</PlatformTarget>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <ProduceReferenceAssembly>false</ProduceReferenceAssembly>
+    <NeutralLanguage>ru</NeutralLanguage>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="OtHook.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Vendored-рантайм MelonLoader 0.7.5 (hooks/unity/melonloader/) -->
+    <Reference Include="MelonLoader">
+      <HintPath>..\melonloader\MelonLoader\net6\MelonLoader.dll</HintPath>
+    </Reference>
+    <Reference Include="0Harmony">
+      <HintPath>..\melonloader\MelonLoader\net6\0Harmony.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+</Project>

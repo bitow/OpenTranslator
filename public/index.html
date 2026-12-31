@@ -1,0 +1,1049 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenTranslator</title>
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="alternate icon" href="favicon.ico">
+<link rel="stylesheet" href="style.css">
+<script>
+// Ранняя установка темы до отрисовки: иначе на доли секунды всплывает тёмная
+// (FOUC). Ключи те же, что в app.js: ot.theme / ot.accent.
+try {
+  var t = localStorage.getItem('ot.theme');
+  var a = localStorage.getItem('ot.accent');
+  if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
+  if (a) document.documentElement.dataset.accent = a;
+} catch (e) { /* нет localStorage — остаёмся на тёмной по умолчанию */ }
+</script>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">Open<span>Translator</span></div>
+  <nav class="tabs" aria-label="Разделы">
+    <button class="tab-btn active" data-tab="library" title="Библиотека (Alt+Shift+1)"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4h7a3 3 0 0 1 3 3v13a2.5 2.5 0 0 0-2.5-2.5H2z"/><path d="M22 4h-7a3 3 0 0 0-3 3v13a2.5 2.5 0 0 1 2.5-2.5H22z"/></svg>Библиотека</button>
+    <button class="tab-btn" data-tab="translate" title="Перевод (Alt+Shift+2)"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c2.4 2.6 3.9 5.6 3.9 9s-1.5 6.4-3.9 9c-2.4-2.6-3.9-5.6-3.9-9S9.6 5.6 12 3z"/></svg>Перевод</button>
+    <button class="tab-btn" data-tab="tools" title="Инструменты (Alt+Shift+3)"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>Инструменты</button>
+    <button class="tab-btn" data-tab="settings" title="Настройки (Alt+Shift+4)"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>Настройки</button>
+    <button class="tab-btn" data-tab="main" title="Обзор (Alt+Shift+5)"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.75V21h5v-6h4v6h5V9.75"/></svg>Обзор</button>
+  </nav>
+  <div class="side-status">
+    <div class="side-label">Выбранная игра</div>
+    <div class="side-value" id="sideGame">не выбрана</div>
+    <div class="side-label">Сессия перевода</div>
+    <div class="side-value" id="sideState">остановлена</div>
+    <button class="btn" id="sideSession" type="button">Начать перевод</button>
+  </div>
+  <select id="langSelect" class="lang-select" title="Язык интерфейса" data-i18n-skip>
+    <option value="en">English</option>
+    <option value="ru">Русский</option>
+    <option value="ja">日本語</option>
+    <option value="zh">中文</option>
+    <option value="hi">हिन्दी</option>
+  </select>
+  <div class="conn" id="connState">…</div>
+</header>
+
+<main>
+  <!-- ================= ГЛАВНАЯ ================= -->
+  <section id="tab-main" class="tab">
+    <div class="page-head">
+      <h1>Обзор</h1>
+      <p class="page-sub">Состояние сессии, пакетная обработка и обратная связь.</p>
+      <nav class="subnav" aria-label="Разделы вкладки">
+        <a href="#grp-m-overview">Обзор</a>
+        <a href="#grp-m-batch">Пакетный перевод</a>
+        <a href="#grp-m-report">Ошибка</a>
+      </nav>
+    </div>
+
+    <section class="group" id="grp-m-overview">
+      <div class="group-title">Обзор</div>
+      <div class="card">
+        <h2>Состояние</h2>
+        <table class="kv">
+          <tr><td>Сервер</td><td id="stServer">—</td></tr>
+          <tr><td>Активный движок</td><td id="stEngine">—</td></tr>
+          <tr><td>Сессия перевода</td><td id="stSession">—</td></tr>
+          <tr><td>Обращений (calling)</td><td id="stCalling">—</td></tr>
+        </table>
+        <details class="more">
+          <summary>Как это работает</summary>
+          <ol>
+            <li>Добавьте игру в <b>Библиотеку</b> (путь к .exe).</li>
+            <li>Нажмите <b>Запустить</b> — в папке игры появится <code>StartWithTool.bat</code>, с него игру можно перезапускать в любой момент.</li>
+            <li>Во вкладке <b>Перевод</b> нажмите <b>Начать перевод</b> — сессия включится, хук игры начнёт слать строки на мост <code>/api/game/translate</code>.</li>
+            <li>Перевод кэшируется в <code>data/trs/&lt;hash игры&gt;.json</code> — повторный запуск не переводит заново.</li>
+          </ol>
+          <p class="hint">Протокол моста для хуков — в файле <code>hooks/README.md</code>.</p>
+        </details>
+      </div>
+    </section>
+
+    <section class="group" id="grp-m-batch">
+      <div class="group-title">Пакетная обработка</div>
+      <div class="card">
+        <h2>Пакетный перевод</h2>
+        <p class="hint">Очередь игр: бэкап сейвов → хуки → импорт документа → прогрев кэша
+        сценария (пред-перевод per engine) → запуск с env-мостом → hook-hello.
+        Exe — по одному в строке.</p>
+        <textarea id="batchExes" rows="4" placeholder="C:\games\Game1\Game.exe&#10;C:\games\Game2\Game.exe"></textarea>
+        <label class="check"><input type="checkbox" id="batchLaunch" checked> Запускать игру после прогрева (ждать hook-hello)</label>
+        <div class="actions">
+          <button id="btnBatchStart" class="btn">Пакетный перевод</button>
+          <button id="btnBatchFromLib" class="btn secondary" type="button">Заполнить из библиотеки</button>
+          <span id="batchMsg" class="hint"></span>
+        </div>
+        <div id="batchStatus" class="out scroll-280"></div>
+      </div>
+    </section>
+
+    <section class="group" id="grp-m-report">
+      <div class="group-title">Обратная связь</div>
+      <!-- : мастер отчётов об ошибках (AI) — форма → промпт → /api/ai/ask. -->
+      <div class="card">
+        <h2>Сообщить об ошибке</h2>
+        <p class="hint">Форма компилируется в промпт AI-ассистента (openai-движок из
+        «Настроек») и отправляется в <code>/api/ai/ask</code>. Ответ показывается ниже
+        и сохраняется в <code>data/error-reports/&lt;ts&gt;.json</code>.</p>
+        <div class="fields-row">
+          <label class="field"><span>Тип ошибки</span>
+            <select id="errType">
+              <option value="translation">Перевод</option>
+              <option value="hook">Хук</option>
+              <option value="crash">Краш</option>
+              <option value="font">Шрифт</option>
+            </select>
+          </label>
+          <label class="field"><span>Игра</span>
+            <select id="errGame"><option value="">— не выбрана —</option></select>
+          </label>
+        </div>
+        <label class="field"><span>Описание</span>
+          <textarea id="errDesc" rows="3" placeholder="Что произошло, когда и что делали…"></textarea>
+        </label>
+        <label class="check"><input type="checkbox" id="errAttachSession" checked> Приложить последние строки сессии</label>
+        <div class="err-shot-row">
+          <button id="btnErrShotFile" class="btn small secondary" type="button">Прикрепить скриншот…</button>
+          <button id="btnErrShotPaste" class="btn small secondary" type="button">Вставить (Ctrl+V)</button>
+          <button id="btnErrShotScreen" class="btn small secondary" type="button">Снять экран</button>
+          <button id="btnErrShotClear" class="btn small secondary" type="button" hidden>Убрать</button>
+          <span id="errShotMsg" class="hint"></span>
+          <input type="file" id="errShotFile" accept="image/png,image/jpeg,image/webp" hidden>
+        </div>
+        <div id="errShotPreview" class="err-shot-preview" hidden><img id="errShotImg" alt=""></div>
+        <div class="actions">
+          <button id="btnErrReport" class="btn">Отправить AI</button>
+          <span id="errReportMsg" class="hint"></span>
+        </div>
+        <div id="errReply" class="out pre-wrap" hidden></div>
+      </div>
+    </section>
+  </section>
+
+  <!-- ================= БИБЛИОТЕКА ================= -->
+  <section id="tab-library" class="tab active">
+    <div class="page-head">
+      <h1>Библиотека</h1>
+      <p class="page-sub">Список игр: добавление, обложки, выбор активной игры и запуск с хуками.</p>
+      <nav class="subnav" aria-label="Разделы вкладки">
+        <a href="#grp-l-add">Добавить игру</a>
+        <a href="#grp-l-list">Игры</a>
+      </nav>
+    </div>
+
+    <section class="group" id="grp-l-add">
+      <div class="group-title">Добавление</div>
+      <div class="card">
+        <h2>Добавить игру</h2>
+        <p class="hint">Или перетащите .exe-файл игры в любое место окна приложения — приложение найдёт его на диске и добавит в библиотеку.</p>
+        <form id="addForm" class="form-grid">
+          <label class="field wide"><span>Путь к .exe</span><input type="text" id="addExe" placeholder="C:\games\SomeGame\Game.exe" required></label>
+          <label class="field"><span>Название</span><input type="text" id="addName" placeholder="необязательно"></label>
+          <div class="actions">
+            <button type="submit" class="btn">Добавить</button>
+            <button id="btnPickExe" class="btn secondary" type="button">Выбрать .exe…</button>
+            <span id="addMsg" class="hint"></span>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <section class="group" id="grp-l-list">
+      <div class="group-title">Список игр</div>
+      <div class="card">
+        <h2>Игры</h2>
+        <p class="hint">Клик по строке выбирает игру — она привязывается к кнопкам документов перевода на вкладке «Перевод».</p>
+        <div class="lib-toolbar">
+          <label class="inline">            <input type="text" id="libSearch" aria-label="Поиск" placeholder="Название или путь…" autocomplete="off">
+          </label>
+          <label class="inline">            <select id="libViewSel" aria-label="Вид списка">
+              <option value="table">Таблица</option>
+              <option value="cards">Карточки</option>
+            </select>
+          </label>
+          <label class="inline">            <select id="libSortSel" aria-label="Сортировка">
+              <option value="name">По названию</option>
+              <option value="played">По недавним запускам</option>
+              <option value="added">По недавно добавленным</option>
+              <option value="engine">По движку</option>
+              <option value="path">По пути</option>
+            </select>
+          </label>
+        </div>
+        <div id="libSkeleton" class="skeleton" hidden aria-hidden="true">
+          <div class="sk-row"></div>
+          <div class="sk-row"></div>
+          <div class="sk-row"></div>
+        </div>
+        <div id="libEmpty" class="empty-state" hidden>
+          <svg viewBox="0 0 24 24" width="40" height="40" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+          <p class="empty-title">Библиотека пуста</p>
+          <p class="hint">Добавьте игру — укажите путь к .exe в форме выше, и она появится здесь.</p>
+        </div>
+        <div class="table-wrap">
+          <table class="grid" id="libTable">
+            <thead><tr><th>Обложка</th><th>Название</th><th>Путь</th><th>Действия</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div id="libCards" class="lib-cards" hidden></div>
+        <input type="file" id="coverFile" accept="image/*" style="display:none">
+        <input type="file" id="gmCoverFile" accept="image/*" hidden>
+      </div>
+    </section>
+  </section>
+
+  <!-- ================= ПЕРЕВОД ================= -->
+  <section id="tab-translate" class="tab">
+    <div class="page-head">
+      <h1>Перевод</h1>
+      <p class="page-sub">Сессия перевода, кэш и словари, проверка перевода.</p>
+      <nav class="subnav" aria-label="Разделы вкладки">
+        <a href="#grp-t-session">Сессия</a>
+        <a href="#grp-t-dicts">Кэш и словари</a>
+        <a href="#grp-t-check">Проверка</a>
+      </nav>
+    </div>
+
+    <section class="group" id="grp-t-session">
+      <div class="group-title">Сессия</div>
+      <div class="card toolbar">
+        <div class="tb-item">
+          <span class="tb-label">Сессия</span>
+          <b id="trState">остановлена</b>
+        </div>
+        <div class="tb-item">
+          <button id="btnSession" class="btn">Начать перевод</button>
+        </div>
+        <div class="tb-item">
+          <span class="tb-label">Обращений</span>
+          <b id="trCalling">0</b>
+        </div>
+        <div class="tb-item">
+          <label class="inline">Движок
+            <select id="trEngine"><option value="google">google (бесплатный)</option><option value="openai">openai (свой сервер)</option></select>
+          </label>
+        </div>
+        <div class="tb-item">
+          <label class="inline">Языки <select id="trFrom"></select> <span class="arrow">→</span> <select id="trTo"></select></label>
+        </div>
+        <div class="tb-item">
+          <button id="btnOverlay" class="btn secondary" title="Окно-плашка с последней переведённой строкой">Оверлей</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="group" id="grp-t-dicts">
+      <div class="group-title">Кэш и словари</div>
+      <!-- : документы перевода (аналог ManualTransFile у оригинала) -->
+      <div class="card">
+        <h2>Документы перевода</h2>
+        <p>Выбранная игра: <b id="trsDocGame">не выбрана</b> <span class="hint" id="trsDocGameExe"></span></p>
+        <p class="hint">Выберите игру в Библиотеке (клик по строке). Импорт подмешивает JSON-словарь {оригинал: перевод} в кэш игры; экспорт выгружает кэш в файл.</p>
+        <input type="file" id="trsDocFile" accept=".json,application/json" style="display:none">
+        <div class="actions">
+          <button id="btnTrsImport" class="btn">Импорт документа</button>
+          <button id="btnTrsExport" class="btn secondary">Экспорт</button>
+          <button id="btnTrsTextExport" class="btn secondary" type="button" title="Собрать все строки диалогов игры в JSON (пары ключ-значение) для внешнего перевода">Экспорт текста для внешнего перевода</button>
+        </div>
+        <div id="trsDocMsg" class="hint"></div>
+      </div>
+      <!-- : редактор trs-словаря (аналог «Исправление перевода»). -->
+      <div class="card">
+        <h2>Словарь перевода</h2>
+        <p class="hint">Записи кэша выбранной игры. Найдите строку поиском, исправьте
+        перевод и нажмите «Сохранить» — игра получит исправленный текст сразу.
+        «Восстановить оригинал» очищает кэш игры — хуки переведут строки заново.</p>
+        <div class="search-row">
+          <input type="text" id="trsDictQ" placeholder="Поиск: оригинал или перевод…">
+          <span id="trsDictCount" class="hint"></span>
+        </div>
+        <div id="trsDictList" class="out scroll-320"></div>
+        <div class="actions">
+          <button id="btnTrsDictRestore" class="btn secondary" type="button">Восстановить оригинал (очистить кэш)</button>
+        </div>
+        <div id="trsDictMsg" class="hint"></div>
+      </div>
+      <!-- : глоссарий терминов (аналог Noun Correction). -->
+      <div class="card">
+        <h2>Глоссарий (Noun Correction)</h2>
+        <p class="hint">Термины применяются к каждому переведённому тексту автоматически
+        (глобальные — ко всем играм, игровые — только к выбранной). Пакетная замена
+        правит уже сохранённые переводы в кэше игры.</p>
+        <div class="table-wrap">
+          <table class="grid" id="glossaryTable">
+            <thead><tr><th>Термин</th><th>Замена</th><th>Область</th><th></th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <form id="glossaryForm" class="inline-form">
+          <input type="text" id="glossaryTerm" placeholder="Термин (в тексте перевода)">
+          <input type="text" id="glossaryReplace" placeholder="Замена">
+          <label class="check"><input type="checkbox" id="glossaryPerGame"> только для выбранной игры</label>
+          <button type="submit" class="btn">Добавить термин</button>
+        </form>
+        <div class="sub-block">
+          <div class="sub-head">Пакетная замена в кэше выбранной игры</div>
+          <form id="glossaryBatchForm" class="inline-form">
+            <input type="text" id="glossaryBatchFind" placeholder="Найти (в переводе)">
+            <input type="text" id="glossaryBatchReplace" placeholder="Заменить на">
+            <button type="submit" class="btn">Пакетная замена</button>
+          </form>
+        </div>
+        <div id="glossaryMsg" class="hint"></div>
+      </div>
+      <!--  (6e): коллекции (аналог coll оригинала). -->
+      <div class="card" id="collCard">
+        <h2>Коллекции</h2>
+        <p class="hint">Коллекции хранятся в <code>data/collections/&lt;id&gt;.json</code>.
+        Тип «trs» — словарь пар «оригинал⇥перевод» (TAB между колонками, третий
+        столбец — тег); «Применить к игре» вмержит пары в кэш переводов выбранной
+        игры. Тип «replace» — правила замены по переводам кэша в формате
+        «найти → заменить» (regex: «/шаблон/флаги → замена»).</p>
+        <p>Выбранная игра: <b id="collGame">не выбрана</b></p>
+        <div class="fields-row">
+          <label class="field"><span>Коллекция</span>
+            <select id="collList"><option value="">— новая —</option></select></label>
+          <label class="field"><span>Тип</span>
+            <select id="collType">
+              <option value="trs">trs — словарь пар «оригинал→перевод»</option>
+              <option value="replace">replace — правила замены</option>
+            </select>
+          </label>
+        </div>
+        <div class="fields-row">
+          <label class="field"><span>Название</span><input type="text" id="collName" placeholder="Название коллекции"></label>
+          <label class="field"><span>Описание</span><input type="text" id="collDesc" placeholder="Необязательно"></label>
+        </div>
+        <label class="field"><span>Содержимое (<span id="collHint">оригинал⇥перевод⇥тег</span>)</span>
+          <textarea id="collText" rows="8" placeholder="こんにちは&#9;Привет"></textarea>
+        </label>
+        <div class="actions">
+          <button id="btnCollNew" class="btn secondary" type="button">Создать</button>
+          <button id="btnCollSave" class="btn" type="button">Сохранить</button>
+          <button id="btnCollDelete" class="btn danger" type="button">Удалить</button>
+          <button id="btnCollImport" class="btn secondary" type="button">Импорт</button>
+          <button id="btnCollExport" class="btn secondary" type="button">Экспорт</button>
+          <button id="btnCollAnalyze" class="btn secondary" type="button">Проанализировать</button>
+          <button id="btnCollApply" class="btn" type="button">Применить к игре</button>
+        </div>
+        <input type="file" id="collFile" accept=".json,application/json" style="display:none">
+        <div id="collMsg" class="hint"></div>
+        <div id="collLog" class="out scroll-240"></div>
+      </div>
+    </section>
+
+    <section class="group" id="grp-t-check">
+      <div class="group-title">Проверка</div>
+      <div class="card">
+        <h2>Ручная проверка перевода</h2>
+        <form id="manualForm" class="stack-form">
+          <textarea id="manualText" rows="3" placeholder="Вставьте строку из игры…"></textarea>
+          <div class="actions">
+            <button type="submit" class="btn">Перевести</button>
+          </div>
+        </form>
+        <div id="manualOut" class="out"></div>
+      </div>
+      <div class="card">
+        <h2>Живой лог сессии</h2>
+        <div class="table-wrap">
+          <table class="grid" id="logTable">
+            <thead><tr><th>Время</th><th>Оригинал</th><th>Перевод</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </section>
+
+
+  <!-- ================= ИНСТРУМЕНТЫ ================= -->
+  <section id="tab-tools" class="tab">
+    <div class="page-head">
+      <h1>Инструменты</h1>
+      <p class="page-sub">Читы и переменные, файлы игры, аудио и управление.</p>
+      <nav class="subnav" aria-label="Разделы вкладки">
+        <a href="#grp-x-cheats">Читы и переменные</a>
+        <a href="#grp-x-files">Файлы игры</a>
+        <a href="#grp-x-font">Шрифт игры</a>
+        <a href="#grp-x-audio">Аудио</a>
+        <a href="#grp-x-control">Управление</a>
+      </nav>
+    </div>
+
+
+
+    <section class="group" id="grp-x-cheats">
+      <div class="group-title">Читы и переменные</div>
+      <!-- : центр читов живой игры (аналог MCenter из MTool).
+           Живые игры — GET /api/cheat/live, снимок — GET /api/cheat/state,
+           действия — POST /api/cheat/act, локи — /api/cheat/locks. -->
+      <div class="card" id="cheatCenter">
+        <h2>Читы (живая игра)</h2>
+        <div id="ccBanner" class="hint">Запустите игру (кнопка ▶ в Библиотеке) — здесь появятся панели читов.</div>
+        <div id="ccGameWrap" class="inline-form" hidden>
+          <label class="field"><span>Живая игра</span><select id="ccGame"></select></label>
+        </div>
+        <div id="ccMsg" class="hint" aria-live="polite"></div>
+        <div id="ccTabs" class="cc-tabs" role="tablist" hidden></div>
+        <div id="ccBody"></div>
+      </div>
+      <!-- старые карточки: пресеты, eval-консоль MV, переменные Ren'Py -->
+      <details class="more" id="cheatOldDetails">
+        <summary>Дополнительно: пресеты, eval-консоль MV, переменные Ren'Py</summary>
+      <!-- : читы (аналог cheatQuickBox у оригинала) -->
+      <div class="card">
+        <h2>Читы</h2>
+        <p>Выбранная игра: <b id="cheatGame">не выбрана</b></p>
+        <p class="hint">Пресеты — команды для движка игры (MV: $gameVariables, Ren'Py: store, RGSS: ruby).
+        «Применить» пишет <code>data/cheats/&lt;hash&gt;.json</code> — хук игры читает его при запуске
+        и перепроверяет раз в 2 секунды, поэтому чит подхватывается и на уже запущенной игре.</p>
+        <div class="fields-row">
+          <label class="field"><span>Пресет</span><select id="cheatPreset"></select></label>
+        </div>
+        <div class="actions">
+          <button id="btnCheatApply" class="btn">Применить к игре</button>
+          <button id="btnCheatClear" class="btn secondary" type="button">Снять</button>
+        </div>
+        <div id="cheatMsg" class="hint"></div>
+      </div>
+      <!--  (6a): eval-мост MV/MZ + mvlang-меню читов (живая игра). -->
+      <div class="card" id="mvEvalCard">
+        <h2>Читы MV (живая игра)</h2>
+        <p class="hint">Команды выполняются в запущенной игре RPG Maker MV/MZ через хук
+        (<code>hooks/mv/ot_hook.js</code> опрашивает очередь раз в ~1.5 с и исполняет JS
+        в контексте страницы с доступом к <code>$gameVariables/$gamePlayer/$gameParty/$gameMap/$gameTemp</code>).
+        Ответ приходит в лог ниже.</p>
+        <div class="inline-form">
+          <label class="field"><span>Игра</span><select id="mvEvalGame"></select></label>
+          <button id="btnMvEvalRefresh" class="btn small secondary" type="button" title="Перечитать список игр библиотеки">↻</button>
+        </div>
+        <div id="mvEvalPresets" class="presets"></div>
+        <label class="field"><span>Свой JS-код</span>
+          <textarea id="mvEvalCode" rows="2" placeholder="$gameVariables.setValue(1, 777); return $gameVariables.value(1)"></textarea>
+        </label>
+        <div class="actions">
+          <button id="btnMvEvalRun" class="btn">Выполнить</button>
+          <button id="btnMvEvalLogClear" class="btn secondary" type="button">Очистить лог</button>
+        </div>
+        <div id="mvEvalMsg" class="hint"></div>
+        <div id="mvEvalLog" class="out scroll-260"></div>
+      </div>
+      <!--  (6d): live-редактор переменных Ren'Py (аналог renpyCheat). -->
+      <div class="card" id="rvCard">
+        <h2>Переменные Ren'Py</h2>
+        <p>Выбранная игра: <b id="rvGame">не выбрана</b></p>
+        <p class="hint">Live-снимок простых переменных store (int/float/str/bool) из запущенной
+        Ren'Py-игры с хуком. Изменения ставятся в очередь и применяются в игре за ~1.5 с.</p>
+        <div class="search-row">
+          <input type="text" id="rvSearch" placeholder="Поиск по имени переменной…">
+          <span id="rvStatus" class="hint"></span>
+        </div>
+        <div class="table-wrap">
+          <table class="grid" id="rvTable">
+            <thead><tr><th>Имя</th><th>Значение</th><th>Действия</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div class="search-row">
+          <input type="text" id="rvSetValue" placeholder="Задать значение (eval Python: 9999, 'текст', True)">
+          <span class="hint">«Задать» подставит это значение в выбранную строку</span>
+        </div>
+        <div id="rvLog" class="out pre-wrap"></div>
+      </div>
+      </details>
+    </section>
+
+
+    <section class="group" id="grp-x-files">
+      <div class="group-title">Файлы игры</div>
+      <!--  (6f): файловый менеджер (аналог fm* оригинала). -->
+      <div class="card" id="fmCard">
+        <h2>Файловый менеджер</h2>
+        <p class="hint">Просмотр и правка файлов в папке игры (песочница — каталог выбранной игры;
+        запись — с авто-бэкапом <code>.otbak</code>, удаление — в <code>.trash/</code>; архивы
+        xp3/pak/pck/wolf — только чтение).</p>
+        <div class="fm-toolbar">
+          <label class="field"><span>Игра</span><select id="fmGame"></select></label>
+          <button id="btnFmRefresh" class="btn small secondary" type="button" title="Перечитать список">↻</button>
+          <span id="fmStatus" class="hint"></span>
+        </div>
+        <div class="fm-toolbar">
+          <button id="btnFmUp" class="btn small secondary" type="button" title="На уровень вверх">↑ Вверх</button>
+          <input type="text" id="fmPath" placeholder="путь внутри папки игры (пусто = корень)">
+          <button id="btnFmGo" class="btn small" type="button">Перейти</button>
+        </div>
+        <div class="fm-toolbar">
+          <input type="text" id="fmSearch" placeholder="Поиск файла по имени (рекурсивно)…">
+          <button id="btnFmSearch" class="btn small" type="button">Найти</button>
+          <button id="btnFmSearchClear" class="btn small secondary" type="button">Сбросить</button>
+          <button id="btnFmNewDir" class="btn small secondary" type="button">Создать папку</button>
+        </div>
+        <div class="fm-panes">
+          <div id="fmList" class="fm-list"></div>
+          <div id="fmView" class="fm-view">
+            <div id="fmFileName" class="hint">файл не выбран</div>
+            <textarea id="fmContent" rows="15" spellcheck="false" placeholder="Выберите файл слева…"></textarea>
+            <div id="fmBinaryMsg" class="hint" hidden></div>
+            <div class="fm-toolbar">
+              <button id="btnFmSave" class="btn small" type="button">Сохранить</button>
+              <button id="btnFmRename" class="btn small secondary" type="button">Переименовать</button>
+              <button id="btnFmDelete" class="btn small danger" type="button">Удалить</button>
+              <button id="btnFmDownload" class="btn small secondary" type="button" title="Скачать файл целиком (без лимита предпросмотра)">Скачать</button>
+            </div>
+          </div>
+        </div>
+        <div class="sub-block">
+          <div class="sub-head">Архивы игры (чтение)</div>
+          <div class="fm-toolbar">
+            <select id="fmArchive"></select>
+            <button id="btnFmArchiveList" class="btn small" type="button">Открыть архив</button>
+            <span id="fmArchiveMsg" class="hint"></span>
+          </div>
+          <div id="fmArchiveEntries" class="fm-list hidden-box"></div>
+          <div id="fmArchiveView" class="out scroll-220 hidden-box"></div>
+        </div>
+        <div id="fmLog" class="hint pre-wrap"></div>
+      </div>
+    </section>
+
+
+    <section class="group" id="grp-x-font">
+      <div class="group-title">Шрифт игры</div>
+      <div class="card">
+        <h2>Шрифт и размер — для выбранной игры</h2>
+        <p class="hint">Переопределяет общий шрифт («Настройки» → «Шрифт игр по умолчанию»)
+        для одной игры. Семейство пустое и размер пустой = как в настройках.
+        Применяется при следующем запуске игры.</p>
+        <div class="fields-row">
+          <label class="field"><span>Игра</span><select id="toolFontGame"></select></label>
+          <label class="field"><span>Семейство шрифта</span><select id="toolFontFamily"></select></label>
+          <label class="field"><span>Размер, % (50–200)</span>
+            <input type="number" id="toolFontScale" min="50" max="200" step="5" placeholder="как в настройках">
+          </label>
+        </div>
+        <div class="actions">
+          <button id="btnToolFontSave" class="btn">Сохранить для игры</button>
+          <button id="btnToolFontReset" class="btn secondary" type="button">Сбросить (как в настройках)</button>
+          <span id="toolFontMsg" class="hint"></span>
+        </div>
+      </div>
+    </section>
+
+    <section class="group" id="grp-x-audio">
+      <div class="group-title">Аудио</div>
+      <!-- : BGM-плеер (аналог initBGMPlayer/BGMPlayer у оригинала). -->
+      <div class="card">
+        <h2>BGM</h2>
+        <p class="hint">Плейлист из папки игры (ogg/mp3/wav). Играет в оболочке приложения,
+        а не в игре — фоновая музыка во время перевода.</p>
+        <label class="field"><span>Игра</span><select id="bgmGame"></select></label>
+        <div id="bgmList" class="bgm-list"></div>
+        <div class="bgm-controls">
+          <button id="bgmPrev" class="btn small secondary" title="Предыдущий трек" type="button">⏮</button>
+          <button id="bgmPlay" class="btn small" title="Играть/пауза" type="button">▶</button>
+          <button id="bgmNext" class="btn small secondary" title="Следующий трек" type="button">⏭</button>
+          <label class="inline">Громкость <input type="range" id="bgmVolume" min="0" max="100" value="70"></label>
+          <button id="btnBgmUpload" class="btn small secondary" type="button" title="Добавить свой трек (ogg/mp3/wav) в data/bgm/">＋ Свой трек…</button>
+          <input type="file" id="bgmFile" accept=".ogg,.mp3,.wav,audio/*" hidden>
+          <span id="bgmNow" class="hint"></span>
+        </div>
+        <audio id="bgmAudio"></audio>
+      </div>
+    </section>
+    <section class="group" id="grp-x-control">
+      <div class="group-title">Управление</div>
+<div class="card" id="mapperCard">
+        <h2>Маппер</h2>
+        <p class="hint">Привязки «действие → клавиша/комбинация/геймпад/оси» для хука игры
+        (MV слушает keydown, кнопки 0..17 и оси с гистерезисом; Ren'Py/RGSS — скелет под
+        env-флагом <code>OT_MAPPER</code>). Клавиши записываются по <code>KeyboardEvent.code</code>
+        (+ Ctrl/Alt/Shift/Meta), кнопки — с порогом <code>threshold</code>, оси — index +
+        направление ±. Хук подхватывает изменения без перезапуска игры (~3 с).</p>
+        <div class="mapper-toolbar">
+          <button id="btnMapperAdd" class="btn">Добавить привязку</button>
+          <button id="btnMapperReset" class="btn secondary">Сбросить дефолты</button>
+          <span id="mapperMsg" class="hint"></span>
+        </div>
+        <div class="table-wrap">
+          <table class="grid" id="mapperTable">
+            <thead><tr><th>Действие</th><th>Клавиша</th><th>Геймпад</th><th>Оси</th><th>Устройство</th><th></th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <h3 class="mapper-sub">Устройства</h3>
+        <div id="mapperDevicesList" class="mapper-devices"></div>
+      </div>
+    </section>
+  </section>
+
+  <!-- ================= НАСТРОЙКИ ================= -->
+  <section id="tab-settings" class="tab">
+    <div class="page-head">
+      <h1>Настройки</h1>
+      <p class="page-sub">Оформление, настройки игры, движки перевода и сервер.</p>
+      <nav class="subnav" aria-label="Разделы вкладки">
+        <a href="#grp-s-look">Оформление</a>
+        <a href="#grp-s-game">Игра</a>
+        <a href="#grp-s-trans">Перевод</a>
+        <a href="#grp-s-ai">AI</a>
+        <a href="#grp-s-server">Сервер</a>
+      </nav>
+    </div>
+
+    <section class="group" id="grp-s-look">
+      <div class="group-title">Оформление</div>
+      <div class="card">
+        <h2>Тема</h2>
+        <div class="fields-row">
+          <label class="field"><span>Оформление</span>
+            <select id="setThemeMode">
+              <option value="dark">Тёмная</option>
+              <option value="light">Светлая</option>
+            </select>
+          </label>
+          <label class="field"><span>Акцент</span>
+            <select id="setAccent">
+              <option value="indigo">Индиго</option>
+              <option value="teal">Бирюза</option>
+              <option value="green">Зелень</option>
+              <option value="violet">Фиолетовый</option>
+              <option value="amber">Янтарь</option>
+              <option value="rose">Роза</option>
+            </select>
+          </label>
+        </div>
+        <p class="hint">Меняется сразу и без перезагрузки; хранится в localStorage и в конфиге сервера (data/config.json).</p>
+        <div class="actions">
+          <button id="btnTheme" class="btn">Применить тему</button>
+          <span id="themeMsg" class="hint"></span>
+        </div>
+      </div>
+      <div class="card" id="uiZoomCard">
+        <h2>Масштаб интерфейса</h2>
+        <div class="fields-row">
+          <label class="field"><span>Масштаб: <span id="setUiZoomVal">100</span>%</span>
+            <input type="range" id="setUiZoom" min="80" max="150" step="5" value="100"></label>
+        </div>
+        <p class="hint">Меняет размер всего интерфейса (Ctrl+колесо тоже работает). Хранится в
+        localStorage и <code>config.uiZoom</code>.</p>
+      </div>
+      <!--  (6g): галерея пользовательских тем + ИИ-дизайнер скинов. -->
+      <div class="card" id="themesCard">
+        <h2>Темы и ИИ-дизайнер</h2>
+        <p class="hint">Пользовательские темы — палитра CSS-переменных поверх базовой
+        тёмной/светлой. Применённая тема хранится в <code>config.theme.custom</code>
+        и подставляется инлайн-переменными на <code>&lt;html&gt;</code>.</p>
+        <div id="themeGallery" class="theme-gallery"></div>
+        <div class="theme-form">
+          <h3>Создать тему</h3>
+          <div class="fields-row">
+            <label class="field"><span>Название</span>
+              <input type="text" id="themeName" placeholder="Например, «Неоновая ночь»">
+            </label>
+            <label class="field"><span>База</span>
+              <select id="themeBase">
+                <option value="dark">Тёмная</option>
+                <option value="light">Светлая</option>
+              </select>
+            </label>
+            <label class="field color"><span>Фон</span> <input type="color" id="themeBg" value="#14161a"></label>
+            <label class="field color"><span>Текст</span> <input type="color" id="themeFg" value="#e8eaed"></label>
+            <label class="field color"><span>Акцент</span> <input type="color" id="themeAcc" value="#6c8cff"></label>
+            <label class="field color"><span>Акцент-2</span> <input type="color" id="themeAcc2" value="#4f6fe0"></label>
+          </div>
+          <div class="actions">
+            <button id="btnThemeCreate" class="btn" type="button">Создать тему</button>
+            <span id="themeCreateMsg" class="hint"></span>
+          </div>
+        </div>
+        <div class="ai-designer">
+          <h3>ИИ-дизайнер</h3>
+          <p class="hint">Опишите настроение словами — openai-совместимый движок из
+          настроек вернёт строгий JSON-палитру из 8–12 цветов.</p>
+          <div class="ai-row">
+            <input type="text" id="aiPalettePrompt" placeholder="неоновая ночь / тёплый пергамент…">
+            <button id="btnAiPalette" class="btn" type="button">Сгенерировать</button>
+          </div>
+          <div id="aiPalettePreview" class="theme-gallery" hidden></div>
+          <div class="actions">
+            <button id="btnAiPaletteSave" class="btn" type="button" hidden>Сохранить тему</button>
+            <span id="aiPaletteMsg" class="hint"></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="group" id="grp-s-game">
+      <div class="group-title">Игра</div>
+      <!-- : шрифт по умолчанию для всех игр — семейство + масштаб размера. -->
+      <div class="card">
+        <h2>Шрифт игр по умолчанию</h2>
+        <p class="hint"><b>Общее значение для всех игр</b> (переопределить для одной игры —
+        вкладка «Инструменты» → «Шрифт игры»).
+        Семейство — <code>.ttf</code> из <code>data/fonts/</code> (пусто =
+        дефолтный Unifont Smooth). Размер — масштаб текста игры (50–200%). Швы:
+        MV/MZ — хук масштабирует <code>Bitmap.fontSize</code> по env
+        <code>OT_FONT_SCALE</code>; RGSS — <code>fontScale</code> в mkxp.json;
+        Ren'Py — <code>_OT_FONT_SCALE</code> в <code>ot_font.rpy</code>.
+        Применяется при запуске игры (перезапустите игру после сохранения).</p>
+        <div class="fields-row">
+          <label class="field"><span>Семейство шрифта</span>
+            <select id="setFontFamily"><option value="">По умолчанию (Unifont Smooth)</option></select>
+          </label>
+          <label class="field"><span>Размер шрифта: <span id="setFontScaleVal">100</span>%</span>
+            <input type="range" id="setFontScale" min="50" max="200" step="5" value="100">
+          </label>
+        </div>
+        <div class="actions">
+          <button id="btnFontSave" class="btn">Сохранить настройки шрифта</button>
+          <span id="fontMsg" class="hint"></span>
+        </div>
+      </div>
+      <!--  (6b): фон/параллакс игрового окна. -->
+      <div class="card">
+        <h2>Фон/параллакс</h2>
+        <p class="hint">CSS-фон под игровым окном RPG Maker MV/MZ: цвет, градиент или
+        картинка из <code>data/backgrounds/</code> (upload по образцу обложек).
+        Применяется при запуске игры — хук получает env <code>OT_BG_CONFIG</code>
+        + <code>OT_BG_IMAGE</code> и кладёт слои под канвас. Размытие/непрозрачность
+        и параллакс по курсору настраиваются слайдерами (превью ниже). RGSS/mkxp-z —
+        лимит: там нет DOM/CSS (см. PARITY.md).</p>
+        <label class="check"><input type="checkbox" id="setBgEnabled"> Включить фон</label>
+        <div class="fields-row">
+          <label class="field color"><span>Цвет</span> <input type="color" id="setBgColor" value="#0b0d12"></label>
+          <label class="field wide"><span>Градиент (CSS)</span>
+            <input type="text" id="setBgGradient" placeholder="linear-gradient(135deg, #1e3a8a 0%, #9333ea 100%)">
+          </label>
+        </div>
+        <div class="fields-row">
+          <label class="field"><span>Изображение</span>
+            <select id="setBgImage"><option value="">— без изображения —</option></select>
+          </label>
+          <input type="file" id="bgFileInput" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+          <button id="btnBgUpload" class="btn small secondary" type="button">Загрузить изображение</button>
+          <span id="bgUploadMsg" class="hint"></span>
+        </div>
+        <div class="fields-row">
+          <label class="field"><span>Размытие: <span id="setBgBlurVal">0</span>px</span>
+            <input type="range" id="setBgBlur" min="0" max="40" step="1" value="0">
+          </label>
+          <label class="field"><span>Непрозрачность: <span id="setBgOpacityVal">60</span>%</span>
+            <input type="range" id="setBgOpacity" min="0" max="100" step="1" value="60">
+          </label>
+          <label class="field"><span>Сила параллакса: <span id="setBgStrengthVal">12</span>px</span>
+            <input type="range" id="setBgStrength" min="0" max="60" step="1" value="12">
+          </label>
+        </div>
+        <label class="check"><input type="checkbox" id="setBgParallax" checked> Параллакс по курсору</label>
+        <div id="bgPreview" class="bg-preview" title="Превью фона (двигайте курсором — параллакс)">
+          <div id="bgPreviewBase" class="bg-preview-layer"></div>
+          <div id="bgPreviewImage" class="bg-preview-layer"></div>
+        </div>
+        <div class="actions">
+          <button id="btnBgSave" class="btn">Сохранить настройки фона</button>
+          <span id="bgMsg" class="hint"></span>
+        </div>
+      </div>
+      <!-- : настройки оверлея-«плашки» (public/overlay.html). -->
+      <div class="card">
+        <h2>Оверлей</h2>
+        <p class="hint">Настройки окна-«плашки» с последней переведённой строкой
+        (кнопка «Оверлей» на вкладке «Перевод»). Применяются на лету — открытое
+        окно оверлея подхватит изменения за ~2 секунды, без перезапуска.</p>
+        <div class="fields-row">
+          <label class="field"><span>Позиция плашки</span>
+            <select id="setOverlayPosition">
+              <option value="bottom">Внизу окна</option>
+              <option value="center">По центру</option>
+              <option value="top">Сверху</option>
+            </select>
+          </label>
+          <label class="field"><span>Прозрачность подложки: <span id="setOverlayOpacityVal">82</span>%</span>
+            <input type="range" id="setOverlayOpacity" min="0" max="100" step="1" value="82">
+          </label>
+          <label class="field"><span>Размер шрифта: <span id="setOverlayFontSizeVal">16</span>px</span>
+            <input type="range" id="setOverlayFontSize" min="8" max="72" step="1" value="16">
+          </label>
+        </div>
+        <div class="actions">
+          <button id="btnOverlaySave" class="btn">Сохранить настройки оверлея</button>
+          <span id="overlayMsg" class="hint"></span>
+        </div>
+      </div>
+      <!-- : маппер контроллеров/клавиш. -->
+      
+    </section>
+
+    <section class="group" id="grp-s-trans">
+      <div class="group-title">Перевод и движки</div>
+      <div class="card">
+        <h2>Перевод</h2>
+        <div class="fields-row">
+          <label class="field"><span>Язык оригинала</span><select id="setFrom"></select></label>
+          <label class="field"><span>Язык перевода</span><select id="setTo"></select></label>
+          <label class="field"><span>Активный движок</span>
+            <select id="setEngine"><option value="google">google (бесплатный)</option><option value="openai">openai (свой сервер)</option></select>
+          </label>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Движок google</h2>
+        <label class="field"><span>URL endpoint</span><input type="text" id="setGoogleUrl"></label>
+        <p class="hint">Бесплатный публичный endpoint, ключ не нужен.</p>
+      </div>
+      <div class="card">
+        <h2>Движок openai (свой сервер)</h2>
+        <div class="fields-row">
+          <label class="field wide"><span>Base URL</span><input type="text" id="setOpenaiUrl" placeholder="http://127.0.0.1:8090/v1"></label>
+          <label class="field"><span>API-ключ</span><input type="password" id="setOpenaiKey"></label>
+          <label class="field"><span>Модель</span><input type="text" id="setOpenaiModel" placeholder="пусто = первая с /models"></label>
+        </div>
+        <p class="hint">Подойдёт локальная Strata, LM Studio, DeepSeek и любой OpenAI-совместимый сервер.</p>
+        <div class="actions">
+          <button id="btnTestEngine" class="btn">Проверить выбранный движок</button>
+          <span id="testMsg" class="hint"></span>
+        </div>
+      </div>
+    </section>
+
+    <section class="group" id="grp-s-ai">
+      <div class="group-title">AI-помощник</div>
+      <!-- : AI-помощник (чат -> POST /api/ai/ask -> openai-движок) -->
+      <div class="card">
+        <h2>AI</h2>
+        <p class="hint">Чат-помощник «переводчик-советник» через openai-совместимый движок из
+        настроек (Base URL/ключ/модель выше). История чата хранится в localStorage браузера.</p>
+        <div id="aiChat" class="ai-chat"></div>
+        <div class="ai-row">
+          <input type="text" id="aiInput" placeholder="Спросите советника… (Enter — отправить)">
+          <button id="btnAiSend" class="btn" type="button">Отправить</button>
+          <button id="btnAiClear" class="btn secondary" type="button">Очистить</button>
+        </div>
+        <div id="aiMsg" class="hint"></div>
+      </div>
+    </section>
+
+    <section class="group" id="grp-s-server">
+      <div class="group-title">Сервер</div>
+      <div class="card">
+        <h2>Сервер</h2>
+        <div class="fields-row">
+          <label class="field"><span>Порт моста</span><input type="number" id="setPort"></label>
+        </div>
+        <label class="check"><input type="checkbox" id="setAutoBrowser"> Открывать окно интерфейса при запуске</label>
+        <label class="check"><input type="checkbox" id="setConfirmDelete"> Спрашивать подтверждение при удалении игры из библиотеки</label>
+        <label class="field"><span>Папки поиска игр (drag&amp;drop), по одной на строку</span>
+          <textarea id="setLibraryRoots" rows="3" placeholder="D:\\Games&#10;F:\\Games"></textarea></label>
+        <p class="hint">Используются, когда .exe перетащили в окно: сначала поиск идёт по этим папкам (глубоко),
+        папкам игр библиотеки и типовым каталогам (Downloads/Desktop/Documents), а если файл
+        не нашёлся — по всем остальным дискам.</p>
+        <p class="hint">Порт применяется после перезапуска сервера (или перезапустите с --port=N).</p>
+        <div class="actions">
+          <button id="btnRestartServer" class="btn secondary" type="button">Перезапустить сервер</button>
+          <span id="restartMsg" class="hint"></span>
+        </div>
+      </div>
+    </section>
+
+    <div class="save-bar">
+      <button id="btnSave" class="btn big">Сохранить настройки</button>
+      <span id="saveMsg" class="hint"></span>
+    </div>
+  </section>
+</main>
+
+<!-- : модалка «Добавить привязку» — захват кнопки/оси через Gamepad API. -->
+<div id="mapperModal" class="modal" hidden>
+  <div class="modal-box">
+    <h3>Добавить привязку</h3>
+    <label class="field"><span>Действие</span>
+      <select id="mapperModalAction"></select>
+    </label>
+    <div class="mapper-modal-grid">
+      <div>
+        <div class="mapper-sub">Устройства (id / index / handle)</div>
+        <div id="mapperModalDevices" class="mapper-devices"></div>
+      </div>
+      <div>
+        <div class="mapper-sub">Захват устройства</div>
+        <div id="mapperModalCapture" class="mapper-capture">Нажмите кнопку или сдвиньте ось/триггер на геймпаде…</div>
+        <p class="hint" id="mapperModalHint">Слушаем Gamepad API: кнопка → gamepad + threshold (0.5),
+        ось (|значение| &gt; 0.5) → axes (index + sign, порог 0.6).</p>
+      </div>
+    </div>
+    <div class="mapper-modal-actions">
+      <button id="btnMapperModalSave" class="btn" disabled>Сохранить привязку</button>
+      <button id="btnMapperModalCancel" class="btn secondary">Отмена</button>
+    </div>
+  </div>
+</div>
+
+<!-- : drag&drop .exe — оверлей-подсказка и выбор кандидата -->
+<div id="dropOverlay" class="drop-overlay" hidden>
+  <div class="drop-box">
+    <svg viewBox="0 0 24 24" width="44" height="44" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 8 5-5 5 5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+    <div class="drop-title">Отпустите .exe, чтобы добавить игру</div>
+    <div class="hint">Файл должен быть исполняемым (.exe) игры</div>
+  </div>
+</div>
+
+<div id="dropPickModal" class="modal" hidden>
+  <div class="modal-box">
+    <h3>Найдено несколько файлов — выберите игру</h3>
+    <p class="hint">Похожие файлы (например, одинаковый Game.exe у разных игр).
+    Выбери свою игру из списка; не нашёл её — нажми «Выбрать .exe…».</p>
+    <div id="dropPickList" class="drop-pick-list"></div>
+    <div class="mapper-modal-actions">
+      <button id="btnDropPickPick" class="btn secondary" type="button">Выбрать .exe…</button>
+      <button id="btnDropPickCancel" class="btn secondary" type="button">Отмена</button>
+    </div>
+  </div>
+</div>
+
+<!-- Модалка «Настройки игры»: per-game шрифт/локаль, Godot-патч, обложка. -->
+<div id="gameModal" class="modal" hidden>
+  <div class="modal-box">
+    <div class="modal-head">
+      <h3 id="gameModalTitle">Настройки игры</h3>
+      <button id="gameModalClose" class="btn small secondary" type="button" title="Закрыть">✕</button>
+    </div>
+    <div class="game-modal-grid">
+      <h4>Шрифт</h4>
+      <div class="fields-row">
+        <label class="field"><span>Семейство</span><select id="gmFont"></select></label>
+        <label class="field"><span>Масштаб, % (50–200)</span><input type="number" id="gmFontScale" min="50" max="200" step="5" placeholder="из настроек"></label>
+      </div>
+      <label class="field"><span>Локаль игры</span>
+        <select id="gmLang">
+          <option value="default">Как в настройках</option>
+          <option value="ja">Форсировать японскую</option>
+          <option value="off">Выключить</option>
+        </select></label>
+      <h4>Godot</h4>
+      <div class="fields-row">
+        <label class="field wide"><span>Ресурс перевода в паке</span><input type="text" id="gmGodotEntry" placeholder="InternalTranslations/ja.po"></label>
+        <label class="field"><span>Лимит строк</span><input type="number" id="gmGodotLimit" min="1" max="5000" placeholder="200"></label>
+      </div>
+      <div class="actions">
+        <button id="btnGodotBuild" class="btn small" type="button">Собрать patch.pck</button>
+        <span id="gmGodotMsg" class="hint"></span>
+      </div>
+      <pre id="gmGodotOut" class="out pre-wrap" hidden></pre>
+      <h4>Обложка</h4>
+      <div class="gm-cover-row">
+        <img id="gmCover" class="cover-thumb gm-cover-img" alt="">
+        <div class="gm-cover-tools">
+          <div class="actions">
+            <button id="btnGmCoverFile" class="btn small" type="button">Загрузить файл…</button>
+          </div>
+          <div class="inline">
+            <input type="text" id="gmCoverQuery" placeholder="Поиск обложки в Steam…">
+            <button id="btnGmCoverSearch" class="btn small secondary" type="button">Найти</button>
+          </div>
+          <div id="gmCoverResults" class="gm-cover-results"></div>
+          <span id="gmCoverMsg" class="hint"></span>
+        </div>
+      </div>
+    </div>
+    <div class="mapper-modal-actions">
+      <button id="btnGmSave" class="btn" type="button">Сохранить</button>
+      <button id="btnGmCancel" class="btn secondary" type="button">Закрыть</button>
+      <span id="gmMsg" class="hint"></span>
+    </div>
+  </div>
+</div>
+
+<!-- Drag&drop: подтверждение найденного пути (иначе легко добавить не ту игру). -->
+<div id="dropConfirmModal" class="modal" hidden>
+  <div class="modal-box">
+    <h3>Перетащенная игра — проверьте путь</h3>
+    <p class="hint">Браузер не отдаёт полный путь файла — приложение нашла его по
+    имени. Если это не та игра, исправьте путь, название или выберите .exe вручную.</p>
+    <label class="field"><span>Путь к .exe</span><input type="text" id="dropConfirmExe"></label>
+    <label class="field"><span>Название игры</span><input type="text" id="dropConfirmName"></label>
+    <div class="mapper-modal-actions">
+      <button id="btnDropConfirmAdd" class="btn" type="button">Добавить</button>
+      <button id="btnDropConfirmPick" class="btn secondary" type="button">Выбрать .exe…</button>
+      <button id="btnDropConfirmCancel" class="btn secondary" type="button">Отмена</button>
+    </div>
+  </div>
+</div>
+
+<!-- Модалка «дубликат»: такой exe уже в библиотеке или похожее название
+     (возможно, другая версия). Можно открыть существующую запись или всё
+     равно добавить дубликат (force=true, старая запись не трогается). -->
+<div id="dupModal" class="modal" hidden>
+  <div class="modal-box">
+    <h3 id="dupModalTitle">Игра уже есть в библиотеке</h3>
+    <p class="hint" id="dupModalText"></p>
+    <div id="dupModalList" class="drop-pick-list"></div>
+    <div class="mapper-modal-actions">
+      <button id="btnDupAdd" class="btn" type="button">Добавить дубликат</button>
+      <button id="btnDupOpen" class="btn secondary" type="button">Открыть в библиотеке</button>
+      <button id="btnDupCancel" class="btn secondary" type="button">Отмена</button>
+    </div>
+  </div>
+</div>
+
+<!-- Подтверждение действий (например, удаление игры из библиотеки). -->
+<div id="okModal" class="modal" hidden>
+  <div class="modal-box">
+    <h3 id="okModalTitle">Подтверждение</h3>
+    <p class="hint" id="okModalText"></p>
+    <div class="mapper-modal-actions">
+      <button id="btnOkYes" class="btn" type="button">Удалить</button>
+      <button id="btnOkNo" class="btn secondary" type="button">Отмена</button>
+    </div>
+  </div>
+</div>
+
+<!-- Встроенный файловый выбор .exe: системный диалог Windows открывался
+     за окном приложения — этот список живёт прямо в окне (диски → папки → .exe). -->
+<div id="fsModal" class="modal" hidden>
+  <div class="modal-box fs-box">
+    <h3>Выбор .exe игры</h3>
+    <div class="fs-pathrow">
+      <button id="btnFsUp" class="btn small secondary" type="button" title="На уровень выше">↑</button>
+      <input type="text" id="fsPath" readonly>
+    </div>
+    <div id="fsDrives" class="fs-drives"></div>
+    <div id="fsList" class="fs-list"></div>
+    <div class="mapper-modal-actions">
+      <button id="btnFsOk" class="btn" type="button" disabled>Выбрать</button>
+      <button id="btnFsCancel" class="btn secondary" type="button">Отмена</button>
+    </div>
+  </div>
+</div>
+
+<!-- Тосты: всплывающие уведомления вместо alert(). -->
+<div id="toastRoot" class="toast-root" aria-live="polite"></div>
+
+<script src="i18n.js"></script>
+<script src="app.js"></script>
+<script src="ui.js"></script>
+</body>
+</html>

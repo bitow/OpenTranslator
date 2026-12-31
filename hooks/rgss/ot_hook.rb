@@ -1,0 +1,1123 @@
+# -*- coding: utf-8 -*-
+# ============================================================
+# OpenTranslator — хук для RPG Maker XP/VX/VXAce (RGSS).
+#
+# Загрузка: как у оригинала — preload-скрипт плеера mkxp
+# (mkxp.json: preloadScript: ["_OtScripts/ot_hook.rb"]).
+# Для нативного Game.exe без mkxp хук не загружается (нужен DLL) —
+# тогда работает авто-импорт документа перевода и кэш моста.
+#
+# Шов: Game_Message#add (RGSS1/2/3) — через него идут все реплики.
+# Monkey patch через alias (Ruby-стиль оригинала, как в
+# _OtScripts/monkey_patch_puts.rb у оригинального Ot).
+#
+# Мост: синхронный POST в http://127.0.0.1:<порт>/api/game/translate
+# через net/http (стандартная Ruby, есть в mkxp и в RGSS-рантайме).
+# exe игры: ENV['OT_GAME_EXE'] (ставит launch.js) или argv.
+#
+#  (6b) — фон/параллакс игрового окна: ЛИМИТ, НЕ РЕАЛИЗОВАНО.
+# MV/MZ-хук рисует CSS-слои под канвасом (DOM/CSS/backdrop-filter есть в
+# NW.js), а mkxp-z выводит кадр через OpenGL/SDL без DOM и CSS-фильтров.
+# Env OT_BG_CONFIG/OT_BG_IMAGE в процесс игры приходит (launchGame
+# extraEnv), но Ruby-хук его не применяет: честный эквивалент — нативный
+# Sprite-слой под сценой (z-index ниже всех окон) + свой blur-шейдер, это
+# отдельный шов вне  (фокус — MV/MZ). См. PARITY.md.
+# ============================================================
+
+begin
+  File.open(File.join(Dir.pwd, 'ot_hook_boot.txt'), 'a') { |f| f.puts("#{Time.now.to_f} script started, pwd=#{Dir.pwd}, argv=#{ARGV.inspect}, locale=#{ENV['OT_FORCE_LOCALE']}") }
+rescue StandardError
+end
+
+require 'net/http'
+require 'json'
+require 'uri'
+
+module OpenTranslatorBridge
+  BRIDGE = ENV['OT_BRIDGE'] || 'http://127.0.0.1:37883'
+  GAME_EXE = ENV['OT_GAME_EXE'] || (ARGV[0] || '')
+  #  — эмуляция JA-локали: сервер ставит env OT_FORCE_LOCALE=ja
+  # и LANG=ja_JP.UTF-8 при запуске mkxp-z (server/locale.js → launchGame
+  # extraEnv). Хук читает флаг и логирует его (доказательство, что шов
+  # доехал до процесса игры); LANG задаёт кодировку Ruby/mkxp-z для
+  # JA-игр (region-гейты и Text-обработка видят японскую локаль).
+  FORCE_LOCALE = (ENV['OT_FORCE_LOCALE'] || '').to_s
+  #  — оверлей-«плашка»: env-флаг OT_OVERLAY=1 ставит сервер при
+  # запуске mkxp-z. Хук шлёт последнюю переведённую строку на
+  # /api/overlay/push (отдельный поток — не тормозит Game_Message#add).
+  # Окно public/overlay.html опрашивает /api/overlay/last. Стратегия —
+  # hooks/overlay/README.md.
+  OVERLAY_ON = (ENV['OT_OVERLAY'] || '').to_s == '1'
+  # Fallback: если сервер не поставил LANG (старый сервер, ручной запуск),
+  # ставим сами — ENV['LANG'] читается Ruby/mkxp-z при старте потока.
+  if FORCE_LOCALE == 'ja' && ENV['LANG'].to_s.empty?
+    begin; ENV['LANG'] = 'ja_JP.UTF-8'; rescue StandardError; end
+  end
+  CACHE = {}
+  LAST_TEXT = ['']   # последняя переведённая строка (для copy-line маппера)
+
+  def self.translate(text)
+    return text if text.nil? || text.empty?
+    cached = CACHE[text]
+    unless cached
+      begin
+        uri = URI.parse(BRIDGE + '/api/game/translate')
+        http = Net::HTTP.new(uri.host, uri.port)
+        http.open_timeout = 10
+        http.read_timeout = 20
+        req = Net::HTTP::Post.new(uri.request_uri)
+        req['Content-Type'] = 'application/json'
+        req.body = JSON.generate({ 'text' => text, 'gameExe' => GAME_EXE })
+        res = http.request(req)
+        out = JSON.parse(res.body)
+        dst = out['translated']
+        CACHE[text] = (dst && !dst.empty?) ? dst : text
+      rescue StandardError => e
+        CACHE[text] = text
+        OpenTranslatorBridge.log('translate error: ' + e.class.to_s + ' ' + e.message)
+      end
+      cached = CACHE[text]
+    end
+    # : каждая реплика (и кэш-хит тоже) — в оверлей-«плашку».
+    overlay_push(cached)
+    LAST_TEXT[0] = cached
+    cached
+  end
+
+  # Действия маппера (клавиши перехватывает OpenTranslatorKeys ниже):
+  # overlay-toggle — POST /api/overlay/toggle; copy-line — последняя строка
+  # в буфер обмена (clip.exe, UTF-16LE); translate-retry — сброс кэша хука.
+  def self.overlay_toggle()
+    begin
+      uri = URI.parse(BRIDGE + '/api/overlay/toggle')
+      http = Net::HTTP.new(uri.host, uri.port)
+      http.open_timeout = 3
+      http.read_timeout = 5
+      http.request(Net::HTTP::Post.new(uri.request_uri, { 'Content-Type' => 'application/json' }))
+    rescue StandardError => e
+      OpenTranslatorBridge.log('overlay_toggle error: ' + e.message)
+    end
+  end
+
+  def self.copy_last()
+    t = LAST_TEXT[0].to_s
+    return false if t.empty?
+    begin
+      IO.popen('clip', 'wb') { |io| io.write(t.encode('UTF-16LE')) }
+      OpenTranslatorBridge.log('copy-line: ' + t.length.to_s + ' chars')
+      true
+    rescue StandardError => e
+      OpenTranslatorBridge.log('copy-line error: ' + e.message)
+      false
+    end
+  end
+
+  # ============================================================
+  #  — маппер контроллеров/клавиш (скелет, RGSS).
+  # Включается env-флагом OT_MAPPER (ставит launch.js при
+  # запуске mkxp-z). Хук тянет таблицу «действие -> клавиша/геймпад»
+  # с моста (GET /api/mapper) и держит диспетчер действий + флаг
+  # перевода (translate-toggle). Перехват клавиш в RGSS — TODO
+  #.
+  # ============================================================
+  MAPPER_ON = !ENV['OT_MAPPER'].to_s.empty?
+  MAPPER_TABLE = {}        # действие -> { 'key' => ..., 'gamepad' => ... }
+  MAPPER_TRANSLATE_ON = [true] # флаг перевода (список — ячейка для блоков)
+
+  def self.mapper_load()
+    return {} unless MAPPER_ON
+    begin
+      uri = URI.parse(BRIDGE + '/api/mapper')
+      http = Net::HTTP.new(uri.host, uri.port)
+      http.open_timeout = 5
+      http.read_timeout = 10
+      req = Net::HTTP::Get.new(uri.request_uri)
+      res = http.request(req)
+      out = JSON.parse(res.body)
+      out['mappings'] || {}
+    rescue StandardError => e
+      OpenTranslatorBridge.log('mapper_load error: ' + e.message)
+      {}
+    end
+  end
+
+  def self.mapper_run(name)
+    return false unless MAPPER_ON
+    case name.to_s
+    when 'translate-toggle'
+      MAPPER_TRANSLATE_ON[0] = !MAPPER_TRANSLATE_ON[0]
+      OpenTranslatorBridge.log('mapper: translate-toggle -> ' + (MAPPER_TRANSLATE_ON[0] ? 'on' : 'off'))
+    when 'translate-retry'
+      CACHE.clear
+      OpenTranslatorBridge.log('mapper: translate-retry (кэш хука сброшен)')
+    when 'copy-line'
+      copy_last()
+    when 'overlay-toggle'
+      overlay_toggle()
+    when 'next-line'
+      # обрабатывается в OpenTranslatorKeys: привязанная клавиша нажимает :C
+    end
+    true
+  end
+
+  def self.hello()
+    begin
+      uri = URI.parse(BRIDGE + '/api/hook/hello')
+      http = Net::HTTP.new(uri.host, uri.port)
+      http.open_timeout = 5
+      http.read_timeout = 10
+      req = Net::HTTP::Post.new(uri.request_uri)
+      req['Content-Type'] = 'application/json'
+      req.body = JSON.generate({
+        'exe' => GAME_EXE,
+        'info' => { 'stage' => 'boot', 'via' => 'rgss-ruby-hook', 'rversion' => RUBY_VERSION }
+      })
+      res = http.request(req)
+      @hello_sent = true if res && res.code.to_s == '200'
+    rescue StandardError => e
+      OpenTranslatorBridge.log('hello error: ' + e.message)
+    end
+  end
+
+  def self.hello_sent?()
+    @hello_sent ? true : false
+  end
+
+  # : последняя переведённая строка в оверлей-«плашку».
+  # Отдельный поток + короткие таймауты — push не тормозит Game_Message#add
+  # и не ронает диалог при недоступном мосте. Fire-and-forget.
+  def self.overlay_push(text)
+    return unless OVERLAY_ON
+    return if text.nil? || text.to_s.empty?
+    Thread.new do
+      begin
+        uri = URI.parse(BRIDGE + '/api/overlay/push')
+        http = Net::HTTP.new(uri.host, uri.port)
+        http.open_timeout = 2
+        http.read_timeout = 3
+        req = Net::HTTP::Post.new(uri.request_uri)
+        req['Content-Type'] = 'application/json'
+        req.body = JSON.generate({ 'text' => text, 'gameExe' => GAME_EXE })
+        http.request(req)
+      rescue StandardError
+        nil # оверлей не критичен для диалога
+      end
+    end
+  end
+
+  def self.log(msg)
+    begin
+      File.open(File.join(Dir.pwd, 'ot_hook_boot.txt'), 'a') { |f| f.puts("#{Time.now.to_f} #{msg}") }
+    rescue StandardError
+    end
+  end
+end
+
+# ============================================================
+#  — живая смена масштаба шрифта (RGSS/mkxp-z), без перезапуска.
+#
+# mkxp-z читает fontScale из mkxp.json только на старте (влияет на ppem
+# в SharedFontState::getFont), поэтому в рантайме масштабируем на уровне
+# Ruby: фоновый поток опрашивает GET /api/game/font?gameExe=, а обёртки
+# Bitmap#draw_text и Bitmap#text_size временно подставляют размер
+# шрифта base * (target / initial). Font#size, который видит игра, при
+# этом не меняется — как и у нативного fontScale mkxp-z. При 100%
+# (factor == 1) обёртки выходят сразу (fast-path). Смена семейства =
+# другой TTF в Fonts/ (файл копируется при запуске) — пишем в лог,
+# применится после перезапуска.
+# ============================================================
+module OpenTranslatorLiveFont
+  @factor = 1.0
+  @base_pct = nil
+  @pct = nil
+  @family = nil
+  @installed = false
+
+  def self.base_pct
+    return @base_pct if @base_pct
+    p = (ENV['OT_FONT_SCALE'] || '').to_i
+    if p < 50 || p > 200
+      p = 0
+      begin
+        j = JSON.parse(File.read(File.join(Dir.pwd, 'mkxp.json')))
+        p = (j['fontScale'].to_f * 100).round if j && j['fontScale']
+      rescue StandardError
+        p = 0
+      end
+    end
+    p = 100 if p < 50 || p > 200
+    @base_pct = p
+  end
+
+  def self.factor
+    @factor || 1.0
+  end
+
+  # Активен ли рантайм-масштаб (отличается от масштаба запуска).
+  def self.active?
+    f = @factor || 1.0
+    (f - 1.0).abs > 0.0001
+  end
+
+  def self.set_pct(pct)
+    return false unless pct >= 50 && pct <= 200
+    old = @pct || base_pct
+    @pct = pct
+    @factor = pct.to_f / base_pct.to_f
+    if pct != old
+      OpenTranslatorBridge.log('live-font: scale ' + old.to_s + '% -> ' + pct.to_s + '%')
+    end
+    true
+  end
+
+  # Временно подменить размер шрифта битмапа на масштабированный и вернуть
+  # исходный после блока (ошибка не должна ронять отрисовку).
+  def self.with_scaled(bitmap)
+    font = nil
+    orig = nil
+    changed = false
+    begin
+      font = bitmap.font
+      orig = font.size
+      scaled = (orig * factor).round
+      scaled = 6 if scaled < 6
+      scaled = 96 if scaled > 96
+      if scaled != orig
+        font.size = scaled
+        changed = true
+      end
+    rescue StandardError
+      changed = false
+    end
+    begin
+      yield
+    ensure
+      if changed
+        begin
+          font.size = orig
+        rescue StandardError
+        end
+      end
+    end
+  end
+
+  def self.install!
+    return true if @installed
+    return false unless Object.const_defined?(:Bitmap, false)
+    bmp = Object.const_get(:Bitmap)
+    if bmp.method_defined?(:draw_text) || bmp.private_method_defined?(:draw_text)
+      bmp.class_eval do
+        unless method_defined?(:__ot_orig_draw_text) || private_method_defined?(:__ot_orig_draw_text)
+          alias_method :__ot_orig_draw_text, :draw_text
+        end
+        define_method(:draw_text) do |*args|
+          if OpenTranslatorLiveFont.active?
+            OpenTranslatorLiveFont.with_scaled(self) { __ot_orig_draw_text(*args) }
+          else
+            __ot_orig_draw_text(*args)
+          end
+        end
+      end
+    end
+    if bmp.method_defined?(:text_size) || bmp.private_method_defined?(:text_size)
+      bmp.class_eval do
+        unless method_defined?(:__ot_orig_text_size) || private_method_defined?(:__ot_orig_text_size)
+          alias_method :__ot_orig_text_size, :text_size
+        end
+        define_method(:text_size) do |*args|
+          if OpenTranslatorLiveFont.active?
+            OpenTranslatorLiveFont.with_scaled(self) { __ot_orig_text_size(*args) }
+          else
+            __ot_orig_text_size(*args)
+          end
+        end
+      end
+    end
+    @installed = true
+    OpenTranslatorBridge.log('live-font: Bitmap#draw_text/#text_size patched (base=' + base_pct.to_s + '%)')
+    true
+  rescue StandardError => e
+    OpenTranslatorBridge.log('live-font install error: ' + e.message)
+    false
+  end
+
+  def self.poll_once
+    uri = URI.parse(OpenTranslatorBridge::BRIDGE + '/api/game/font?gameExe=' +
+      URI.encode_www_form_component(OpenTranslatorBridge::GAME_EXE.to_s))
+    http = Net::HTTP.new(uri.host, uri.port)
+    http.open_timeout = 2
+    http.read_timeout = 3
+    res = http.request(Net::HTTP::Get.new(uri.request_uri))
+    return unless res && res.code.to_s == '200'
+    out = JSON.parse(res.body)
+    pct = out['fontScale'].to_i
+    set_pct(pct) if pct >= 50 && pct <= 200
+    fam = out['fontFamily'].to_s
+    if !@family.nil? && fam != @family
+      OpenTranslatorBridge.log('live-font: family ' + @family + ' -> ' + fam +
+        ' (TTF в Fonts/ меняется при запуске; нужен перезапуск)')
+    end
+    @family = fam
+  rescue StandardError
+    nil
+  end
+
+  def self.start
+    Thread.new do
+      loop do
+        begin
+          install! unless @installed
+          poll_once
+        rescue StandardError
+        end
+        sleep 0.4
+      end
+    end
+  end
+end
+
+# ============================================================
+# Перехват клавиш маппера в RGSS: Input.trigger? (RGSS1/2/3) — патч
+# поверх оригинального метода. Действие next-line: привязанная клавиша
+# нажимает :C (продвижение диалога); translate-toggle / translate-retry /
+# copy-line / overlay-toggle срабатывают по фронту нажатия своей клавиши.
+# ============================================================
+module OpenTranslatorKeys
+  # KeyboardEvent.code (UI маппера) -> символ клавиши RGSS.
+  CODE2SYM = {
+    'KeyA' => :A, 'KeyB' => :B, 'KeyC' => :C, 'KeyD' => :D, 'KeyE' => :E, 'KeyF' => :F,
+    'KeyG' => :G, 'KeyH' => :H, 'KeyI' => :I, 'KeyJ' => :J, 'KeyK' => :K, 'KeyL' => :L,
+    'KeyM' => :M, 'KeyN' => :N, 'KeyO' => :O, 'KeyP' => :P, 'KeyQ' => :Q, 'KeyR' => :R,
+    'KeyS' => :S, 'KeyT' => :T, 'KeyU' => :U, 'KeyV' => :V, 'KeyW' => :W, 'KeyX' => :X,
+    'KeyY' => :Y, 'KeyZ' => :Z,
+    'Digit0' => :'0', 'Digit1' => :'1', 'Digit2' => :'2', 'Digit3' => :'3', 'Digit4' => :'4',
+    'Digit5' => :'5', 'Digit6' => :'6', 'Digit7' => :'7', 'Digit8' => :'8', 'Digit9' => :'9',
+    'Space' => :SPACE, 'Enter' => :ENTER, 'NumpadEnter' => :ENTER, 'Escape' => :ESC,
+    'Tab' => :TAB, 'Backspace' => :BACKSPACE, 'ArrowUp' => :UP, 'ArrowDown' => :DOWN,
+    'ArrowLeft' => :LEFT, 'ArrowRight' => :RIGHT, 'ShiftLeft' => :SHIFT, 'ShiftRight' => :SHIFT,
+    'ControlLeft' => :CTRL, 'ControlRight' => :CTRL, 'AltLeft' => :ALT, 'AltRight' => :ALT
+  }
+  (1..12).each { |i| CODE2SYM["F#{i}"] = :"F#{i}" }
+
+  # Символ RGSS для клавиши, привязанной к действию (nil — не задано).
+  def self.sym_for(table, action)
+    b = table[action] || table[action.to_sym]
+    return nil unless b.is_a?(Hash)
+    key = (b['key'] || b[:key]).to_s
+    return nil if key.empty? || key.include?('+') # комбинации в RGSS-хуке не поддержаны
+    CODE2SYM[key]
+  end
+
+  def self.install!()
+    return true if $ot_keys_installed
+    return false unless Object.const_defined?(:Input, false)
+    input = Object.const_get(:Input)
+    orig = input.method(:trigger?)
+    input.define_singleton_method(:trigger?) do |sym|
+      if OpenTranslatorBridge::MAPPER_ON
+        begin
+          tbl = OpenTranslatorBridge::MAPPER_TABLE
+          # next-line: привязанная клавиша работает как :C (продвижение диалога)
+          if sym == :C
+            ks = OpenTranslatorKeys.sym_for(tbl, 'next-line')
+            return true if ks && orig.call(ks)
+          end
+          $ot_keys_prev = {} unless $ot_keys_prev
+          ['translate-toggle', 'translate-retry', 'copy-line', 'overlay-toggle'].each do |act|
+            ks = OpenTranslatorKeys.sym_for(tbl, act)
+            down = ks ? (orig.call(ks) ? true : false) : false
+            was = $ot_keys_prev[act]
+            $ot_keys_prev[act] = down
+            OpenTranslatorBridge.mapper_run(act) if down && !was
+          end
+        rescue StandardError => e
+          OpenTranslatorBridge.log('keys trigger: ' + e.message)
+        end
+      end
+      orig.call(sym)
+    end
+    $ot_keys_installed = true
+    OpenTranslatorBridge.log('keys: Input.trigger? patched')
+    true
+  rescue StandardError => e
+    OpenTranslatorBridge.log('keys install error: ' + e.message)
+    false
+  end
+end
+
+OpenTranslatorBridge.log("postload ran, pwd=#{Dir.pwd}, ruby=#{RUBY_VERSION}, gameExe=#{OpenTranslatorBridge::GAME_EXE}, locale=#{OpenTranslatorBridge::FORCE_LOCALE}, LANG=#{ENV['LANG']}, mapper=#{OpenTranslatorBridge::MAPPER_ON ? 'on' : 'off'}")
+
+# --- hello сразу при загрузке хука ---
+# Раньше hello уходил только из OpenTranslatorPatch.finish() — после того как
+# поток-ожидалка найдёт/пропатчит Window_Message. Но у части игр скрипты под
+# mkxp-z не доживают до этого места:
+#   * синтаксис/константы Ruby 1.8 (foo (args), TRUE/FALSE/NIL, @@var в top-level);
+#   * отсутствующие DLL-расширения RGSS (copernbmcolors и пр.);
+#   * Win32API-хуки, блокирующие поток (LonaRPG);
+#   * свои классы диалогов вместо Window_Message (Pokemon Essentials).
+# В этих случаях mkxp-z показывает блокирующий диалог ошибки/зависает, и поток
+# патча больше не получает GVL — hello не уходил вовсе. Хук при этом жив и
+# загружен (мы уже в его preload-коде), поэтому здороваемся сразу.
+# finish() дошлёт hello повторно, только если первая попытка не удалась.
+begin
+  OpenTranslatorBridge.hello() unless OpenTranslatorBridge.hello_sent?
+rescue StandardError
+end
+
+# --- совместимость со скриптами эпохи Ruby 1.8 ---
+# В RGSS1/2 (XP/VX) игры нередко используют константы TRUE/FALSE/NIL — в
+# современном Ruby их нет (NameError: uninitialized constant FALSE, как в
+# The Last Demonhunter), из-за чего скрипты падают на Main и хук не успевает
+# пропатчить диалог. Возвращаем алиасы (безвредно для новых игр).
+begin
+  Object.const_set(:TRUE, true) unless Object.const_defined?(:TRUE)
+  Object.const_set(:FALSE, false) unless Object.const_defined?(:FALSE)
+  Object.const_set(:NIL, nil) unless Object.const_defined?(:NIL)
+rescue StandardError
+end
+
+# : тянем таблицу привязок с моста (если env-флаг OT_MAPPER
+# поставлен). После определения модуля — mapper_load зовёт self.log.
+begin
+  OpenTranslatorBridge::MAPPER_TABLE.replace(OpenTranslatorBridge.mapper_load())
+rescue StandardError
+end
+
+# --- monkey patch ---
+# RGSS1/2/3 (XP/VX/VX Ace): диалоги рисует Window_Message; текст лежит в
+# $game_message.texts / .choices (VX/Ace) или $game_temp.message_text (XP).
+# Патчим Window_Message: перед показом окна переводим тексты на месте —
+# окно рисует уже перевод (XP: построчно, выборы — строки после choice_start).
+#
+# Выборы и пункты меню:
+#   * VX Ace: Window_Command#add_command (через него идут все команды и
+#     Window_ChoiceList#make_command_list) + Window_ChoiceList#start/#refresh
+#     + Window_Message#input_choice + Game_Message#add/add_choice(если есть);
+#   * VX: выборы лежат в $game_message.texts после choice_start (переводит
+#     Window_Message#start_message), команды — массив @commands в
+#     Window_Command (патчим refresh/draw_item);
+#   * XP: выборы — строки $game_temp.message_text после choice_start
+#     (Window_Message#refresh переводит построчно), команды — @commands в
+#     Window_Command + Window_ShopCommand/Window_PartyCommand.
+#   * Window_Help#set_text — подсказки/описания (опционально).
+# Все обёртки: только строки без кириллицы, числа/знаки/управляющие коды не
+# трогаем, rescue — ошибка перевода не роняет игру.
+module OpenTranslatorPatch
+  # --- безопасный перевод строк для выборов/меню ---
+  # Кириллица в строке = уже переведено (или игра русская) — не трогаем.
+  CYRILLIC_RE = /[\u0400-\u04FF]/
+  # «Содержательная» строка: есть хотя бы одна буква (латиница/CJK/кана/
+  # хангыль). Числа, знаки препинания, управляющие коды (\C[1], \N[1]) и
+  # пустые строки не переводим — их нельзя ломать.
+  LETTER_RE = /[A-Za-z\u00C0-\u024F\u0370-\u03FF\u3040-\u30FF\u3400-\u9FFF\uAC00-\uD7AF]/
+
+  def self.tr(s)
+    return s unless s.is_a?(String)
+    return s if s.empty?
+    return s if s =~ CYRILLIC_RE
+    return s if s.length < 2
+    # Управляющие коды RGSS (\C[1], \N[2], \G, \., \|, \!, \>, \<, \^, \\) —
+    # не текст: строку из одних кодов (или числа/знаки) не переводём.
+    plain = s.gsub(/\\[A-Za-z]+(\[\d+\])?/, '').gsub(/\\[^A-Za-z]/, '')
+    return s if plain !~ LETTER_RE
+    OpenTranslatorBridge::MAPPER_TRANSLATE_ON[0] ? OpenTranslatorBridge.translate(s) : s
+  rescue StandardError => e
+    OpenTranslatorBridge.log('tr error: ' + e.message)
+    s
+  end
+
+  # Массив строк (тексты/выборы/команды) — переводим элементы на месте.
+  def self.tr_array(arr)
+    return arr unless arr.is_a?(Array)
+    arr.map! { |v| v.is_a?(String) ? tr(v) : v }
+    arr
+  rescue StandardError => e
+    OpenTranslatorBridge.log('tr_array error: ' + e.message)
+    arr
+  end
+
+  # RGSS1 (XP): выборы — строки внутри $game_temp.message_text после
+  # $game_temp.choice_start. Переводим построчно, сохраняя \n и пустую
+  # хвостовую строку — разбиение окна и курсор выбора не сдвигаются.
+  def self.tr_xp_message_text(mt)
+    return mt unless mt.is_a?(String)
+    return mt if mt.empty?
+    lines = mt.split("\n", -1)
+    changed = false
+    lines.each_index do |i|
+      s = lines[i]
+      next unless s.is_a?(String)
+      t = tr(s)
+      next if t == s
+      lines[i] = t
+      changed = true
+    end
+    changed ? lines.join("\n") : mt
+  rescue StandardError => e
+    OpenTranslatorBridge.log('tr_xp_message_text error: ' + e.message)
+    mt
+  end
+
+  # RGSS1/2 (XP/VX): пункты меню лежат массивом в @commands
+  # (Window_Command, Window_ShopCommand, Window_PartyCommand).
+  def self.tr_commands_var(obj)
+    arr = obj.instance_variable_get(:@commands)
+    tr_array(arr) if arr.is_a?(Array)
+  rescue StandardError => e
+    OpenTranslatorBridge.log('tr_commands_var error: ' + e.message)
+  end
+
+  def self.tr_command_at(obj, index)
+    arr = obj.instance_variable_get(:@commands)
+    return unless arr.is_a?(Array) && index.is_a?(Integer)
+    return if index < 0 || index >= arr.size
+    v = arr[index]
+    arr[index] = tr(v) if v.is_a?(String)
+  rescue StandardError => e
+    OpenTranslatorBridge.log('tr_command_at error: ' + e.message)
+  end
+
+  # Обернуть метод класса: перед оригиналом выполнить блок (self, args);
+  # оригинал вызывается всегда; ошибка перевода/патча игру не роняет.
+  # marker на классе — идемпотентность (patch! зовётся из потока-ожидалки).
+  def self.wrap_method(klass, mname, tag, marker, &blk)
+    return false if klass.respond_to?(marker)
+    return false unless klass.method_defined?(mname) || klass.private_method_defined?(mname)
+    was_private = klass.private_method_defined?(mname) && !klass.method_defined?(mname)
+    orig = "ot_original_#{mname}".to_sym
+    klass.class_eval do
+      alias_method orig, mname unless method_defined?(orig) || private_method_defined?(orig)
+      define_method(mname) do |*args|
+        begin
+          blk.call(self, args)
+        rescue StandardError => e
+          OpenTranslatorBridge.log(tag + ' patch error: ' + e.message)
+        end
+        send(orig, *args)
+      end
+      private mname if was_private
+    end
+    klass.define_singleton_method(marker) { true }
+    true
+  end
+
+  def self.patch_game_message!()
+    labels = []
+    return labels unless Object.const_defined?(:Game_Message, false)
+    gm = Object.const_get(:Game_Message)
+    # RGSS3: $game_message.add(text) — реплики.
+    ok = wrap_method(gm, :add, 'Game_Message#add', :__ot_patched_gm_add) do |_obj, args|
+      args[0] = tr(args[0]) if args[0].is_a?(String)
+    end
+    labels << 'Game_Message#add' if ok
+    # Если игра добавила свой add_choice/addChoice — переводим и его.
+    [:add_choice, :addChoice].each do |m|
+      next unless gm.method_defined?(m) || gm.private_method_defined?(m)
+      ok = wrap_method(gm, m, "Game_Message##{m}", "__ot_patched_gm_#{m}".to_sym) do |_obj, args|
+        args[0] = tr(args[0]) if args[0].is_a?(String)
+      end
+      labels << "Game_Message##{m}" if ok
+    end
+    labels
+  end
+
+  def self.patch_window_message!()
+    labels = []
+    return labels unless Object.const_defined?(:Window_Message, false)
+    wm = Object.const_get(:Window_Message)
+    # RGSS3 (VX Ace) — #start (если есть), RGSS2 (VX) — #start_message,
+    # RGSS1 (XP) — #refresh (в XP другого шва нет). В дефолтном VX Ace
+    # Window_Message#start отсутствует — там текст идёт через Game_Message#add,
+    # выборы через Window_ChoiceList/Window_Command.
+    mname = if wm.method_defined?(:start) || wm.private_method_defined?(:start)
+              :start
+            elsif wm.method_defined?(:start_message) || wm.private_method_defined?(:start_message)
+              :start_message
+            elsif wm.method_defined?(:refresh) || wm.private_method_defined?(:refresh)
+              :refresh
+            end
+    if mname
+      ok = wrap_method(wm, mname, "Window_Message##{mname}", "__ot_patched_wm_#{mname}".to_sym) do |_obj, _args|
+        begin
+          if defined?($game_message) && $game_message
+            if $game_message.respond_to?(:texts) && $game_message.texts.is_a?(Array)
+              tr_array($game_message.texts)
+            end
+            if $game_message.respond_to?(:choices) && $game_message.choices.is_a?(Array)
+              tr_array($game_message.choices)
+            end
+          end
+          if defined?($game_temp) && $game_temp &&
+             $game_temp.respond_to?(:message_text) &&
+             $game_temp.message_text.is_a?(String)
+            mt = $game_temp.message_text
+            if mt && !mt.empty?
+              nt = tr_xp_message_text(mt)
+              $game_temp.message_text = nt if nt != mt
+            end
+          end
+        rescue StandardError => e
+          OpenTranslatorBridge.log('wm patch error: ' + e.message)
+        end
+      end
+      labels << "Window_Message##{mname}" if ok
+    end
+    # RGSS3: дополнительные выборы переводятся в Window_ChoiceList, а
+    # input_choice — страховка для кастомных окон выбора без add_command.
+    ok = wrap_method(wm, :input_choice, 'Window_Message#input_choice', :__ot_patched_wm_input_choice) do |_obj, _args|
+      begin
+        if defined?($game_message) && $game_message &&
+           $game_message.respond_to?(:choices) && $game_message.choices.is_a?(Array)
+          tr_array($game_message.choices)
+        end
+      rescue StandardError => e
+        OpenTranslatorBridge.log('wm input_choice error: ' + e.message)
+      end
+    end
+    labels << 'Window_Message#input_choice' if ok
+    labels
+  end
+
+  def self.patch_choice_list!()
+    labels = []
+    return labels unless Object.const_defined?(:Window_ChoiceList, false)
+    wcl = Object.const_get(:Window_ChoiceList)
+    # Window_ChoiceList#start (и refresh): переводим $game_message.choices
+    # до make_command_list/вывода — работает и без Window_Command#add_command.
+    [:start, :refresh].each do |m|
+      next unless wcl.method_defined?(m) || wcl.private_method_defined?(m)
+      ok = wrap_method(wcl, m, "Window_ChoiceList##{m}", "__ot_patched_wcl_#{m}".to_sym) do |_obj, _args|
+        begin
+          if defined?($game_message) && $game_message &&
+             $game_message.respond_to?(:choices) && $game_message.choices.is_a?(Array)
+            tr_array($game_message.choices)
+          end
+        rescue StandardError => e
+          OpenTranslatorBridge.log('wcl patch error: ' + e.message)
+        end
+      end
+      labels << "Window_ChoiceList##{m}" if ok
+    end
+    labels
+  end
+
+  def self.patch_command_windows!()
+    labels = []
+    return labels unless Object.const_defined?(:Window_Command, false)
+    wc = Object.const_get(:Window_Command)
+    # RGSS3 (VX Ace): Window_Command#add_command(name, symbol, enabled, ext).
+    # Через него идут ВСЕ команды (меню, магазин, бой, титул) и выборы
+    # (Window_ChoiceList#make_command_list вызывает add_command(choice, :choice)).
+    if wc.method_defined?(:add_command) || wc.private_method_defined?(:add_command)
+      ok = wrap_method(wc, :add_command, 'Window_Command#add_command', :__ot_patched_wc_add_command) do |_obj, args|
+        args[0] = tr(args[0]) if args[0].is_a?(String)
+      end
+      labels << 'Window_Command#add_command' if ok
+    end
+    # RGSS1/2 (XP/VX): команды — массив @commands, переданный в
+    # Window_Command#initialize(width, commands, ...). translate
+    # refresh (initialize/setup) и draw_item (окна без refresh).
+    ok = wrap_method(wc, :refresh, 'Window_Command#refresh', :__ot_patched_wc_refresh) do |obj, _args|
+      tr_commands_var(obj)
+    end
+    labels << 'Window_Command#refresh' if ok
+    ok = wrap_method(wc, :draw_item, 'Window_Command#draw_item', :__ot_patched_wc_draw_item) do |obj, args|
+      tr_command_at(obj, args[0])
+    end
+    labels << 'Window_Command#draw_item' if ok
+
+    # XP: Window_ShopCommand / Window_PartyCommand < Window_Selectable (не
+    # Window_Command) и задают @commands напрямую в initialize.
+    [:Window_ShopCommand, :Window_PartyCommand].each do |cname|
+      next unless Object.const_defined?(cname, false)
+      kl = Object.const_get(cname)
+      next if kl.ancestors.include?(wc)
+      ok = wrap_method(kl, :draw_item, "#{cname}#draw_item", "__ot_patched_#{cname}_draw_item".to_sym) do |obj, args|
+        tr_command_at(obj, args[0])
+      end
+      labels << "#{cname}#draw_item" if ok
+      ok = wrap_method(kl, :refresh, "#{cname}#refresh", "__ot_patched_#{cname}_refresh".to_sym) do |obj, _args|
+        tr_commands_var(obj)
+      end
+      labels << "#{cname}#refresh" if ok
+    end
+    labels
+  end
+
+  def self.patch_help!()
+    labels = []
+    return labels unless Object.const_defined?(:Window_Help, false)
+    wh = Object.const_get(:Window_Help)
+    # Подсказки/описания предметов и навыков (XP/VX/VX Ace).
+    ok = wrap_method(wh, :set_text, 'Window_Help#set_text', :__ot_patched_help_set_text) do |_obj, args|
+      args[0] = tr(args[0]) if !args.empty? && args[0].is_a?(String)
+    end
+    labels << 'Window_Help#set_text' if ok
+    labels
+  end
+
+  # Идемпотентно установить все доступные патчи; вернуть список новых.
+  def self.patched_labels()
+    @patched_labels ||= []
+  end
+
+  def self.apply!()
+    labels = []
+    [:patch_game_message!, :patch_window_message!, :patch_choice_list!,
+     :patch_command_windows!, :patch_help!].each do |m|
+      begin
+        labels.concat(send(m))
+      rescue StandardError => e
+        OpenTranslatorBridge.log(m.to_s + ' error: ' + e.class.to_s + ' ' + e.message)
+      end
+    end
+    patched_labels.concat(labels)
+    labels
+  end
+
+  def self.finish(label)
+    OpenTranslatorBridge.log('patched ' + label)
+    # Сначала hello (быстро, независимо), потом пробный перевод — если probe
+    # подвиснет, сервер всё равно уже знает, что хук жив.
+    # Обычно hello уже отправлен при загрузке хука (см. выше); повторяем
+    # только если та попытка не удалась (мост ещё не поднялся и т.п.).
+    OpenTranslatorBridge.hello() unless OpenTranslatorBridge.hello_sent?
+    begin
+      probe = OpenTranslatorBridge.translate('こんにちは')
+      OpenTranslatorBridge.log('probe=' + probe.to_s)
+    rescue StandardError => e
+      OpenTranslatorBridge.log('probe error: ' + e.message)
+    end
+    true
+  end
+
+  def self.patch!()
+    labels = apply!()
+    if labels.empty? && patched_labels.empty?
+      ($ot_patch_dbg ||= 0)
+      $ot_patch_dbg += 1
+      if $ot_patch_dbg <= 6
+        msg = 'patch!: GM=' + Object.const_defined?(:Game_Message, false).to_s +
+              ' WM=' + Object.const_defined?(:Window_Message, false).to_s +
+              ' WC=' + Object.const_defined?(:Window_Command, false).to_s +
+              ' WCL=' + Object.const_defined?(:Window_ChoiceList, false).to_s
+        if Object.const_defined?(:Window_Message, false)
+          msg += ' wm=' + Object.const_get(:Window_Message).instance_methods(false).map(&:to_s).grep(/start|message|text|add|choice|refresh/i).join(',')
+        end
+        if Object.const_defined?(:Game_Message, false)
+          msg += ' gm=' + Object.const_get(:Game_Message).instance_methods(false).map(&:to_s).grep(/add|text|start|choice/i).join(',')
+        end
+        OpenTranslatorBridge.log(msg)
+      end
+      return false
+    end
+    finish(patched_labels.join('+'))
+  rescue StandardError => e
+    OpenTranslatorBridge.log('patch error: ' + e.class.to_s + ' ' + e.message)
+    false
+  end
+end
+
+begin
+  OpenTranslatorKeys.install!()
+rescue StandardError
+end
+unless OpenTranslatorPatch.patch!()
+  Thread.new do
+    4000.times do
+      begin
+        OpenTranslatorKeys.install!()
+      rescue StandardError
+      end
+      break if OpenTranslatorPatch.patch!()
+      sleep 0.05
+    end
+  end
+end
+
+# Поздний патчер: подхватывает классы, появившиеся после первого patch!
+# (порядок загрузки скриптов у игр разный). apply! идемпотентен.
+Thread.new do
+  sleep 0.5
+  100.times do
+    begin
+      late = OpenTranslatorPatch.apply!()
+      if late && !late.empty?
+        late.each { |l| OpenTranslatorBridge.log('patched (late) ' + l) }
+      end
+    rescue StandardError
+    end
+    sleep 0.2
+  end
+end
+
+# ============================================================
+#  — читы. Сервер пишет data/cheats/<sha1(exe)>.json
+# (POST /api/cheats/apply), а launch.js кладёт путь к нему в env
+# OT_CHEAT_FILE процесса mkxp-z. Поток перепроверяет файл раз
+# в 2 секунды: содержимое изменилось ИЛИ появился новый инстанс
+# $game_variables (новая игра/загрузка сейва) — исполняет ruby-
+# команды через eval ($game_variables[1] = 999999,
+# $game_party.gain_gold(999999)). Пока игровые объекты не готовы
+# ($game_variables nil) — ждём следующего тика.
+# ============================================================
+module OpenTranslatorCheats
+  CHEAT_FILE = ENV['OT_CHEAT_FILE'] || ''
+  @last_raw = nil
+  @gv_seen = nil
+
+  # Текущий $game_variables или nil (до создания игровых объектов).
+  def self.gv
+    $game_variables
+  rescue StandardError
+    nil
+  end
+
+  # True, если $game_variables сменился (новая игра/сейв) или ещё не видали.
+  def self.fresh_session?
+    g = gv
+    return false unless g
+    if @gv_seen.nil? || !@gv_seen.equal?(g)
+      @gv_seen = g
+      return true
+    end
+    false
+  end
+
+  def self.apply!
+    return false if CHEAT_FILE.empty?
+    raw = nil
+    begin
+      raw = File.read(CHEAT_FILE)
+    rescue StandardError
+      raw = nil                       # файла нет/битый — ждём
+    end
+    changed = !raw.nil? && raw != @last_raw
+    return false unless changed || fresh_session?
+    return false unless gv            # игра ещё не создала объекты
+    doc = begin
+      JSON.parse(raw)
+    rescue StandardError
+      nil
+    end
+    cmds = doc.is_a?(Hash) ? doc['commands'] : nil
+    return false unless cmds.is_a?(Array) && !cmds.empty?
+    ok = 0
+    cmds.each do |cmd|
+      begin
+        eval(cmd)
+        ok += 1
+      rescue StandardError => e
+        OpenTranslatorBridge.log('cheat cmd error: ' + cmd.to_s + ' -> ' + e.message)
+      end
+    end
+    @last_raw = raw
+    OpenTranslatorBridge.log('cheat: applied ' + ok.to_s + '/' + cmds.size.to_s +
+      ' commands (preset: ' + (doc['preset'] || '').to_s + ')')
+    true
+  end
+
+  def self.start
+    return if CHEAT_FILE.empty?
+    OpenTranslatorBridge.log('cheat: watching ' + CHEAT_FILE)
+    Thread.new do
+      loop do
+        begin
+          apply!
+        rescue StandardError
+        end
+        sleep 2
+      end
+    end
+  end
+end
+
+OpenTranslatorCheats.start
+
+# --- eval-мост (ot_eval_thread): начало ---
+#  — eval-очередь живой игры (server/evalmv.js + server/cheatrgss.js).
+# Тот же транспорт, что у MV-хука (hooks/mv/ot_hook.js), но на Ruby:
+# каждые ~1.5 с GET <BRIDGE>/api/game/commands?gameExe=<GAME_EXE>, для
+# каждой команды {id, code} исполняем Ruby-код через eval(code,
+# TOPLEVEL_BINDING) (оттуда видны $game_switches/$game_variables/...),
+# результат шлём POST <BRIDGE>/api/game/commands/result
+# {id, gameExe, ok:true, result} или {id, gameExe, ok:false, error}.
+# Фоновая нить: ошибки исполнения и недоступный мост глотаем (rescue
+# Exception — SyntaxError тоже), короткие таймауты 2 с, поток не умирает
+# и не тормозит игру. Запуск — рядом с наблюдением CHEAT_FILE.
+module OpenTranslatorBridge
+  # Универсальный JSON-запрос к мосту (в стиле translate/hello/mapper_load;
+  # общий BRIDGE, Net::HTTP, короткие таймауты). Возвращает [код_HTTP,
+  # JSON|nil]; мост недоступен -> [0, nil] без записи в лог (не спамим
+  # ot_hook_boot.txt на каждый тик).
+  def self.bridge_request(method, path, body)
+    begin
+      uri = URI.parse(BRIDGE + path)
+      http = Net::HTTP.new(uri.host, uri.port)
+      http.open_timeout = 2
+      http.read_timeout = 2
+      if method.to_s.upcase == 'POST'
+        req = Net::HTTP::Post.new(uri.request_uri)
+        req['Content-Type'] = 'application/json'
+        req.body = body.nil? ? '{}' : JSON.generate(body)
+      else
+        req = Net::HTTP::Get.new(uri.request_uri)
+      end
+      res = http.request(req)
+      out = nil
+      begin
+        out = JSON.parse(res.body.to_s) unless res.body.to_s.empty?
+      rescue StandardError
+        out = nil
+      end
+      [res.code.to_i, out]
+    rescue StandardError
+      [0, nil]
+    end
+  end
+end
+
+module OpenTranslatorEval
+  @started = false
+
+  # JSON-безопасное значение результата eval: пробуем сериализовать
+  # (JSON.generate -> JSON.parse), иначе отдаём String(result).
+  def self.json_safe(v)
+    begin
+      return JSON.parse(JSON.generate(v))
+    rescue StandardError
+    end
+    begin
+      return v.to_s
+    rescue StandardError
+      return ''
+    end
+  end
+
+  # Исполнить Ruby-код команды в TOPLEVEL_BINDING игры.
+  # Возвращает [ok, result|error_string]. rescue Exception: SyntaxError
+  # (ScriptError) и NameError — не StandardError, без этого поток умирал.
+  def self.run_code(code)
+    begin
+      bnd = defined?(TOPLEVEL_BINDING) ? TOPLEVEL_BINDING : binding
+      res = eval(code.to_s, bnd)
+      [true, json_safe(res)]
+    rescue Exception => e
+      bt = ''
+      begin
+        bt = (e.backtrace || [])[0, 4].join(' | ')
+      rescue StandardError
+        bt = ''
+      end
+      [false, e.class.to_s + ': ' + e.message.to_s + (bt.empty? ? '' : ' @ ' + bt)]
+    end
+  end
+
+  # Один опрос очереди: GET -> исполнить -> POST результата.
+  def self.poll_once
+    q = '?gameExe=' + URI.encode_www_form_component(OpenTranslatorBridge::GAME_EXE.to_s)
+    code, doc = OpenTranslatorBridge.bridge_request('GET', '/api/game/commands' + q, nil)
+    return false unless code == 200 && doc.is_a?(Hash)
+    cmds = doc['commands']
+    return true unless cmds.is_a?(Array) && !cmds.empty?
+    cmds.each do |c|
+      next unless c.is_a?(Hash) && c['id']
+      ok, val = run_code(c['code'])
+      payload = { 'id' => c['id'].to_s, 'gameExe' => OpenTranslatorBridge::GAME_EXE }
+      if ok
+        payload['ok'] = true
+        payload['result'] = val
+      else
+        payload['ok'] = false
+        payload['error'] = val.to_s
+      end
+      OpenTranslatorBridge.bridge_request('POST', '/api/game/commands/result', payload)
+    end
+    true
+  end
+
+  # Запуск фоновой нити (один раз). Ошибка нити не роняет игру.
+  def self.start
+    return false if @started
+    @started = true
+    OpenTranslatorBridge.log('eval: очередь команд запущена (game/commands)')
+    Thread.new do
+      loop do
+        begin
+          poll_once
+        rescue Exception => e
+          begin
+            OpenTranslatorBridge.log('eval thread error: ' + e.class.to_s + ': ' + e.message.to_s)
+          rescue StandardError
+          end
+        end
+        sleep 1.5
+      end
+    end
+    true
+  end
+end
+
+begin
+  OpenTranslatorEval.start
+rescue StandardError
+end
+# --- eval-мост (ot_eval_thread): конец ---
+
+#  — живая смена масштаба шрифта: патч Bitmap + фоновый опрос
+begin
+  OpenTranslatorLiveFont.install!()
+  OpenTranslatorLiveFont.start()
+rescue StandardError
+end
+
+# ==== Автозапуск моста: прямой запуск игры (ярлык/exe, без программы) ====
+module OpenTranslatorBridge
+  def self.ping_bridge
+    begin
+      uri = URI.parse(BRIDGE + '/api/hook/ping')
+      http = Net::HTTP.new(uri.host, uri.port)
+      http.open_timeout = 2
+      http.read_timeout = 2
+      res = http.get(uri.request_uri)
+      return res && res.code.to_s == '200'
+    rescue StandardError
+      return false
+    end
+  end
+
+  # Мост не отвечает — поднимаем сервер OpenTranslator (node server/index.js
+  # --port=… --no-browser) по _OtScripts/ot_hook_config.json (otDir, nodeExe)
+  # и ждём до 20 с. Через программу (OT_BRIDGE задан) не вызывается.
+  def self.ensure_bridge
+    return true if OpenTranslatorBridge.ping_bridge
+    cfg = nil
+    begin
+      cp = File.join(File.dirname(__FILE__), 'ot_hook_config.json')
+      cfg = JSON.parse(File.read(cp)) if File.file?(cp)
+    rescue StandardError
+      cfg = nil
+    end
+    return false unless cfg && cfg['otDir']
+    node = cfg['nodeExe'] || 'node'
+    idx = File.join(cfg['otDir'], 'server', 'index.js')
+    return false unless File.file?(idx)
+    port = BRIDGE[/:(\d+)/, 1] || '37883'
+    begin
+      Process.spawn(node, idx, "--port=#{port}", '--no-browser',
+                    chdir: cfg['otDir'], out: File::NULL, err: File::NULL)
+    rescue StandardError
+      return false
+    end
+    40.times do
+      sleep 0.5
+      return true if OpenTranslatorBridge.ping_bridge
+    end
+    false
+  end
+end
+
+begin
+  OpenTranslatorBridge.ensure_bridge if ENV['OT_BRIDGE'].to_s.empty?
+rescue StandardError
+end

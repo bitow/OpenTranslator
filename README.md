@@ -1,0 +1,59 @@
+# OpenTranslator
+
+Local, open-source game translator for Windows. It launches a game with a small hook, translates dialogue and menus on the fly, and caches the result per game.
+
+[Русская версия](README.ru.md)
+
+![Library](docs/screenshots/library.png)
+
+## Features
+
+- Game library with covers, search, sorting and drag & drop of `.exe` files
+- Live translation through the free Google endpoint or any OpenAI-compatible server (LM Studio, Ollama, DeepSeek, …)
+- Per-game translation cache, dictionary editor, glossary, import/export
+- Batch translation of many games
+- Live cheats and variable editor for RPG Maker MV/MZ (a subset for RGSS)
+- Game file manager with automatic backups, font override, overlay, key/gamepad mapper
+- UI in English, Russian, Japanese, Chinese and Hindi
+- No npm dependencies, no telemetry, no auto-updates. The server listens on `127.0.0.1` only
+
+## Engine support
+
+| Engine | Status |
+|---|---|
+| RPG Maker MV / MZ | Works, verified in a live game |
+| RPG Maker VX Ace (RGSS, via mkxp-z) | Works, verified in a live game. The XP message patch does not fire |
+| Ren'Py, NW.js / HTML | Implemented, results vary by game |
+| Unity Mono | Partial (10 of 20 test games connected) |
+| Unity IL2CPP | Weak, needs .NET 6 Runtime |
+| Godot, KiriKiri, Wolf RPG, Unreal | Experimental: files are generated, live translation is not confirmed |
+
+## Quick start
+
+1. Install [Node.js](https://nodejs.org) 18 or newer. Edge or Chrome is used for the app window.
+2. Download the full package from **Releases** (it contains the third-party runtimes, see [docs/RUNTIME.md](docs/RUNTIME.md)).
+3. Run `Start OpenTranslator.bat`.
+4. Add a game in **Library**, press **Run**, then **Start translating**.
+
+To undo all changes in one game, run `RemoveOpenTranslator.bat` in its folder.
+
+## Privacy and safety
+
+- With the Google engine, game text is sent to Google. Use a local model to keep it on your PC.
+- The Google endpoint is unofficial and may be rate-limited or stop working.
+- The tool modifies game folders and may trigger antivirus warnings because of DLL loaders. Back up your saves. Do not use it with online or anti-cheat protected games.
+
+## Development
+
+```
+node server/index.js
+node tests/run-all.js
+```
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [CONTRIBUTING.md](CONTRIBUTING.md) and the hook protocol in [hooks/README.md](hooks/README.md). Code comments and the protocol document are in Russian.
+
+OpenTranslator is inspired by MTool. It is an independent project and is not affiliated with its authors.
+
+## License
+
+[MIT](LICENSE). Third-party components keep their own licenses: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

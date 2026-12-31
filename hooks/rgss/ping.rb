@@ -1,0 +1,1 @@
+File.write(File.join(Dir.pwd, 'ot_ping.txt'), 'ok ' + Time.now.to_f.to_s + ' pwd=' + Dir.pwd)

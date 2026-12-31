@@ -1,0 +1,3432 @@
+'use strict';
+// ============================================================
+// OpenTranslator — главный сервер.
+//   node server/index.js [--port=N] [--launch="C:\...\игра.exe"] [--no-browser]
+//
+// Отдаёт UI (public/), API для него и мост «игра <-> программа»
+// (POST /api/game/translate — эндпоинт для игровых хуков, см. hooks/README.md).
+// ============================================================
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const { spawn } = require('child_process');
+const crypto = require('crypto');
+
+const { Config } = require('./config');
+const { Library } = require('./library');
+const mapperLib = require('./mapper');
+const engines = require('./engines');
+const { Session } = require('./session');
+const { TrsCache } = require('./trs');
+const scn = require('./scn');
+const launchLib = require('./launch');
+const fontsLib = require('./fonts');
+const localeLib = require('./locale');
+const { OverlayStore } = require('./overlay');
+const { BatchRunner } = require('./batch');
+const batchExports = require('./batch');
+const langdetect = require('./langdetect');
+const cheatsLib = require('./cheats');
+//  (6a): eval-мост MV/MZ — очередь live-команд + каталог mvlang-читов.
+const evalMvLib = require('./evalmv');
+// Читы живой игры (MCenter по скриншотам MTool): MV/MZ — server/cheatmv.js,
+// RGSS — server/cheatrgss.js. Модули подключаются мягко: если файла нет —
+// сервер работает, а /api/cheat/* отвечают «не поддерживается».
+let cheatMvLib = null; try { cheatMvLib = require('./cheatmv'); } catch (e) { cheatMvLib = null; }
+let cheatRgssLib = null; try { cheatRgssLib = require('./cheatrgss'); } catch (e) { cheatRgssLib = null; }
+const { GlossaryStore } = require('./glossary');
+const coversLib = require('./covers');
+const bgmLib = require('./bgm');
+const errorreport = require('./errorreport');
+// : окно приложения (Edge/Chrome --app) вместо вкладки браузера.
+const appwindow = require('./appwindow');
+const bgLib = require('./background');
+const renpyvarsLib = require('./renpyvars');
+//  (6e): коллекции — словари пар «оригинал→перевод» (type trs) и
+// правила замены по dst кэша (type replace), аналог coll-функций оригинала.
+const collectionsLib = require('./collections');
+const fmLib = require('./fm');
+const themesLib = require('./themes');
+
+const ROOT = path.join(__dirname, '..');
+const PUBLIC_DIR = path.join(ROOT, 'public');
+const DATA_DIR = path.join(ROOT, 'data');
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2'
+};
+
+// PowerShell-скрипт диалога выбора .exe (см. /api/dialog/pick-exe).
+const OT_PICK_EXE_PS = [
+  '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+  'Add-Type -AssemblyName System.Windows.Forms',
+  'Add-Type @"',
+  'using System;',
+  'using System.Runtime.InteropServices;',
+  'public class OtPickWin {',
+  '  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string lpClassName, string lpWindowName);',
+  '  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);',
+  '  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);',
+  '}',
+  '"@',
+  '$otTimer = New-Object System.Windows.Forms.Timer',
+  '$otTimer.Interval = 250',
+  '$otTimer.Add_Tick({',
+  '  $h = [OtPickWin]::FindWindow([NullString]::Value, "Выберите .exe игры")',
+  '  if ($h -ne [IntPtr]::Zero) {',
+  '    $otTimer.Stop()',
+  '    [OtPickWin]::SetWindowPos($h, [IntPtr](-1), 0, 0, 0, 0, 0x0001 -bor 0x0002 -bor 0x0040) | Out-Null',
+  '    [OtPickWin]::SetForegroundWindow($h) | Out-Null',
+  '  }',
+  '})',
+  '$otTimer.Start()',
+  '$d = New-Object System.Windows.Forms.OpenFileDialog',
+  '$d.Title = "Выберите .exe игры"',
+  '$d.Filter = "Executable (*.exe)|*.exe|All files|*.*"',
+  'if ($d.ShowDialog() -eq "OK") { [Console]::Out.Write($d.FileName) }',
+  '$otTimer.Stop()'
+].join('\n');
+
+function parseArgv(argv) {
+  const out = { port: null, launch: null, noBrowser: false };
+  for (const a of argv) {
+    if (a.startsWith('--port=')) out.port = parseInt(a.slice(7), 10) || null;
+    else if (a.startsWith('--launch=')) out.launch = a.slice(9);
+    else if (a === '--no-browser') out.noBrowser = true;
+  }
+  return out;
+}
+
+// Порт из env PORT (если задан и валиден) — удобно для тестового сервера
+// и запуска из сторонних скриптов без аргументов.
+function envPort() {
+  const p = parseInt(process.env.PORT || '', 10);
+  return (p > 0 && p < 65536) ? p : null;
+}
+
+// Положительный конечный лимит из тела запроса (parseInt + range).
+// NaN/0/отрицательное значение раньше протекали в slice(0, limit) (отрицательный
+// конец отрезает с хвоста = «почти все файлы») и в счётчики translate (NaN →
+// безлимит). Возвращаем def для мусора и max как потолок.
+// Нормализация названия игры для поиска дубликатов/другой версии:
+// нижний регистр, без версий/чисел/языковых тегов/служебных слов.
+function normGameTitle(str) {
+  let t = String(str || '').toLowerCase();
+  t = t.replace(/[^0-9a-zа-яё]+/g, ' ');
+  const drop = /^(v|ver|version|rus|ru|en|jp|jpn|eng|repack|final|demo|beta|alpha|patch|fix|pc|win|windows|android|portable|unlocked|included|dlc|edition|new|the|and|of)$/;
+  const toks = t.split(/\s+/).map(w => w.replace(/^(version|ver|v)(?=\d)/, '').replace(/\d+/g, ''))
+    .filter(w => w.length > 1 && !drop.test(w));
+  return toks.join(' ');
+}
+
+// Похожи ли названия игр (дубликат/другая версия): точное совпадение
+// нормализованных названий, вхождение (от 8 символов) или пересечение
+// значимых слов (Жаккар ≥ 0.6; служебные «game», «story» и т.п. не в счёт).
+function titleSimilar(a, b) {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const sh = a.length <= b.length ? a : b;
+  if (sh.length >= 8 && (a.indexOf(b) >= 0 || b.indexOf(a) >= 0)) return true;
+  const gen = new Set(['game', 'games', 'игра', 'игры', 'play', 'story', 'стори']);
+  const ta = a.split(' ').filter(x => x.length > 1 && !gen.has(x));
+  const tb = b.split(' ').filter(x => x.length > 1 && !gen.has(x));
+  if (ta.length < 2 || tb.length < 2) return false;
+  const sa = new Set(ta), sb = new Set(tb);
+  let inter = 0;
+  for (const w of sa) if (sb.has(w)) inter++;
+  const uni = sa.size + sb.size - inter;
+  return uni > 0 && inter / uni >= 0.6;
+}
+
+function limitOf(v, def, max) {
+  const n = parseInt(v, 10);
+  if (!Number.isFinite(n) || n <= 0) return def;
+  return max && n > max ? max : n;
+}
+
+const ownProp = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+// __proto__ присваиваем только как own-свойство (иначе срабатывает сеттер
+// прототипа и запись кэша теряется / меняет прототип объекта).
+function setMapEntry(map, key, val) {
+  if (key === '__proto__') {
+    Object.defineProperty(map, key, { value: val, enumerable: true, writable: true, configurable: true });
+  } else {
+    map[key] = val;
+  }
+}
+
+// Строгая проверка «target внутри root» (path.relative корректно работает и
+// для корня диска C:\ — startsWith(root + sep) там давал C:\\ и всё ломалось).
+function isInsideDir(root, target) {
+  const rel = path.relative(path.resolve(String(root || '')), path.resolve(String(target || '')));
+  return !!rel && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
+}
+
+// Атомарная запись JSON (tmp + rename) для мест, которые пишут файл trs сами.
+function writeJsonAtomic(file, text) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = file + '.' + process.pid + '.tmp';
+  try {
+    fs.writeFileSync(tmp, text, 'utf8');
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch (e2) { /* noop */ }
+    throw e;
+  }
+}
+
+// Запись patch.xp3 для /api/krkr/translate mode='patch'.
+// ВАЖНО: если переводить нечего (patchEntries пуст) — файл НЕ создаём и
+// существующий НЕ перезаписываем (раньше в папке игры появлялся пустой
+// patch.xp3, а существующий с ресурсами игры терял/перепаковывался зря).
+function finalizeKrkrPatch(gameDir, patchEntries) {
+  const patchFile = path.join(gameDir, 'patch.xp3');
+  let exists = false;
+  let existing = null;
+  try {
+    exists = fs.existsSync(patchFile);
+    if (exists) existing = fs.readFileSync(patchFile);
+  } catch (e) {
+    return { patch: exists ? patchFile : null, error: 'не удалось прочитать существующий patch.xp3: ' + String(e && e.message || e) };
+  }
+  const entries = Array.isArray(patchEntries) ? patchEntries : [];
+  if (!entries.length) {
+    if (exists) {
+      return {
+        patch: patchFile, written: false, kept: true,
+        note: 'нечего переводить — существующий patch.xp3 сохранён без изменений'
+      };
+    }
+    return {
+      patch: null, written: false, kept: false,
+      note: 'нечего переводить — patch.xp3 не создан'
+    };
+  }
+  // Существующий архив с ресурсами игры перечитываем сами (не через
+  // mergePatchXp3: тот при ошибке чтения ЛЮБОЙ записи молча возвращает только
+  // новые и теряет старые). Ошибка → отказ, файл игры не тронут.
+  try {
+    const { buildXp3 } = require('./xp3write');
+    let merged = entries;
+    if (existing && existing.length) {
+      const { openXp3 } = require('./xp3');
+      const arc = openXp3(existing);
+      const override = new Set(entries.map(e => String(e.name).toLowerCase()));
+      const base = [];
+      for (const n of arc.names()) {
+        if (override.has(n.toLowerCase())) continue;
+        base.push({ name: n, data: arc.read(n) });
+      }
+      merged = base.concat(entries);
+    }
+    fs.writeFileSync(patchFile, buildXp3(merged));
+  } catch (e) {
+    const why = (existing && existing.length) ? ' (существующий patch.xp3 читается не полностью — не перезаписываю)' : '';
+    return { patch: exists ? patchFile : null, error: 'не удалось записать patch.xp3' + why + ': ' + String(e && e.message || e) };
+  }
+  return { patch: patchFile, written: true, kept: false };
+}
+
+// opts.strict=true: при переполнении НЕ рвать сокет, а дочитать тело вхолостую
+// и отклонить промис ошибкой { code:'too_large', status:413 } — обработчик
+// успеет вернуть понятный JSON 413 (иначе клиент видел ECONNRESET).
+function readBody(req, maxBytes, opts) {
+  const limit = Number(maxBytes) || 4 * 1024 * 1024;
+  const strict = !!(opts && opts.strict);
+  return new Promise((resolve, reject) => {
+    // ВАЖНО: копить Buffers и декодировать ОДИН раз в конце —
+    // посимвольная склейка (acc += chunk) рвёт многобайтовые UTF-8 символы
+    // на границах чанков, и японский текст превращается в мусор.
+    const chunks = [];
+    let len = 0;
+    let done = false;
+    let tooLarge = false;
+    const finish = (fn, v) => { if (done) return; done = true; fn(v); };
+    const tooLargeErr = () => {
+      const err = new Error('тело запроса больше ' + Math.round(limit / (1024 * 1024)) + ' МБ');
+      err.code = 'too_large';
+      err.status = 413;
+      return err;
+    };
+    req.on('data', c => {
+      if (done) return;
+      len += c.length;
+      if (len > limit) {
+        if (!strict) {
+          // Старое поведение для обычных эндпоинтов: обрыв + {}.
+          // раньше req.destroy() без resolve() оставлял
+          // обработчик навсегда висеть в await readBody; теперь resolve({}).
+          try { req.destroy(); } catch (e) { /* noop */ }
+          finish(resolve, {});
+          return;
+        }
+        if (!tooLarge) { tooLarge = true; chunks.length = 0; }
+        // Жёсткий потолок (4× лимита): бесконечный поток не держим вечно.
+        if (len > limit * 4) {
+          try { req.destroy(); } catch (e) { /* noop */ }
+          finish(reject, tooLargeErr());
+        }
+        return;
+      }
+      if (!tooLarge) chunks.push(c);
+    });
+    req.on('end', () => {
+      if (done) return;
+      if (tooLarge) { finish(reject, tooLargeErr()); return; }
+      let parsed = {};
+      try {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        if (raw) {
+          const v = JSON.parse(raw);
+          // Тело API — всегда JSON-объект: null/массив/строка не должны давать
+          // TypeError в обработчике (b.exe и т.п.) → 500.
+          if (v && typeof v === 'object' && !Array.isArray(v)) parsed = v;
+        }
+      } catch (e) { parsed = {}; }
+      finish(resolve, parsed);
+    });
+    req.on('error', () => {
+      if (tooLarge) finish(reject, tooLargeErr());
+      else finish(resolve, {});
+    });
+  });
+}
+
+function sendJson(res, code, obj) {
+  const body = JSON.stringify(obj);
+  res.writeHead(code, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body),
+    // CORS: bridge-эндпоинтам (их зовут страницы игр на
+    // chrome-extension:// и file://) остаётся '*'; «своим» Origin UI
+    // отдаём их Origin (res.__acao), чужие Origin блокируются выше.
+    'Access-Control-Allow-Origin': res.__acao || '*',
+    'Access-Control-Allow-Headers': 'Content-Type',
+    'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS'
+  });
+  res.end(body);
+}
+
+// --- эндпоинты, которым нужен CORS '*' ---
+// Их вызывают страницы игр (хуки): origin = chrome-extension://… / file:// (null) /
+// http://localhost — это не «свои» страницы UI, но им нужен доступ к мосту.
+// Всё остальное (config, launch, library, fm, trs…) — только со своего Origin
+// (http://127.0.0.1:<port> / http://localhost:<port>) или без Origin (curl/node).
+const BRIDGE_OPEN_PATHS = [
+  '/api/game/translate', '/api/game/commands', '/api/game/commands/result',
+  '/api/hook/hello', '/api/hook/ping', '/api/mapper', '/api/overlay/push', '/api/overlay/toggle',
+  '/api/renpy/commands', '/api/renpy/commands/result', '/api/renpy/vars/snapshot'
+];
+function isBridgeOpenPath(p) {
+  for (const x of BRIDGE_OPEN_PATHS) {
+    if (p === x || p.startsWith(x + '/')) return true;
+  }
+  return false;
+}
+// Мост нужен хукам по GET /api/mapper, а POST — это запись настроек UI.
+// Раньше весь /api/mapper был открыт любому Origin (любая страница могла
+// переписать привязки клавиш/геймпада). POST оставляем только своим.
+function isBridgeOpenRequest(p, method) {
+  if (p === '/api/mapper') return method === 'GET';
+  return isBridgeOpenPath(p);
+}
+
+// Один process-level exit-хук на все createApp (иначе каждый createApp вешал
+// свой слушатель и держал в памяти trsBuf всех инстансов).
+const trsExitFns = new Set();
+let trsExitHookInstalled = false;
+function registerTrsExitFn(fn) {
+  trsExitFns.add(fn);
+  if (!trsExitHookInstalled) {
+    trsExitHookInstalled = true;
+    process.on('exit', () => {
+      for (const f of Array.from(trsExitFns)) {
+        try { f(); } catch (e) { /* noop */ }
+      }
+    });
+  }
+}
+
+// --- фабрика приложения (отделяется от main, чтобы тесты поднимали его на случайном порту) ---
+function createApp(opts) {
+  const o = opts || {};
+  const config = new Config(o.configFile || path.join(DATA_DIR, 'config.json')).load();
+  const library = new Library(o.libraryFile || path.join(DATA_DIR, 'library.json')).load();
+  // : маппер контроллеров/клавиш — таблица «действие -> клавиша/геймпад»
+  // в data/mappings.json (дефолты — server/mapper.js). Опция mapperFile нужна
+  // тестам, чтобы не трогать рабочий data/.
+  const mapper = new mapperLib.Mapper(o.mapperFile || path.join(DATA_DIR, 'mappings.json')).load();
+  const trs = new TrsCache(o.trsDir || path.join(DATA_DIR, 'trs'));
+  // : хранилище читов (data/cheats/<sha1(exe)>.json). Путь к файлу
+  // игры передаётся env OT_CHEAT_FILE (ставится в launchGame ниже).
+  const cheats = new cheatsLib.CheatStore(o.cheatsDir || path.join(DATA_DIR, 'cheats'));
+  //  (6a): очередь команд для живой игры (POST /api/mv/eval ->
+  // хук опрашивает GET /api/game/commands -> POST /api/game/commands/result).
+  // Последние 50 результатов хранятся в памяти (GET /api/mv/result?id=...).
+  const mveval = new evalMvLib.EvalMvQueue(o.mvEvalOpts || {});
+  // --- Читы живой игры (аналог MCenter): реестр живых игр и Lock-статусы. ---
+  // Живые игры = те, чей хук опрашивал /api/game/commands за последние 12 с.
+  const cheatLive = cheatMvLib ? new cheatMvLib.LiveRegistry({ pruneMs: 12000 }) : null;
+  const cheatLocks = cheatMvLib ? new cheatMvLib.LockStore(o.cheatsDir || path.join(DATA_DIR, 'cheats')) : null;
+  // Движок игры для читов: карта data/engine-scan.json (by[engine] = [{exe,name}])
+  // + эвристика по файлам игры (MV/MZ, Ren'Py, NW.js, RGSS).
+  const cheatEngByExe = new Map();
+  try {
+    const sc = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'engine-scan.json'), 'utf8'));
+    for (const eng of Object.keys(sc.by || {})) {
+      for (const it of (sc.by[eng] || [])) {
+        if (it && it.exe) cheatEngByExe.set(String(it.exe).toLowerCase().replace(/\//g, '\\'), eng);
+      }
+    }
+  } catch (e) { /* нет скана — только эвристика */ }
+  function cheatEngineOf(exe) {
+    if (!exe || !path.isAbsolute(String(exe))) return '';
+    const k = String(exe || '').toLowerCase().replace(/\//g, '\\');
+    if (cheatEngByExe.has(k)) return cheatEngByExe.get(k);
+    const d = path.dirname(String(exe || ''));
+    try {
+      if (fs.existsSync(path.join(d, 'www', 'js', 'rpg_objects.js')) || fs.existsSync(path.join(d, 'js', 'rpg_objects.js'))) return 'mv';
+      if (fs.existsSync(path.join(d, 'www', 'js', 'rmmz_core.js')) || fs.existsSync(path.join(d, 'js', 'rmmz_core.js'))) return 'mv';
+      const gp = path.join(d, 'game');
+      if (fs.existsSync(gp) && fs.readdirSync(gp).some(x => /\.rpy$/i.test(x))) return 'renpy';
+      if (fs.existsSync(path.join(d, 'package.json'))) return 'nw';
+      if (fs.existsSync(path.join(d, 'Data', 'Scripts.rvdata2')) || fs.existsSync(path.join(d, 'Data', 'Scripts.rxdata'))) return 'rgss';
+    } catch (e) { /* noop */ }
+    return '';
+  }
+  function cheatLibFor(eng) {
+    if (eng === 'rgss') return cheatRgssLib;
+    if (eng === 'mv' || eng === 'mz') return cheatMvLib;
+    return null;
+  }
+  // Результат eval-команды с ожиданием (хук опрашивает очередь раз в ~1.5 с).
+  function waitEvalResult(id, ms) {
+    return new Promise((resolve) => {
+      const deadline = Date.now() + (ms || 5000);
+      const tick = () => {
+        let r = null;
+        try { r = mveval.getResult(id); } catch (e) { r = null; }
+        if (r && !r.pending) return resolve(r);
+        if (Date.now() > deadline) return resolve({ ok: false, error: 'таймаут: хук игры не ответил (игра запущена?)' });
+        setTimeout(tick, 120);
+      };
+      tick();
+    });
+  }
+  // : глоссарий терминов (аналог Noun Correction оригинала) —
+  // data/glossary/_global.json + data/glossary/<sha1(exe)>.json.
+  // Авто-применение — пост-обработка в translateForGame ниже.
+  const glossary = new GlossaryStore(o.glossaryDir || path.join(DATA_DIR, 'glossary'));
+  //  (6e): коллекции — data/collections/<slug>.json (опция
+  // collectionsDir — для тестов, чтобы не трогать рабочий data/).
+  const collections = new collectionsLib.CollectionsStore(o.collectionsDir || path.join(DATA_DIR, 'collections'));
+  // : мастер отчётов об ошибках (AI) — каталог data/error-reports/,
+  // отчёт на сообщение = <ts>.json. Опция errorReportDir — для тестов.
+  const errorReportDir = o.errorReportDir || path.join(DATA_DIR, 'error-reports');
+  const publicDir = o.publicDir || PUBLIC_DIR;
+  // : корень data/ для фонов (data/backgrounds/) — опция для тестов.
+  const dataRoot = o.dataRoot || ROOT;
+  // ВАЖНО: dataRoot — это КОРЕНЬ проекта (background.js/themes.js сами
+  // добавляют 'data/…'). Поэтому подкаталоги данных здесь тоже через 'data':
+  // иначе свои BGM-треки и экспорт текста уезжали в <проект>/bgm и
+  // <проект>/exports вместо data/bgm и data/exports (как в документации
+  // и в .gitignore, где игнорируется только data/).
+  const dataSubDir = (name) => path.join(dataRoot, 'data', name);
+  const fetchImpl = o.fetchImpl || ((...a) => fetch(...a));
+  const session = new Session();
+  // --- Присутствие окна интерфейса -------------------------------------
+  // UI шлёт heartbeat: POST /api/ui/hello при открытии и /api/ui/ping каждые
+  // 2 с; при закрытии окна — /api/ui/bye (sendBeacon). Когда все окна
+  // закрыты (и после bye истёк короткий grace — перезагрузка страницы
+  // успевает заново поздороваться), вызываем o.onAllUiClosed: main()
+  // останавливает сервер. Без колбэка (тесты, curl) сервер живёт как раньше:
+  // «защёлка» срабатывает только после первого hello от UI.
+  const uiIdleMs = Number.isFinite(o.uiIdleMs) ? Math.max(50, o.uiIdleMs) : 7000;
+  const uiCloseGraceMs = Number.isFinite(o.uiCloseGraceMs) ? Math.max(0, o.uiCloseGraceMs) : 3000;
+  const uiClients = new Map(); // id окна -> метка последнего heartbeat
+  let uiSeen = false;
+  let uiGoneTimer = null;
+  let uiGoneDone = false;
+  function uiCancelGone() {
+    if (uiGoneTimer) { clearTimeout(uiGoneTimer); uiGoneTimer = null; }
+  }
+  function uiTouch(id) {
+    if (id == null || id === '') return;
+    uiClients.set(String(id), Date.now());
+    uiSeen = true;
+    uiGoneDone = false;
+    uiCancelGone();
+  }
+  function uiScheduleGone() {
+    if (!uiSeen || uiGoneTimer || uiGoneDone || uiClients.size) return;
+    if (typeof o.onAllUiClosed !== 'function') return;
+    uiGoneTimer = setTimeout(() => {
+      uiGoneTimer = null;
+      if (uiClients.size) return;
+      uiGoneDone = true;
+      try { o.onAllUiClosed(); } catch (e) { /* noop */ }
+    }, uiCloseGraceMs);
+  }
+  function uiSweep() {
+    const now = Date.now();
+    for (const [id, ts] of Array.from(uiClients.entries())) {
+      if (now - ts > uiIdleMs) uiClients.delete(id);
+    }
+    if (uiSeen && !uiClients.size) uiScheduleGone();
+  }
+  const uiSweepMs = Math.max(25, Math.min(500, Math.floor(uiIdleMs / 2)));
+  const uiSweepTimer = setInterval(uiSweep, uiSweepMs);
+  if (uiSweepTimer.unref) uiSweepTimer.unref();
+  // : оверлей-«плашка» — последняя переведённая строка от хуков.
+  const overlay = new OverlayStore();
+  //  (6d): live-редактор переменных Ren'Py — REST-очередь команд
+  // (set/inc/dec/get) + последний снимок store от хука игры.
+  const renpyVars = new renpyvarsLib.RenpyVars();
+  //  (6f): файловый менеджер — песочница = папка игры из библиотеки
+  // (произвольный корень — только при явном разрешении fmAllowCustomRoot
+  // или env OT_FM_ANY_ROOT=1).
+  const fmAllowAnyRoot = o.fmAllowCustomRoot !== undefined
+    ? !!o.fmAllowCustomRoot
+    : process.env.OT_FM_ANY_ROOT === '1';
+  const fm = new fmLib.Fm(library, { allowCustomRoot: fmAllowAnyRoot });
+  // Ошибки FM -> HTTP: traversal/invalid/unsupported 400, forbidden 403,
+  // not_found 404, exists 409, too_large 413.
+  function fmFail(res, e) {
+    const code = e && e.code;
+    const status = code === 'not_found' ? 404
+      : code === 'forbidden' ? 403
+      : code === 'exists' ? 409
+      : code === 'too_large' ? 413
+      : (code === 'traversal' || code === 'invalid' || code === 'unsupported') ? 400
+      : 500;
+    return sendJson(res, status, { ok: false, error: String((e && e.message) || e) });
+  }
+  // Параметры корня из query: gameExe (библиотека) или root (с разрешения).
+  // Список запущенных игр (для контекста ИИ-помощника): {pid, name, exe, at}.
+  const launchedGames = [];
+
+  // Язык игры: per-game override record.fromLang. Если выборка строк
+  // говорит об ином языке, чем fromLang в настройках, ставим override —
+  // перевод идёт «под игру», а не под дефолт. Возвращает эффективный from.
+  function ensureGameLang(rec) {
+    if (!rec || !rec.exe) return config.get('fromLang');
+    const gameDir = path.dirname(rec.exe);
+    let sample = [];
+    try {
+      const eng = batchExports.detectEngine(rec.exe);
+      if (eng === 'mv') sample = batchExports.extractMvStrings(gameDir, 400);
+      else if (eng === 'renpy') sample = batchExports.extractRenpyStrings(gameDir, 400);
+      else if (eng === 'rgss') sample = batchExports.extractRgssStrings(gameDir, 400);
+    } catch (e) { sample = []; }
+    const det = langdetect.detectLangFromSample(sample);
+    const cur = rec.fromLang || config.get('fromLang');
+    if (det && det !== cur) {
+      try { library.update(rec.id, { fromLang: det }); rec.fromLang = det; } catch (e) { /* нет записи */ }
+    }
+    return rec.fromLang || config.get('fromLang');
+  }
+
+  // Эффективный from для игры: record.fromLang (override) || настройка.
+  function resolveFromLang(gameExe) {
+    if (!gameExe) return config.get('fromLang');
+    const g = library.list().find(x => x.exe === gameExe);
+    return (g && g.fromLang) || config.get('fromLang');
+  }
+
+  // Авто-обложка для новой записи (фоном, не блокирует POST /api/library):
+  // 1) cover.* рядом с exe; 2) Steam Store (публичный поиск, без ключа);
+  // 3) расширенный локальный скан (cover/banner/header/... в depth ≤ 2).
+  async function autoCoverForGame(id, name, exe) {
+    try {
+      const g = library.get(id);
+      if (!g || g.cover) return;
+      const found = coversLib.findCoverDataUrl(g, ROOT);
+      if (found) { library.update(id, { cover: found.dataUrl }); return; }
+      if (name) {
+        const url = 'https://store.steampowered.com/api/storesearch/?term=' +
+          encodeURIComponent(name) + '&l=english&cc=US';
+        try {
+          const r = await fetchImpl(url);
+          if (r.ok) {
+            const j = await r.json();
+            for (const it of (Array.isArray(j.items) ? j.items : []).slice(0, 5)) {
+              const img = /^https:\/\/[a-z0-9.-]+\.steamstatic\.com\//i.test(String(it.tiny_image || '')) ? String(it.tiny_image) : '';
+              if (!img) continue;
+              const rr = await fetchImpl(img);
+              if (!rr.ok) continue;
+              const ab = await rr.arrayBuffer();
+              if (ab.byteLength > 3 * 1024 * 1024) continue;
+              const buf = Buffer.from(ab);
+              const mime = coversLib.sniffMime(buf);
+              if (!mime) continue;
+              const g2 = library.get(id);
+              if (g2 && !g2.cover) { library.update(id, { cover: 'data:' + mime + ';base64,' + buf.toString('base64') }); return; }
+            }
+          }
+        } catch (e) { /* Steam недоступен — локальный скан */ }
+      }
+      const g3 = library.get(id);
+      if (!g3 || g3.cover) return;
+      const local = coversLib.scanCoverImage(path.dirname(String(exe || '')));
+      if (local) library.update(id, { cover: local });
+    } catch (e) { /* обложка — опция */ }
+  }
+
+  // Установить хуки ВСЕХ движков для игры (без запуска): чтобы игра работала
+  // и при запуске напрямую (ярлык/exe), а не только через кнопку «Запустить».
+  function installHooksForGame(exe) {
+    let hooked = false;
+    try { hooked = !!launchLib.installMvHook(exe, ROOT); } catch (e) { /* не mv/mz */ }
+    if (!hooked) { try { launchLib.installRenpyHook(exe, ROOT); } catch (e) { /* не renpy */ } }
+    if (!hooked) { try { launchLib.installNwHook(exe, ROOT); } catch (e) { /* не nw */ } }
+    try { launchLib.installUnityHook(exe, ROOT); } catch (e) { /* не unity mono */ }
+    try { launchLib.installIl2CppHook(exe, ROOT); } catch (e) { /* не il2cpp */ }
+    try { launchLib.installWolfHook(exe, ROOT); } catch (e) { /* не wolf */ }
+    try { launchLib.installKrkrHook(exe, ROOT); } catch (e) { /* не krkr */ }
+    try { launchLib.installRgssHook(exe, ROOT); } catch (e) { /* не rgss */ }
+    // Godot: шов B (in-place правка .pck) — работает при любом запуске;
+    // шов A (--main-pack) требует аргумент лаунчера и при «сыром» старте не активен.
+    try { launchLib.godotInplaceSeam(exe); } catch (e) { /* не godot */ }
+    // UE: оверлейный .pak в Content/Paks — движок монтирует сам при любом запуске.
+    try { launchLib.uePatchArgs(exe); } catch (e) { /* не UE */ }
+    return hooked;
+  }
+
+  function fmReqFromQuery(u) {
+    return {
+      gameExe: u.searchParams.get('gameExe') || u.searchParams.get('exe') || '',
+      root: u.searchParams.get('root') || ''
+    };
+  }
+
+  // Перевод строки для игры: кэш по exe, затем движок из настроек.
+  // opts.refresh — пропустить чтение
+  // кэша: хук просит свежий перевод текущей строки, запись в кэш остаётся.
+  // : глоссарий (Noun Correction) накладывается пост-обработкой —
+  // в кэше хранится «сырой» перевод движка, поэтому правки glossary
+  // видны сразу, без перевода строк и без сброса кэша игры.
+  async function translateForGame(text, from, to, gameExe, engineId, opts) {
+    const o = opts || {};
+    const eng = engineId || config.get('engine');
+    // Живой перевод ходит через буфер trs в памяти: trs.get/put на каждую строку
+    // читали/писали весь JSON-файл целиком (у больших игр — десятки МБ), из-за
+    // чего меню и диалоги «стояли». Запись сбрасывается на диск пачкой.
+    if (gameExe && !o.refresh) {
+      const map = trsBufFor(gameExe, from, to).map;
+      const hit = ownProp(map, text) ? map[text] : null;
+      if (hit && hit.from === from && hit.to === to) {
+        return { translated: glossary.apply(hit.dst, glossary.get(gameExe)), cached: true, engine: eng };
+      }
+    }
+    const translated = await engines.translate(text, from, to, eng, config.get('engines'), { fetch: fetchImpl });
+    if (gameExe) {
+      const b = trsBufFor(gameExe, from, to);
+      b.items.push({ src: text, dst: translated });
+      setMapEntry(b.map, text, { from: from, to: to, dst: translated, t: Date.now() });
+      b.n = (b.n || 0) + 1;
+      // Маленькие кэши пишем сразу (дёшево и предсказуемо), большие — пачкой.
+      if (b.items.length >= 200 || b.n <= 150) trsBufFlush(gameExe); else scheduleTrsFlush(gameExe);
+    }
+    session.record({ text: text, translated: translated, engine: eng, cached: false });
+    return { translated: glossary.apply(translated, glossary.get(gameExe)), cached: false, engine: eng };
+  }
+
+  // Пакетный перевод строк (для прогрева кэша): google — пачками по 25 строк
+  // за один запрос через translate_a/t; остальные движки — поштучно.
+  // Записи в trs буферизуются в памяти и сбрасываются на диск пачкой
+  // (trs.putMany) — иначе на больших играх кэш писался O(n^2) и сервер вставал.
+  const TRS_BUF_MAX = 8;      // одновременно держим в памяти кэши не больше N игр
+  const trsBuf = new Map();   // exe -> { from, to, items:[{src,dst}], map } (LRU-порядок)
+  const trsFlushTimers = new Map();
+  const trsPinned = new Map(); // exe -> счётчик активных translateBatchForGame
+  function trsPin(exe) { trsPinned.set(exe, (trsPinned.get(exe) || 0) + 1); }
+  function trsUnpin(exe) {
+    const n = (trsPinned.get(exe) || 0) - 1;
+    if (n > 0) trsPinned.set(exe, n); else trsPinned.delete(exe);
+  }
+  function trsDropTimer(exe) {
+    const tt = trsFlushTimers.get(exe);
+    if (tt) { try { clearTimeout(tt); } catch (e) { /* noop */ } trsFlushTimers.delete(exe); }
+  }
+  function scheduleTrsFlush(exe) {
+    if (trsFlushTimers.has(exe)) return;
+    const t = setTimeout(() => {
+      trsFlushTimers.delete(exe);
+      try { trsBufFlush(exe); } catch (e) { /* noop */ }
+    }, 600);
+    if (t.unref) t.unref();
+    trsFlushTimers.set(exe, t);
+  }
+  // Вытеснение старых буферов: иначе карта каждой переведённой игры висела
+  // в памяти до конца процесса (пакет на 700 игр — сотни МБ). Занятые
+  // translateBatchForGame буферы (trsPinned) не трогаем.
+  function trsEvictIfNeeded(keepExe) {
+    if (trsBuf.size <= TRS_BUF_MAX) return;
+    for (const exe of Array.from(trsBuf.keys())) {
+      if (trsBuf.size <= TRS_BUF_MAX) break;
+      if (exe === keepExe || trsPinned.has(exe)) continue;
+      trsDropTimer(exe);
+      let r = 0;
+      try { r = trsBufFlush(exe); } catch (e) { r = -1; }
+      if (r < 0) continue; // не смогли сохранить — оставляем буфер
+      trsBuf.delete(exe);
+    }
+  }
+  function trsBufFor(exe, from, to) {
+    let b = trsBuf.get(exe);
+    if (!b || b.from !== from || b.to !== to) {
+      if (b && b.items.length) { try { trs.putMany(exe, b.items, b.from, b.to); } catch (e) { /* noop */ } }
+      if (b) trsDropTimer(exe);
+      b = { from: from, to: to, items: [], map: trsGetOrig(exe) };
+      b.n = Object.keys(b.map).length;
+      trsBuf.set(exe, b);
+    } else {
+      // LRU: отметить буфер как недавно использованный (Map помнит порядок).
+      trsBuf.delete(exe);
+      trsBuf.set(exe, b);
+    }
+    trsEvictIfNeeded(exe);
+    return b;
+  }
+  // Чтения (API /api/trs/*, экспорт) видят и буферизованные записи.
+  const trsGetOrig = trs.get.bind(trs);
+  trs.get = (exe) => { const b = trsBuf.get(exe); if (b) return b.map; return trsGetOrig(exe); };
+  // clear: сбросить и буфер в памяти (иначе список кэша покажет старое)
+  const trsClearOrig = typeof trs.clear === 'function' ? trs.clear.bind(trs) : null;
+  if (trsClearOrig) trs.clear = (exe) => { trsBuf.delete(exe); trsDropTimer(exe); trsPinned.delete(exe); return trsClearOrig(exe); };
+  function trsBufFlush(exe) {
+    const b = trsBuf.get(exe);
+    if (!b || !b.items.length) return 0;
+    const items = b.items;
+    try {
+      trs.putMany(exe, items, b.from, b.to);
+    } catch (e) {
+      // Не теряем записи при ошибке записи: очередь остаётся, повтор позже.
+      scheduleTrsFlush(exe);
+      return -1;
+    }
+    b.items = [];
+    for (const it of items) setMapEntry(b.map, it.src, { from: b.from, to: b.to, dst: it.dst, t: Date.now() });
+    return items.length;
+  }
+  function trsBufFlushAll() { for (const exe of Array.from(trsBuf.keys())) trsBufFlush(exe); }
+  function trsShutdown() {
+    try { trsBufFlushAll(); } catch (e) { /* noop */ }
+    for (const t of trsFlushTimers.values()) { try { clearTimeout(t); } catch (e) { /* noop */ } }
+    trsFlushTimers.clear();
+    trsBuf.clear();
+    trsPinned.clear();
+  }
+  const trsFlushOnExit = () => { try { trsBufFlushAll(); } catch (e) { /* noop */ } };
+  registerTrsExitFn(trsFlushOnExit);
+
+  async function translateBatchForGame(texts, from, to, gameExe) {
+    const out = new Array(texts.length);
+    const eng = config.get('engine');
+    const gl = gameExe ? glossary.get(gameExe) : null;
+    const buf = gameExe ? trsBufFor(gameExe, from, to) : null;
+    if (gameExe) trsPin(gameExe);
+    try {
+      const miss = [];
+      if (buf) {
+        for (let i = 0; i < texts.length; i++) {
+          const h = ownProp(buf.map, texts[i]) ? buf.map[texts[i]] : null;
+          if (h && h.from === from && h.to === to) out[i] = { translated: glossary.apply(h.dst, gl), cached: true };
+          else miss.push(i);
+        }
+      } else for (let i = 0; i < texts.length; i++) miss.push(i);
+      if (!miss.length) return out;
+      if (eng !== 'google') {
+        for (const i of miss) {
+          try { out[i] = await translateForGame(texts[i], from, to, gameExe, null); }
+          catch (e) { out[i] = { translated: texts[i], cached: false, error: String(e && e.message || e) }; }
+        }
+        return out;
+      }
+      const CH = 25;
+      const gcfg = (config.get('engines') || {}).google || {};
+      for (let k = 0; k < miss.length; k += CH) {
+        const idxs = miss.slice(k, k + CH);
+        const chunk = idxs.map(i => texts[i]);
+        let arr = null;
+        try { arr = await engines.translateGoogleBatch(chunk, from, to, { engine: gcfg, fetch: fetchImpl }); }
+        catch (e) { arr = null; }
+        for (let j = 0; j < idxs.length; j++) {
+          const i = idxs[j];
+          let dst = arr && arr[j];
+          if (!dst || !String(dst).trim()) {
+            try { out[i] = await translateForGame(texts[i], from, to, gameExe, null); continue; }
+            catch (e) { out[i] = { translated: texts[i], cached: false, error: String(e && e.message || e) }; continue; }
+          }
+          const cur = gameExe ? trsBufFor(gameExe, from, to) : null;
+          if (cur) {
+            cur.items.push({ src: texts[i], dst: dst });
+            setMapEntry(cur.map, texts[i], { from: from, to: to, dst: dst, t: Date.now() });
+            cur.n = (cur.n || 0) + 1;
+            if (cur.items.length >= 400) trsBufFlush(gameExe);
+            else if (cur.n > 150) scheduleTrsFlush(gameExe);
+          }
+          session.record({ text: texts[i], translated: dst, engine: 'google', cached: false });
+          out[i] = { translated: glossary.apply(dst, gl), cached: false };
+        }
+      }
+      return out;
+    } finally {
+      if (gameExe) trsUnpin(gameExe);
+      trsEvictIfNeeded();
+    }
+  }
+  translateBatchForGame.flush = trsBufFlushAll;
+
+  // Фактический порт моста: сервер может слушать другой порт (--port=N
+  // или env PORT). Нужен для env-моста хукам и StartWithTool.bat.
+  function bridgePort() {
+    const a = server.address();
+    return (a && a.port) || config.get('port') || 37883;
+  }
+
+  // --- Пакетный перевод ---
+  // Последовательная очередь: бэкап сейвов → хуки → импорт документа →
+  // прогрев кэша (пред-перевод сценария per engine) → запуск с env-мостом
+  // → ожидание hook-hello. deps — реальные функции launch.js/кэша.
+  const batch = new BatchRunner({
+    config,
+    translateForGame,
+    translateBatch: translateBatchForGame,
+    flushBatch: trsBufFlushAll,
+    resolveFromLang,
+    ensureGameLangForExe: (exe) => { const g = library.list().find(x => x.exe === exe); if (g) ensureGameLang(g); },
+    backupSaves: (exe) => launchLib.backupSaves(exe, ROOT),
+    installHooks: (exe) => launchLib.installAllHooks(exe, ROOT),
+    importTrsDoc: (exe) => launchLib.importTrsDocForGame(exe, trs, resolveFromLang(exe), config.get('toLang')),
+    generateBat: (exe) => launchLib.generateBat(exe, ROOT, bridgePort()),
+    launchGame: (exe, hooks) => {
+      const t = launchLib.resolveLaunchTarget(exe, ROOT, '');
+      // : шрифт/размер — per-game override в записи библиотеки,
+      // пакет ставится до запуска (идемпотентен), масштаб уходит в env.
+      const g = library.list().find(x => x.exe === exe) || null;
+      const fontCfg = fontsLib.resolveFontConfig(config, g);
+      try { fontsLib.installFontPack(exe, ROOT, null, fontCfg); } catch (e) { /* шрифты — опция */ }
+      // env эмуляции локали — как в /api/launch (mv/mz + rgss); без неё
+      // игра, запущенная пакетным переводом, шла без OT_FORCE_LOCALE/LANG.
+      const engineKind = (hooks && hooks.mv) ? 'mv' : ((hooks && hooks.rgss) ? 'rgss' : '');
+      const localeEnv = localeLib.localeEnvForGame(engineKind, g, config);
+      // OT_OVERLAY=1 — : хуки шлют последнюю строку в /api/overlay/push.
+      // OT_FONT_SCALE — : масштаб шрифта для MV-хука.
+      // OT_CHEAT_FILE — : путь к файлу читов этой игры.
+      // OT_BG_CONFIG/OT_BG_IMAGE — : фон/параллакс окна (MV/MZ-хук).
+      return launchLib.launchGame(t.exe, t.args, t.cwd, t.gameExe, Object.assign({
+        OT_BRIDGE: 'http://127.0.0.1:' + bridgePort(),
+        OT_OVERLAY: '1',
+        OT_FONT_SCALE: String(fontCfg.fontScale),
+        OT_CHEAT_FILE: cheats.fileFor(t.gameExe || exe)
+      }, bgLib.backgroundEnv(config, dataRoot, bridgePort()), localeEnv));
+    }
+  });
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      // ВАЖНО: разбор URL — внутри try. У async-обработчика исключение наружу
+      // превращается в unhandledRejection и роняет весь процесс: например,
+      // запрос «GET //» даёт ERR_INVALID_URL и убивал сервер вместе с хуками
+      // уже запущенных игр.
+      const u = new URL(req.url, 'http://127.0.0.1');
+      const p = u.pathname;
+      if (p.startsWith('/api/')) console.log('[req]', req.method, p);
+      // --- защита API от чужих страниц/сайтов ---
+      // Host обязан быть loopback (защита от DNS rebinding), а Origin —
+      // либо свой (http://127.0.0.1|localhost[:port] — UI и окно-приложение),
+      // либо без Origin (curl/node-хуки), либо bridge-эндпоинт (страницы игр).
+      // Любой другой сайт получает 403 — иначе он мог бы читать /api/config
+      // (включая apiKey) и вызывать /api/launch.
+      if (p.startsWith('/api/')) {
+        const hostName = String(req.headers.host || '').replace(/:\d+$/, '').toLowerCase();
+        if (hostName && hostName !== '127.0.0.1' && hostName !== 'localhost' && hostName !== '[::1]') {
+          return sendJson(res, 403, { error: 'host не loopback' });
+        }
+        const origin = req.headers.origin ? String(req.headers.origin) : '';
+        const local = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::(\d+))?$/i.exec(origin);
+        // Другой порт на localhost — это другое приложение, а не наш UI.
+        const ownOrigin = !!local && Number(local[2] || 80) === req.socket.localPort;
+        // Мост доступен играм (file://, chrome-extension://, локальный сервер
+        // игры), но не сайтам из интернета.
+        const remoteSite = !local && /^https?:/i.test(origin);
+        if (origin && ownOrigin) res.__acao = origin;
+        if (origin && !ownOrigin && (remoteSite || !isBridgeOpenRequest(p, req.method))) {
+          return sendJson(res, 403, { error: 'запрещённый Origin' });
+        }
+        if (req.method === 'OPTIONS') {
+          res.writeHead(204, {
+            'Access-Control-Allow-Origin': res.__acao || '*',
+            'Access-Control-Allow-Headers': 'Content-Type',
+            'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS'
+          });
+          return res.end();
+        }
+      }
+      // --- API ---
+      // Присутствие окна программы (см. комментарий в createApp).
+      if (p === '/api/ui/hello' && req.method === 'POST') {
+        const b = await readBody(req);
+        uiTouch(b && b.id);
+        return sendJson(res, 200, { ok: true });
+      }
+      if (p === '/api/ui/ping' && req.method === 'POST') {
+        const b = await readBody(req);
+        uiTouch(b && b.id);
+        return sendJson(res, 200, { ok: true });
+      }
+      if (p === '/api/ui/bye' && req.method === 'POST') {
+        const b = await readBody(req);
+        if (b && b.id != null) uiClients.delete(String(b.id));
+        if (uiSeen && !uiClients.size) uiScheduleGone();
+        return sendJson(res, 200, { ok: true });
+      }
+      // Перезапуск сервера из UI (кнопка «Перезапустить сервер» в Настройках):
+      // отвечаем сразу, затем main() поднимает новый процесс и выходит.
+      if (p === '/api/server/restart' && req.method === 'POST') {
+        const canRestart = typeof o.onRestart === 'function';
+        sendJson(res, 200, { ok: true, restarting: canRestart });
+        if (canRestart) setTimeout(() => { try { o.onRestart(); } catch (e) { /* noop */ } }, 150);
+        return;
+      }
+      if (p === '/api/config' && req.method === 'GET') return sendJson(res, 200, config.data);
+      if (p === '/api/config' && req.method === 'POST') {
+        const patch = await readBody(req);
+        config.mergePatch(patch);
+        //  (6b): background нормализуем (клампы blur/opacity/strength,
+        // валидация цвета/градиента/имени картинки) — как overlay-настройки.
+        if (patch && patch.background !== undefined) {
+          config.set('background', bgLib.normalizeBackground(config.get('background')));
+        }
+        return sendJson(res, 200, { ok: true, background: config.get('background') });
+      }
+      // --- Маппер контроллеров/клавиш ---
+      // GET — таблица «действие -> клавиша/геймпад/оси» + каталог действий
+      // + handle-конфиги устройств (devices). POST — запись привязки
+      // {action, key?, modifiers?, gamepad?, threshold?, axes?, device?}
+      // (частично), {action, remove: true} — удалить, {reset: true} —
+      // сбросить привязки к дефолтам, {addDevice: {...}} — upsert устройства,
+      // {forgetDevice: handle} — забыть handle-конфиг. Хук игры читает
+      // таблицу через GET (hooks/mv/ot_hook.js).
+      if (p === '/api/mapper' && req.method === 'GET') {
+        return sendJson(res, 200, { actions: mapperLib.ACTIONS, mappings: mapper.all(), devices: mapper.devicesList() });
+      }
+      if (p === '/api/mapper' && req.method === 'POST') {
+        const b = await readBody(req);
+        try {
+          if (b && b.reset === true) {
+            mapper.reset();
+          } else if (b && b.forgetDevice !== undefined && b.forgetDevice !== null) {
+            mapper.forgetDevice(String(b.forgetDevice));
+          } else if (b && b.addDevice) {
+            mapper.addDevice(b.addDevice);
+          } else if (b && b.action) {
+            if (b.remove === true) mapper.remove(String(b.action));
+            else mapper.set(String(b.action), {
+              key: b.key, gamepad: b.gamepad, modifiers: b.modifiers,
+              axes: b.axes, threshold: b.threshold, device: b.device
+            });
+          } else {
+            return sendJson(res, 400, { error: 'нужен action (или reset: true, addDevice, forgetDevice)' });
+          }
+        } catch (e) {
+          return sendJson(res, 400, { error: String(e && e.message || e) });
+        }
+        return sendJson(res, 200, { actions: mapperLib.ACTIONS, mappings: mapper.all(), devices: mapper.devicesList() });
+      }
+      if (p === '/api/library' && req.method === 'GET') return sendJson(res, 200, library.list());
+      if (p === '/api/library' && req.method === 'POST') {
+        const b = await readBody(req);
+        if (typeof b.exe !== 'string' || !b.exe.trim()) return sendJson(res, 400, { error: 'нужен exe' });
+        // Дубликат: тот же exe уже в библиотеке (в т.ч. другой регистр/слэши)
+        // или похожее название в другом месте (возможно, другая версия).
+        // Молча не добавляем: отвечаем { duplicate:true, kind, existing,
+        // matches } — UI покажет окно «уже в библиотеке» с кнопками
+        // «Открыть в библиотеке» / «Добавить дубликат». Подтверждённый
+        // дубликат приходит с force:true — тогда создаётся новая запись.
+        const exeKey = b.exe.trim().toLowerCase().replace(/\//g, '\\');
+        const normExe = (x) => String(x || '').trim().toLowerCase().replace(/\//g, '\\');
+        const wantName = (typeof b.name === 'string' && b.name.trim()) ? b.name.trim() : '';
+        if (!b.force) {
+          const same = library.list().find(x => x && typeof x.exe === 'string' && normExe(x.exe) === exeKey) || null;
+          if (same) {
+            return sendJson(res, 200, { duplicate: true, kind: 'same-exe', existing: same, matches: [same] });
+          }
+          const nk = normGameTitle(wantName || require('./library').libraryDefaultName(b.exe.trim()));
+          const sims = [];
+          if (nk) {
+            for (const x of library.list()) {
+              if (!x || !x.name) continue;
+              if (normExe(x.exe) === exeKey) continue;
+              if (titleSimilar(nk, normGameTitle(x.name))) sims.push(x);
+              if (sims.length >= 8) break;
+            }
+          }
+          if (sims.length) {
+            return sendJson(res, 200, { duplicate: true, kind: 'similar', existing: sims[0], matches: sims });
+          }
+        }
+        // force=true и тот же exe уже есть — создаём новую запись-дубликат
+        // (старую не трогаем). force=true без дубля — обычное добавление.
+        const g = library.add({ name: b.name, exe: b.exe, engine: b.engine, cover: b.cover });
+        // Авто-обложка фоном (cover.* → Steam → локальный скан): ответ не ждём.
+        if (!g.cover) {
+          const t = setTimeout(() => { autoCoverForGame(g.id, g.name, g.exe).catch(() => {}); }, 30);
+          if (t.unref) t.unref();
+        }
+        // Файл запуска в папке игры (StartWithTool.bat, как у MTool): запускает
+        // сервер с --launch=<exe> → хук/кэш/шрифты/локаль/читы/фон/перевод грузятся
+        // автоматически, плюс открывается окно приложения на этой игре (?game=<id>).
+        try { launchLib.generateBat(g.exe, ROOT, bridgePort()); } catch (e) { /* папка read-only и т.п. */ }
+        // Сразу ставим хуки всех движков — перевод будет работать и при
+        // запуске игры напрямую (ярлык/exe), не только через программу.
+        try { installHooksForGame(g.exe); } catch (e) { /* не критично */ }
+        return sendJson(res, 200, g);
+      }
+      // --- drag&drop .exe — найти путь перетащенного файла ---
+      // Браузер не отдаёт полный путь File из drop (только name/size/lastModified
+      // и содержимое), поэтому сервер сам ищет exe на дисках по отпечатку:
+      // имя + размер + SHA-256 первых и последних 64 КБ + дата изменения.
+      // Поиск в 3 фазы: папки игр библиотеки → известные корни (libraryRoots,
+      // родители папок игр, Загрузки/Рабочий стол/Документы) → обзор всех дисков
+      // (BFS, включая C:, с пропуском системных каталогов). Асинхронно: раз в
+      // пачку каталогов отдаём event loop, чтобы сервер не замирал.
+      function headHashOf(file) {
+        try {
+          const st = fs.statSync(file);
+          if (!st.isFile() || st.size === 0) return '';
+          const len = Math.min(65536, st.size);
+          const buf = Buffer.alloc(len);
+          const fd = fs.openSync(file, 'r');
+          try {
+            fs.readSync(fd, buf, 0, len, 0);
+            return crypto.createHash('sha256').update(buf).digest('hex');
+          } finally { fs.closeSync(fd); }
+        } catch (e) { return ''; }
+      }
+      function tailHashOf(file, size) {
+        try {
+          const st = size || fs.statSync(file).size;
+          if (!st) return '';
+          const len = Math.min(65536, st);
+          const buf = Buffer.alloc(len);
+          const fd = fs.openSync(file, 'r');
+          try {
+            fs.readSync(fd, buf, 0, len, st - len);
+            return crypto.createHash('sha256').update(buf).digest('hex');
+          } finally { fs.closeSync(fd); }
+        } catch (e) { return ''; }
+      }
+      if (p === '/api/library/locate' && req.method === 'POST') {
+        const b = await readBody(req, 1024 * 1024);
+        const base = path.basename(String(b.name || '').replace(/\\/g, '/'));
+        const size = Number(b.size) || 0;
+        const headHash = String(b.headHash || '').toLowerCase();
+        const tailHash = String(b.tailHash || '').toLowerCase();
+        const lastMod = Number(b.lastModified) || 0;
+        if (!/\.exe$/i.test(base)) return sendJson(res, 400, { error: 'нужен .exe' });
+        const lbase = base.toLowerCase();
+        const stem = lbase.replace(/\.exe$/, '');       // «похожие» ищем по корню имени
+        // Системные/служебные каталоги — не обходим (иначе обзор диска
+        // утонет в Windows/Program Files и т.п.).
+        const SKIP = new Set(['$recycle.bin', 'system volume information', 'windows', 'windows.old',
+          'program files', 'program files (x86)', 'programdata', 'appdata', 'perflogs', 'recovery',
+          'msocache', 'node_modules', '.git', '$windows.~bt', '$windows.~ws', 'config.msi']);
+        // Приоритет совпадений: точный отпечаток → head-hash → размер+дата →
+        // размер → имя → похожее имя (MyGame_v2.exe и т.п.).
+        const ORDER = { perfect: 0, hash: 1, 'size+time': 2, size: 3, name: 4, similar: 5 };
+        const found = new Map();     // путь (lower) -> { path, kind }
+        const libExeSet = new Set(library.list().map(g => String(g.exe || '').toLowerCase()).filter(Boolean));
+        const consider = (full, forceKind) => {
+          const k = full.toLowerCase();
+          if (found.has(k)) return;
+          if (forceKind) { found.set(k, { path: full, kind: forceKind, inLib: libExeSet.has(k) }); return; }
+          let st; try { st = fs.statSync(full); } catch (e) { return; }
+          if (!st.isFile()) return;
+          let kind = 'name';
+          if (size && st.size === size) {
+            if (headHash && headHashOf(full) === headHash) {
+              const tailOk = !tailHash || tailHashOf(full, st.size) === tailHash;
+              const timeOk = !!lastMod && Math.abs(st.mtimeMs - lastMod) <= 2000;
+              kind = tailOk ? (timeOk ? 'perfect' : 'hash') : 'size';
+            } else {
+              kind = (lastMod && Math.abs(st.mtimeMs - lastMod) <= 2000) ? 'size+time' : 'size';
+            }
+          }
+          found.set(k, { path: full, kind, mtime: st.mtimeMs, inLib: libExeSet.has(k) });
+        };
+        const bestKind = () => {
+          let best = null;
+          for (const it of found.values()) if (best === null || ORDER[it.kind] < ORDER[best]) best = it.kind;
+          return best;
+        };
+        // Останавливаем поиск только на «perfect» (имя+размер+хэши головы/хвоста+
+        // дата изменения). Одного совпадения head/tail-хэша мало: у RPG Maker MV
+        // Game.exe одинаков у всех игр — такие «hash»-находки из фазы 1 не должны
+        // прекращать обзор дисков (иначе настоящий файл так и не найдётся).
+        // Сильная находка — ТОЛЬКО perfect-файл НЕ из библиотеки: если совпал
+        // файл, уже лежащий в библиотеке, поиск продолжается — пользователь
+        // мог перетащить копию из другого места, и приоритет должен быть у
+        // его файла (сортировка matches: сначала не-библиотечные).
+        const strongHit = () => {
+          for (const it of found.values()) if (it.kind === 'perfect' && !it.inLib) return true;
+          return false;
+        };
+        // BFS по каталогам с лимитами (глубина/время/записи); периодически
+        // отдаём event loop, чтобы сервер не замирал на время поиска.
+        const runBfs = async (roots, maxDepth, deadline, budget, similar) => {
+          let queue = roots.map(r => [r, 0]);
+          let i = 0;
+          while (queue.length) {
+            if (Date.now() > deadline || budget.left <= 0 || strongHit()) return;
+            const next = [];
+            for (const item of queue) {
+              const dir = item[0], depth = item[1];
+              if (Date.now() > deadline || budget.left <= 0 || strongHit()) return;
+              let ents; try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { continue; }
+              for (const e of ents) {
+                if (--budget.left <= 0) return;
+                const en = e.name.toLowerCase();
+                if (e.isDirectory()) {
+                  if (depth < maxDepth && !SKIP.has(en)) next.push([path.join(dir, e.name), depth + 1]);
+                  continue;
+                }
+                if (en === lbase) { consider(path.join(dir, e.name)); if (strongHit()) return; continue; }
+                // «Похожие по реальному названию»: то же имя с суффиксом/версией
+                // (MyGame.exe → MyGame_v1.2.exe) или наоборот.
+                if (similar && stem.length >= 3 && /\.exe$/i.test(en) && en.includes(stem)) {
+                  if (found.size < 400) consider(path.join(dir, e.name), 'similar');
+                }
+              }
+              if ((++i % 40) === 0) await new Promise(r => setImmediate(r));
+            }
+            queue = next;
+            await new Promise(r => setImmediate(r));
+          }
+        };
+        // Фаза 1 — папки игр библиотеки (точечно: только сам exe, без обхода).
+        for (const g of library.list()) {
+          if (!g.exe) continue;
+          try {
+            const cand = path.join(path.dirname(g.exe), base);
+            if (fs.existsSync(cand)) consider(cand);
+          } catch (e) { /* skip */ }
+        }
+        // --- известные корни: 2a (libraryRoots — глубоко) + 2b (прочие) ---
+        const runRootsDeep = async () => {
+          const roots0 = [];
+          const extra0 = config.get('libraryRoots');
+          if (Array.isArray(extra0)) for (const r of extra0) if (r) roots0.push(String(r));
+          const seen0 = new Set();
+          const uniq0 = roots0
+            .filter(r => { const k = String(r).toLowerCase(); if (!r || seen0.has(k)) return false; seen0.add(k); return true; })
+            .filter(r => { try { return fs.existsSync(r); } catch (e) { return false; } });
+          if (uniq0.length) await runBfs(uniq0, 14, Date.now() + 12000, { left: 3000000 }, true);
+        };
+        // Фаза 2b — прочие известные корни (папки над играми библиотеки,
+        // Downloads/Desktop/Documents) — быстро, неглубоко.
+        const runKnownRoots = async () => {
+          const roots = [];
+          const parents = new Set();
+          for (const g of library.list()) { if (g.exe) parents.add(path.dirname(path.dirname(g.exe))); }
+          roots.push(...parents);
+          const home = process.env.USERPROFILE || '';
+          for (const sub of ['Downloads', 'Desktop', 'Documents']) if (home) roots.push(path.join(home, sub));
+          const seenRoot = new Set();
+          const uniq = roots.filter(r => { const k = String(r).toLowerCase(); if (!r || seenRoot.has(k)) return false; seenRoot.add(k); return true; })
+            .filter(r => { try { return fs.existsSync(r); } catch (e) { return false; } });
+          await runBfs(uniq, 4, Date.now() + 3000, { left: 150000 }, false);
+        };
+        // Если в фазе 1 совпал файл ИЗ библиотеки (пользователь тащит копию) —
+        // сначала быстрый обход типовых мест (Desktop/Downloads/родители), и
+        // только потом глубокий обход libraryRoots; иначе — наоборот.
+        const hasInLibPerfect = () => {
+          for (const it of found.values()) if (it.kind === 'perfect' && it.inLib) return true;
+          return false;
+        };
+        const inlibFirst = hasInLibPerfect();
+        if (!strongHit() && inlibFirst) await runKnownRoots();
+        if (!strongHit()) await runRootsDeep();
+        if (!strongHit() && !inlibFirst) await runKnownRoots();
+        // Фаза 3 — обзор дисков (включая C:). Сначала диски, где уже лежат игры
+        // библиотеки (там вероятнее всего и новая игра), затем остальные.
+        if (!strongHit()) {
+          const drives = [];
+          for (let c = 65; c <= 90; c++) {
+            const dd = String.fromCharCode(c) + ':/';
+            try { if (fs.existsSync(dd)) drives.push(dd); } catch (e) { /* skip */ }
+          }
+          const libDrives = new Set();
+          for (const g of library.list()) {
+            if (g.exe) libDrives.add(String(g.exe).slice(0, 3).toUpperCase().replace('\\', '/'));
+          }
+          const first = drives.filter(dd => libDrives.has(dd));
+          const rest = drives.filter(dd => !libDrives.has(dd));
+          await runBfs(first, 10, Date.now() + 16000, { left: 1500000 }, true);
+          if (!strongHit() && rest.length) await runBfs(rest, 10, Date.now() + 12000, { left: 1000000 }, true);
+          // Доп. проход: файл мог оказаться глубже/на медленном диске — идём
+          // ещё раз с большей глубиной, пока не нашли точное совпадение.
+          if (!strongHit()) {
+            await runBfs(first.concat(rest), 12, Date.now() + 15000, { left: 1500000 }, true);
+          }
+        }
+        // Лучшая группа совпадений → до 20 штук (с признаком «уже в библиотеке»).
+        const all = Array.from(found.values());
+        const best = bestKind();
+        const sel = all.filter(it => it.kind === best);
+        sel.sort((x, y) => {
+          const ax = x.inLib ? 1 : 0, ay = y.inLib ? 1 : 0;
+          if (ax !== ay) return ax - ay;           // сначала файлы НЕ из библиотеки
+          const dx = Math.abs((x.mtime || 0) - lastMod), dy = Math.abs((y.mtime || 0) - lastMod);
+          if (dx !== dy) return dx - dy;
+          return x.path.localeCompare(y.path);
+        });
+        const matches = sel.slice(0, 20).map(it => ({
+          path: it.path,
+          game: path.basename(path.dirname(it.path)),
+          kind: it.kind,
+          inLibrary: libExeSet.has(it.path.toLowerCase())
+        }));
+        return sendJson(res, 200, { ok: true, name: base, size: size, kind: best, matches: matches });
+      }
+      // --- : нативный диалог выбора .exe (фолбэк для drag&drop) ---
+      // Браузер не знает путь файла — открываем OpenFileDialog через PowerShell
+      // (STA), возвращаем выбранный путь.
+      if (p === '/api/dialog/pick-exe' && req.method === 'POST') {
+        if (process.platform !== 'win32') return sendJson(res, 400, { error: 'только Windows' });
+        // Скрипт PowerShell: нативный диалог выбора .exe. Окно диалога
+        // поднимаем ПОВЕРХ всех окон (таймер → FindWindow → SetWindowPos
+        // TOPMOST); при вызове из фонового процесса Windows не даёт диалогу
+        // фокус, и он оказывается ПОД окном приложения — казалось, что кнопка
+        // «Выбрать .exe…» не работает. Файл пишем в temp с BOM (PS 5.1 читает
+        // -File как ANSI, без BOM кириллица в заголовке ломается).
+        const psPath = path.join(require('os').tmpdir(), 'ot-pick-exe.ps1');
+        try { fs.writeFileSync(psPath, '\ufeff' + OT_PICK_EXE_PS, 'utf8'); } catch (e) { /* используем старый */ }
+        const r = await new Promise((resolve) => {
+          try {
+            const ch = spawn('powershell.exe', ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', psPath], { windowsHide: true });
+            let out = '';
+            // Таймер-страховка снимается при завершении процесса: иначе он
+            // висит 180 с, держит дочерний процесс и не даёт event loop закрыться.
+            let timer = null;
+            const done = (v) => { if (timer) { clearTimeout(timer); timer = null; } resolve(v); };
+            ch.stdout.on('data', c => { out += c.toString('utf8'); });
+            ch.on('close', () => done(out.trim()));
+            ch.on('error', () => done(''));
+            timer = setTimeout(() => { try { ch.kill(); } catch (e) { /* noop */ } done(''); }, 180000);
+            if (timer.unref) timer.unref();
+          } catch (e) { resolve(''); }
+        });
+        const picked = String(r || '').trim();
+        if (!picked) return sendJson(res, 200, { ok: false, cancelled: true });
+        return sendJson(res, 200, { ok: true, path: picked });
+      }
+      if (p === '/api/library/remove' && req.method === 'POST') {
+        const b = await readBody(req);
+        return sendJson(res, 200, { ok: library.remove(b.id) });
+      }
+      // POST /api/library/update {id, patch:{...}} — правка записи игры:
+      // name/args/engine, per-game шрифт (fontFamily/fontScale 50..200),
+      // локаль (forceLocale: 'ja' | 'off' | 'default' = глобальная настройка).
+      if (p === '/api/library/update' && req.method === 'POST') {
+        const b = await readBody(req);
+        const g = library.get(String(b.id || ''));
+        if (!g) return sendJson(res, 404, { error: 'игра не найдена' });
+        const f = (b.patch && typeof b.patch === 'object') ? b.patch : {};
+        // ВАЖНО: сначала проверяем значения, потом применяем. Иначе при 400
+        // (неверный fontScale/forceLocale) часть полей (name/args/engine/…)
+        // уже изменена в памяти и уедет в библиотеку при следующем save().
+        let scaleVal;
+        if ('fontScale' in f) {
+          if (f.fontScale === '' || f.fontScale === null) scaleVal = null;
+          else {
+            const n = parseInt(f.fontScale, 10);
+            if (!(n >= 50 && n <= 200)) return sendJson(res, 400, { error: 'fontScale должен быть 50..200' });
+            scaleVal = n;
+          }
+        }
+        let localeVal;
+        if ('forceLocale' in f) {
+          if (f.forceLocale === null || f.forceLocale === undefined || f.forceLocale === 'default') localeVal = undefined;
+          else if (f.forceLocale === 'ja') localeVal = 'ja';
+          else if (f.forceLocale === 'off' || f.forceLocale === '') localeVal = '';
+          else return sendJson(res, 400, { error: 'forceLocale: ja | off | default' });
+        }
+        for (const k of ['name', 'args', 'engine']) {
+          if (typeof f[k] === 'string') g[k] = f[k].trim();
+        }
+        if ('fontFamily' in f) {
+          const v = String(f.fontFamily || '').trim();
+          if (v) g.fontFamily = v; else delete g.fontFamily;
+        }
+        if ('fontScale' in f) {
+          if (scaleVal === null) delete g.fontScale; else g.fontScale = scaleVal;
+        }
+        if ('forceLocale' in f) {
+          if (localeVal === undefined) delete g.forceLocale; else g.forceLocale = localeVal;
+        }
+        library.update(g.id, {}); // запись уже изменена — update() сохраняет файл
+        return sendJson(res, 200, { ok: true, game: g });
+      }
+      // --- Обложки игр ---
+      // POST /api/library/cover {id, cover} — сохранить обложку в запись:
+      // data URL из браузера (file input -> base64) или путь к файлу.
+      if (p === '/api/library/cover' && req.method === 'POST') {
+        // Обложка из браузера — base64 data URL: 3 МБ картинки = ~4 МБ JSON,
+        // дефолтный лимит readBody (4 МБ) рвал запрос. Для cover — 16 МБ и
+        // понятный 413 при переполнении (остальные API не трогаем).
+        let b;
+        try {
+          b = await readBody(req, 16 * 1024 * 1024, { strict: true });
+        } catch (e) {
+          if (e && e.code === 'too_large') {
+            return sendJson(res, 413, { error: 'обложка слишком большая: тело запроса больше 16 МБ (уменьшите файл)' });
+          }
+          throw e;
+        }
+        if (!b.id || !b.cover) return sendJson(res, 400, { error: 'нужны id и cover' });
+        const g = library.update(b.id, { cover: String(b.cover) });
+        if (!g) return sendJson(res, 404, { error: 'игра не найдена' });
+        return sendJson(res, 200, { ok: true, id: g.id });
+      }
+      // GET /api/cover/search?q=... — поиск обложек в Steam Store (публичный
+      // JSON-поиск без ключа): [{id, name, img}], img — только steamstatic.
+      if (p === '/api/cover/search' && req.method === 'GET') {
+        const q = String(u.searchParams.get('q') || '').trim();
+        if (!q) return sendJson(res, 400, { error: 'нужен запрос q' });
+        const url = 'https://store.steampowered.com/api/storesearch/?term=' +
+          encodeURIComponent(q) + '&l=english&cc=US';
+        try {
+          const r = await fetchImpl(url);
+          if (!r.ok) return sendJson(res, 502, { error: 'steam: HTTP ' + r.status, items: [] });
+          const j = await r.json();
+          const items = (Array.isArray(j.items) ? j.items : []).slice(0, 12).map(it => ({
+            id: it.id,
+            name: String(it.name || ''),
+            img: /^https:\/\/[a-z0-9.-]+\.steamstatic\.com\//i.test(String(it.tiny_image || '')) ? String(it.tiny_image) : ''
+          })).filter(x => x.img);
+          return sendJson(res, 200, { ok: true, items: items });
+        } catch (e) {
+          return sendJson(res, 502, { error: 'поиск обложек недоступен: ' + String(e && e.message || e), items: [] });
+        }
+      }
+      // POST /api/library/cover-url {id, url} — скачать обложку по ссылке
+      // (только https и домены Steam CDN), проверить magic bytes и сохранить
+      // как data URL в записи игры.
+      if (p === '/api/library/cover-url' && req.method === 'POST') {
+        const b = await readBody(req);
+        const g = library.get(String(b.id || ''));
+        if (!g) return sendJson(res, 404, { error: 'игра не найдена' });
+        const src = String(b.url || '');
+        let host = '';
+        try {
+          const pu = new URL(src);
+          if (pu.protocol !== 'https:') return sendJson(res, 400, { error: 'только https-ссылка' });
+          host = pu.hostname.toLowerCase();
+        } catch (e) { return sendJson(res, 400, { error: 'некорректный URL' }); }
+        if (!/(^|\.)steamstatic\.com$/.test(host) && !/(^|\.)akamaihd\.net$/.test(host)) {
+          return sendJson(res, 400, { error: 'хост не разрешён' });
+        }
+        try {
+          const r = await fetchImpl(src);
+          if (!r.ok) return sendJson(res, 502, { error: 'HTTP ' + r.status });
+          const ab = await r.arrayBuffer();
+          if (ab.byteLength > 3 * 1024 * 1024) return sendJson(res, 400, { error: 'картинка больше 3 МБ' });
+          const buf = Buffer.from(ab);
+          const mime = coversLib.sniffMime ? coversLib.sniffMime(buf) : null;
+          if (!mime) return sendJson(res, 400, { error: 'не изображение' });
+          library.update(g.id, { cover: 'data:' + mime + ';base64,' + buf.toString('base64') });
+          return sendJson(res, 200, { ok: true, id: g.id });
+        } catch (e) {
+          return sendJson(res, 502, { error: 'скачать не удалось: ' + String(e && e.message || e) });
+        }
+      }
+      // GET /api/cover?id=... (или ?gameExe=...) — байты обложки для
+      // <img> в таблице Библиотеки: record.cover (data URL или путь),
+      // иначе авто-подстановка cover.* из папки игры / games/<name>/.
+      // 404, если обложки нет — UI покажет прочерк.
+      if (p === '/api/cover' && req.method === 'GET') {
+        let rec = library.get(u.searchParams.get('id') || '');
+        if (!rec) {
+          const exe = u.searchParams.get('gameExe') || u.searchParams.get('exe') || '';
+          if (exe) rec = library.list().find(g => g.exe === exe) || null;
+        }
+        if (!rec) return sendJson(res, 404, { error: 'игра не найдена' });
+        let buf = null;
+        const cov = rec.cover ? String(rec.cover) : '';
+        // 1) record.cover: data:image/...;base64 (только image!)
+        //    ИЛИ файл ВНУТРИ папки игры (не произвольный путь с диска).
+        if (cov.indexOf('data:') === 0) {
+          const m = cov.match(/^data:(image\/[a-z0-9.+-]+)?[^;]*;base64,([\s\S]+)$/i);
+          if (m) buf = Buffer.from(m[2], 'base64');
+        } else if (cov) {
+          try {
+            const root = path.resolve(path.dirname(String(rec.exe || '')));
+            const resolved = path.resolve(cov);
+            const inside = isInsideDir(root, resolved);
+            if (inside) {
+              const st = fs.statSync(resolved);
+              if (st.isFile() && st.size <= 5 * 1024 * 1024) buf = fs.readFileSync(resolved);
+            }
+          } catch (e) { buf = null; }
+        }
+        // 2) Обложки нет — авто-подстановка cover.* (аналог
+        //    autoSearchCoverForNewGame, но из локальных папок).
+        if (!buf) {
+          const found = coversLib.findCoverDataUrl(rec, ROOT);
+          if (found) {
+            const m2 = found.dataUrl.match(/^data:[^,]*;base64,([\s\S]+)$/);
+            if (m2) buf = Buffer.from(m2[1], 'base64');
+          }
+        }
+        if (!buf || !buf.length) return sendJson(res, 404, { error: 'обложка не найдена' });
+        // MIME — только по magic bytes: data:text/html или svg из
+        // data-URL не исполнятся на origin приложения (stored XSS).
+        const mime = coversLib.sniffMime ? coversLib.sniffMime(buf) : null;
+        if (!mime) return sendJson(res, 404, { error: 'обложка не распознана как изображение' });
+        res.writeHead(200, {
+          'Content-Type': mime,
+          'Content-Length': buf.length,
+          'X-Content-Type-Options': 'nosniff',
+          'Cache-Control': 'no-store' // обложку обновили — показываем сразу
+        });
+        return res.end(buf);
+      }
+      // --- BGM-плеер ---
+      // GET /api/bgm/list?gameExe=... — скан папки игры на ogg/mp3/wav.
+      if (p === '/api/bgm/list' && req.method === 'GET') {
+        const exe = u.searchParams.get('gameExe') || u.searchParams.get('exe') || '';
+        if (!exe) return sendJson(res, 400, { error: 'нужен gameExe' });
+        // сканируем только игры из библиотеки — иначе любой
+        // путь на диске превращался в «плейлист» (утечка имён файлов).
+        if (!library.list().some(g => g.exe === exe)) return sendJson(res, 404, { error: 'игра не в библиотеке' });
+        const tracks = bgmLib.scanGameAudio(exe).map(t => ({
+          name: t.name, rel: t.rel, size: t.size, mime: t.mime,
+          url: '/api/bgm/file?gameExe=' + encodeURIComponent(exe) + '&rel=' + encodeURIComponent(t.rel)
+        }));
+        // Пользовательские треки (data/bgm/, POST /api/bgm/upload) — в конец
+        // плейлиста любой игры.
+        try {
+          const userDir = dataSubDir('bgm');
+          const userTracks = [];
+          for (const f of fs.readdirSync(userDir)) {
+            const mime = bgmLib.AUDIO_EXT[path.extname(f).toLowerCase()];
+            if (!mime) continue;
+            let size = 0;
+            try { size = fs.statSync(path.join(userDir, f)).size; } catch (e) { continue; }
+            userTracks.push({
+              name: f, rel: 'user:' + f, size: size, mime: mime, user: true,
+              url: '/api/bgm/user?name=' + encodeURIComponent(f)
+            });
+          }
+          userTracks.sort((a, b) => a.name.localeCompare(b.name));
+          for (const t of userTracks) tracks.push(t);
+        } catch (e) { /* каталога data/bgm ещё нет */ }
+        return sendJson(res, 200, { gameExe: exe, count: tracks.length, tracks });
+      }
+      // GET /api/bgm/file?gameExe=...&rel=... — стрим трека в <audio>.
+      // Поддерживает Range (перемотка в плеере).
+      if (p === '/api/bgm/file' && req.method === 'GET') {
+        const exe = u.searchParams.get('gameExe') || u.searchParams.get('exe') || '';
+        const rel = u.searchParams.get('rel') || u.searchParams.get('f') || '';
+        // только игры из библиотеки (плюс resolveTrack ниже
+        // проверяет расширение и границы папки игры).
+        if (!exe || !library.list().some(g => g.exe === exe)) return sendJson(res, 404, { error: 'игра не в библиотеке' });
+        const full = (exe && rel) ? bgmLib.resolveTrack(exe, rel) : null;
+        if (!full) return sendJson(res, 404, { error: 'трек не найден' });
+        // Файл мог исчезнуть/быть заменён каталогом между resolveTrack и stat —
+        // не 500, а честный 404.
+        let stat = null;
+        try { stat = fs.statSync(full); } catch (e) { stat = null; }
+        if (!stat || !stat.isFile()) return sendJson(res, 404, { error: 'трек не найден' });
+        const mime = bgmLib.AUDIO_EXT[path.extname(full).toLowerCase()] || 'application/octet-stream';
+        const range = req.headers.range;
+        const m = range && /^bytes=(\d*)-(\d*)$/.exec(String(range));
+        // Стрим с обработчиком ошибок: файл мог исчезнуть/быть
+        // заблокирован между statSync и открытием — иначе unhandled 'error'
+        // роняет весь Node-процесс (вместе с хуками запущенных игр).
+        const streamOut = (opts, status, headers) => {
+          const st = fs.createReadStream(full, opts);
+          st.on('error', () => { try { res.destroy(); } catch (e) { /* noop */ } });
+          res.on('close', () => { try { st.destroy(); } catch (e) { /* noop */ } });
+          res.writeHead(status, headers);
+          return st.pipe(res);
+        };
+        if (m) {
+          let start = m[1] === '' ? null : parseInt(m[1], 10);
+          let end = m[2] === '' ? null : parseInt(m[2], 10);
+          if (start === null) { start = Math.max(0, stat.size - (end || 0)); end = stat.size - 1; } // suffix-range
+          else if (end === null || end >= stat.size) end = stat.size - 1;
+          if (start <= end && start < stat.size) {
+            return streamOut({ start: start, end: end }, 206, {
+              'Content-Type': mime,
+              'Content-Length': end - start + 1,
+              'Content-Range': 'bytes ' + start + '-' + end + '/' + stat.size,
+              'Accept-Ranges': 'bytes'
+            });
+          }
+          res.writeHead(416, { 'Content-Range': 'bytes */' + stat.size });
+          return res.end();
+        }
+        return streamOut({}, 200, { 'Content-Type': mime, 'Content-Length': stat.size, 'Accept-Ranges': 'bytes' });
+      }
+      // POST /api/bgm/upload {name, data} — загрузить свой трек в data/bgm/
+      // (ogg/mp3/wav, ≤ 25 МБ; data URL или чистый base64). Трек попадает в
+      // плейлист любой игры.
+      if (p === '/api/bgm/upload' && req.method === 'POST') {
+        const b = await readBody(req, 36 * 1024 * 1024);
+        const rawName = path.basename(String(b.name || 'track.bin'));
+        const ext = path.extname(rawName).toLowerCase();
+        if (!bgmLib.AUDIO_EXT[ext]) return sendJson(res, 400, { error: 'поддерживаются ogg, mp3, wav' });
+        const data = String(b.data || '');
+        const m = data.match(/^data:[^;]+;base64,([\s\S]+)$/);
+        let buf = null;
+        try { buf = Buffer.from(m ? m[1] : data, 'base64'); } catch (e) { buf = null; }
+        if (!buf || !buf.length) return sendJson(res, 400, { error: 'пустой файл' });
+        if (buf.length > 25 * 1024 * 1024) return sendJson(res, 400, { error: 'файл больше 25 МБ' });
+        const head4 = buf.slice(0, 4).toString('latin1');
+        const okMagic = (ext === '.ogg' && head4 === 'OggS') ||
+          (ext === '.wav' && head4 === 'RIFF') ||
+          (ext === '.mp3' && (buf.slice(0, 3).toString('latin1') === 'ID3' || (buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0)));
+        if (!okMagic) return sendJson(res, 400, { error: 'файл не похож на ' + ext.slice(1) + '-аудио' });
+        const safe = (rawName.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').slice(0, 120)) || ('track' + ext);
+        const dir = dataSubDir('bgm');
+        fs.mkdirSync(dir, { recursive: true });
+        let finalName = safe;
+        for (let n = 2; fs.existsSync(path.join(dir, finalName)); n++) {
+          finalName = safe.slice(0, safe.length - ext.length) + ' (' + n + ')' + ext;
+        }
+        fs.writeFileSync(path.join(dir, finalName), buf);
+        return sendJson(res, 200, { ok: true, name: finalName, size: buf.length, url: '/api/bgm/user?name=' + encodeURIComponent(finalName) });
+      }
+      // GET /api/bgm/user?name= — стрим пользовательского трека из data/bgm/
+      // (Range поддерживается; из параметра берётся только basename).
+      if (p === '/api/bgm/user' && req.method === 'GET') {
+        const nm = path.basename(String(u.searchParams.get('name') || ''));
+        const ext = path.extname(nm).toLowerCase();
+        const mime = bgmLib.AUDIO_EXT[ext];
+        const full = (nm && mime) ? path.join(dataSubDir('bgm'), nm) : '';
+        if (!full) return sendJson(res, 404, { error: 'трек не найден' });
+        let stat = null;
+        try { stat = fs.statSync(full); } catch (e) { stat = null; }
+        if (!stat || !stat.isFile()) return sendJson(res, 404, { error: 'трек не найден' });
+        const range = req.headers.range;
+        const rm = range && /^bytes=(\d*)-(\d*)$/.exec(String(range));
+        const streamOut = (o2, status, headers) => {
+          const st = fs.createReadStream(full, o2);
+          st.on('error', () => { try { res.destroy(); } catch (e) { /* noop */ } });
+          res.on('close', () => { try { st.destroy(); } catch (e) { /* noop */ } });
+          res.writeHead(status, headers);
+          return st.pipe(res);
+        };
+        if (rm) {
+          let start = rm[1] === '' ? null : parseInt(rm[1], 10);
+          let end = rm[2] === '' ? null : parseInt(rm[2], 10);
+          if (start === null) { start = Math.max(0, stat.size - (end || 0)); end = stat.size - 1; }
+          else if (end === null || end >= stat.size) end = stat.size - 1;
+          if (start <= end && start < stat.size) {
+            return streamOut({ start: start, end: end }, 206, {
+              'Content-Type': mime, 'Content-Length': end - start + 1,
+              'Content-Range': 'bytes ' + start + '-' + end + '/' + stat.size,
+              'Accept-Ranges': 'bytes'
+            });
+          }
+          res.writeHead(416, { 'Content-Range': 'bytes */' + stat.size });
+          return res.end();
+        }
+        return streamOut({}, 200, { 'Content-Type': mime, 'Content-Length': stat.size, 'Accept-Ranges': 'bytes' });
+      }
+      // POST /api/godot/build {id|gameExe, entry, limit?, from?, to?} —
+      // сборка ot-tr/patch.pck (tools/godot-patch-build.js) из UI: полный
+      // репак пака игры с переведённым текстовым ресурсом. /api/launch сам
+      // добавит --main-pack, когда patch.pck существует.
+      if (p === '/api/godot/build' && req.method === 'POST') {
+        const b = await readBody(req);
+        let exe = String(b.gameExe || b.exe || '');
+        if (!exe && b.id) { const g = library.get(String(b.id)); if (g) exe = g.exe; }
+        if (!exe) return sendJson(res, 400, { error: 'нужен exe или id' });
+        if (!fs.existsSync(exe)) return sendJson(res, 404, { error: 'exe не найден: ' + exe });
+        const entry = String(b.entry || '').trim();
+        if (!entry) return sendJson(res, 400, { error: 'нужен ресурс перевода (entry), например InternalTranslations/ja.po' });
+        const limit = Math.max(1, Math.min(5000, parseInt(b.limit, 10) || 200));
+        const args = [path.join(ROOT, 'tools', 'godot-patch-build.js'),
+          '--exe', exe, '--entry', entry, '--limit', String(limit)];
+        if (b.from) args.push('--from', String(b.from));
+        if (b.to) args.push('--to', String(b.to));
+        const r = await new Promise((resolve) => {
+          try {
+            const ch = spawn(process.execPath, args, { windowsHide: true, cwd: ROOT });
+            let out = '', err = '';
+            // Таймер-страховка снимается при завершении сборки: иначе висит
+            // 180 с после ответа и держит event loop (сервер/тесты не выходят).
+            let timer = null;
+            const done = (v) => { if (timer) { clearTimeout(timer); timer = null; } resolve(v); };
+            ch.stdout.on('data', c => { out += c.toString('utf8'); if (out.length > 60000) out = out.slice(-60000); });
+            ch.stderr.on('data', c => { err += c.toString('utf8'); if (err.length > 20000) err = err.slice(-20000); });
+            ch.on('error', (e) => done({ code: -1, out: out, err: String(e && e.message || e) }));
+            ch.on('close', (code) => done({ code: code, out: out, err: err }));
+            timer = setTimeout(() => { try { ch.kill(); } catch (e) { /* noop */ } done({ code: -2, out: out, err: err + '\nтаймаут сборки (180 с)' }); }, 180000);
+            if (timer.unref) timer.unref();
+          } catch (e) { resolve({ code: -1, out: '', err: String(e && e.message || e) }); }
+        });
+        const ok = r.code === 0;
+        return sendJson(res, 200, { ok: ok, code: r.code, out: String(r.out || '').slice(-4000), err: String(r.err || '').slice(-2000) });
+      }
+      if (p === '/api/launch' && req.method === 'POST') {
+        const b = await readBody(req);
+        let exe = typeof b.exe === 'string' ? b.exe : '';
+        if (!exe && b.id) { const g = library.get(String(b.id)); if (g) exe = g.exe; }
+        if (!exe) return sendJson(res, 400, { error: 'нужен exe или id' });
+        if (!fs.existsSync(exe)) return sendJson(res, 404, { error: 'exe не найден: ' + exe });
+        // Фактический порт прослушивания (сервер может жить не на 37883).
+        const port = bridgePort();
+        // Обратная совместимость: хуки Ren'Py / MV-MZ / NW.js + авто-импорт документа
+        let hooked = false;
+        try { hooked = !!launchLib.installMvHook(exe, ROOT); } catch (e) { /* не MV/MZ */ }
+        let fontEngine = hooked ? 'mv' : null;
+        if (!hooked) { try { if (launchLib.installRenpyHook(exe, ROOT)) fontEngine = 'renpy'; } catch (e) { /* не renpy */ } }
+        if (!hooked) { try { launchLib.installNwHook(exe, ROOT); } catch (e) { /* не nw */ } }
+        // ВАЖНО: не перезаписываем `hooked` результатом Unity-хука — ниже
+        // `engineKind = hooked ? 'mv' : ''`, и Unity Mono получал метку 'mv'
+        // (в env процесса игры уходили чужие OT_FORCE_LOCALE/LANG).
+        if (!hooked) { try { launchLib.installUnityHook(exe, ROOT); } catch (e) { /* не unity mono */ } }
+        // Unity IL2CPP: MelonLoader-рантайм + прокси + мод + диагностика.
+        // Вызывается после unity-хука (обе ветки launch).
+        let il2cppHook = null;
+        try { il2cppHook = launchLib.installIl2CppHook(exe, ROOT); } catch (e) { /* не unity il2cpp */ }
+        // Wolf RPG: серверный хук (рабочий каталог ot-tr/wolf/ + маркер).
+        try { launchLib.installWolfHook(exe, ROOT); } catch (e) { /* не wolf */ }
+        // KiriKiri/KAG3: init-хуки addAutoPath("ot-tr/") — loose-перевод
+        // (ot-tr/scenario/*.ks из xp3-архивов) монтируется при запуске.
+        try { launchLib.installKrkrHook(exe, ROOT); } catch (e) { /* не krkr */ }
+        // Язык игры (per-game override fromLang) определяем ДО импорта документа:
+        // иначе записи кэша из ManualTransFile получают дефолтный from, а живой
+        // перевод идёт с record.fromLang и промахивается мимо кэша (hit.from!==from).
+        const gameRec = (b.id ? library.get(String(b.id)) : null) || library.list().find(g => g.exe === exe) || null;
+        if (gameRec) { try { ensureGameLang(gameRec); } catch (e) { /* не критично */ } }
+        try { launchLib.importTrsDocForGame(exe, trs, resolveFromLang(exe), config.get('toLang')); } catch (e) { /* без документа */ }
+        try { launchLib.backupSaves(exe, ROOT); } catch (e) { /* без сейвов */ }
+        try { launchLib.generateBat(exe, ROOT, port); } catch (e) { /* папка игры может быть на read-only диске */ }
+        // RGSS-игры запускаются через плеер mkxp-z с нашим postload-хуком
+        let launchExe = exe;
+        let launchArgs = typeof b.args === 'string' ? b.args : '';
+        let launchCwd = null;
+        let launchGameExe = null;
+        // : тип движка для env локали ('mv' покрывает и MZ —
+        // installMvHook понимает обе раскладки).
+        let engineKind = hooked ? 'mv' : '';
+        try {
+          const rgss = launchLib.installRgssHook(exe, ROOT);
+          if (rgss) {
+            fontEngine = 'rgss';
+            engineKind = 'rgss';
+            const mk = launchLib.findMkxp(ROOT);
+            // mkxp-z берёт конфиг из каталога своего exe (мерженый конфиг
+            // пишет installRgssHook) — позиционный аргумент не нужен.
+            // gameExeOverride — путь к игровому Game.exe (ключ кэша).
+            if (mk) { launchExe = mk; launchArgs = ''; launchCwd = rgss.gameRoot; launchGameExe = exe; }
+          }
+        } catch (e) { /* не RGSS */ }
+        // : env эмуляции локали (OT_FORCE_LOCALE + LANG) —
+        // per-engine, per-game override forceLocale в библиотеке.
+        // (gameRec и ensureGameLang уже выполнены выше — до импорта документа.)
+        const localeEnv = localeLib.localeEnvForGame(engineKind, gameRec, config);
+        // : шрифты per-engine (кириллические глифы в JA-играх)
+        // + размер/семейство. После хуков: для RGSS мержим
+        // fontSub/solidFonts/fontScale в уже написанный installRgssHook
+        // mkxp.json. Семейство/размер — resolveFontConfig (глобальный
+        // config.font + per-game override в записи библиотеки).
+        // Никогда не бросает.
+        const fontCfg = fontsLib.resolveFontConfig(config, gameRec);
+        try { fontsLib.installFontPack(exe, ROOT, fontEngine, fontCfg); } catch (e) { /* шрифты — опция */ }
+        // Godot: patch-pck overlay — если в папке игры
+        // лежит ot-tr/patch.pck, добавляем --main-pack к аргументам
+        // запуска (только для godot-игр: launchExe не подменён mkxp-z).
+        if (launchExe === exe) {
+          try { launchArgs += launchLib.godotMainPackArgs(exe); } catch (e) { /* не godot */ }
+          // UE: patch-pak overlay — копия ot-tr/ue/patch.pak
+          // в Content/Paks как OpenTranslator_1_P.pak (side-effect, аргументы '').
+          try { launchArgs += launchLib.uePatchArgs(exe); } catch (e) { /* не UE */ }
+        }
+        // Конфликт стороннего плагина перевода (аналог conflictTrsPlugin*):
+        // MV/NW-игры содержат js/plugins/mtool_translator.js, MToolTranslator,
+        // JtJsonTranslationManager или www/translations.json — такой текст
+        // подменяется поверх перевода OpenTranslator. Сообщаем в UI.
+        const launchWarnings = [];
+        try {
+          const webDirs = [path.join(path.dirname(exe), 'www'), path.dirname(exe)];
+          for (const wd of webDirs) {
+            let ents = [];
+            try { ents = fs.readdirSync(path.join(wd, 'js', 'plugins')); } catch (e) { ents = []; }
+            for (const f of ents) {
+              if (/\.js$/i.test(f) && /mtool.?translator|jtjsontranslationmanager/i.test(f)) {
+                launchWarnings.push('Сторонний плагин перевода «' + f + '» в js/plugins — он заменяет текст поверх OpenTranslator.');
+              }
+            }
+            try {
+              if (fs.existsSync(path.join(wd, 'translations.json'))) {
+                launchWarnings.push('В игре есть www/translations.json (плагин JtJsonTranslationManager) — текст подменяется до нашего хука.');
+              }
+            } catch (e) { /* нет файла */ }
+          }
+        } catch (e) { /* папок нет */ }
+        // Unity IL2CPP: диагностика установки MelonLoader-хука в ответе API
+        // (UI показывает предупреждения; /api/launch вызывают и живые тесты).
+        if (il2cppHook) {
+          if (il2cppHook.proxyBlocked) {
+            launchWarnings.push('Unity IL2CPP: winhttp.dll и version.dll уже заняты чужими файлами — прокси MelonLoader не установлен, хук не загрузится.');
+          } else if (!il2cppHook.proxy) {
+            launchWarnings.push('Unity IL2CPP: прокси winhttp.dll отсутствует в hooks/unity/melonloader — хук не загрузится.');
+          }
+          if (!il2cppHook.mlRuntimeOk) launchWarnings.push('Unity IL2CPP: рантайм MelonLoader (MelonLoader/net6/MelonLoader.dll) отсутствует в hooks/unity/melonloader.');
+          if (!il2cppHook.modInstalled) launchWarnings.push('Unity IL2CPP: мод Mods/OtHook.dll отсутствует в hooks/unity/melonloader.');
+          if (!il2cppHook.dotnet6) launchWarnings.push('Unity IL2CPP: не найден .NET 6 Runtime (нужен для CoreCLR-хоста MelonLoader).');
+        }
+        const pid = launchLib.launchGame(launchExe, launchArgs, launchCwd, launchGameExe,
+          Object.assign({
+            OT_BRIDGE: 'http://127.0.0.1:' + port,
+            OT_OVERLAY: '1',
+            // : масштаб шрифта (%) — MV-хук масштабирует
+            // Bitmap.prototype.fontSize (hooks/mv/ot_hook.js); RGSS/Ren'Py
+            // получают масштаб через файлы шва (mkxp.json / ot_font.rpy).
+            OT_FONT_SCALE: String(fontCfg.fontScale),
+            // : путь к файлу читов (data/cheats/<sha1(exe)>.json) —
+            // хук игры читает его при boot и перепроверяет раз в 2 с.
+            OT_CHEAT_FILE: cheats.fileFor(exe)
+          }, bgLib.backgroundEnv(config, dataRoot, port), localeEnv));
+        launchedGames.push({ pid: pid, name: (gameRec && gameRec.name) || '', exe: exe, at: Date.now() });
+        while (launchedGames.length > 20) launchedGames.shift();
+        // Диагностика IL2CPP-хука для UI/тестов: первый запуск игры с хуком
+        // генерирует Il2CppAssemblies (20–120 с), только потом идёт hello.
+        const il2cppResp = il2cppHook ? {
+          proxy: il2cppHook.proxyKind || null,
+          proxyBlocked: il2cppHook.proxyBlocked || null,
+          modInstalled: !!il2cppHook.modInstalled,
+          assembliesCached: !!il2cppHook.assembliesCached,
+          firstRun: !il2cppHook.assembliesCached,
+          cpp2il: !!il2cppHook.cpp2ilPresent,
+          dotnet6: !!il2cppHook.dotnet6,
+        } : null;
+        // История запусков: отметка времени для сортировки «По недавним запускам».
+        if (gameRec) { try { library.update(gameRec.id, { lastLaunch: Date.now() }); } catch (e) { /* noop */ } }
+        return sendJson(res, 200, { ok: true, pid: pid, warnings: launchWarnings, il2cpp: il2cppResp });
+      }
+      // --- Пакетный перевод: очередь + статус ---
+      if (p === '/api/batch/start' && req.method === 'POST') {
+        const b = await readBody(req);
+        const games = Array.isArray(b.games) ? b.games : [];
+        if (!games.length) return sendJson(res, 400, { error: 'нужен список games: [exe...]' });
+        const opts = {};
+        if (b.launch !== undefined) opts.launch = !!b.launch;
+        // Числовые опции: NaN/отрицательные не должны уходить в BatchRunner
+        // (limit=-5 резал slice с хвоста, NaN отключал потолок строк).
+        const numOpt = (v, min, max) => {
+          const n = Math.floor(Number(v));
+          if (!Number.isFinite(n) || n < min) return undefined;
+          return max != null && n > max ? max : n;
+        };
+        if (b.limit !== undefined) { const n = numOpt(b.limit, 1, 100000); if (n !== undefined) opts.limit = n; }
+        if (b.maxStrings !== undefined) { const n = numOpt(b.maxStrings, 1, 1000000); if (n !== undefined) opts.maxStrings = n; }
+        if (b.helloTimeoutMs !== undefined) { const n = numOpt(b.helloTimeoutMs, 0, 600000); if (n !== undefined) opts.helloTimeoutMs = n; }
+        if (b.concurrency !== undefined) { const n = numOpt(b.concurrency, 1, 64); if (n !== undefined) opts.concurrency = n; }
+        return sendJson(res, 200, batch.enqueue(games, opts));
+      }
+      if (p === '/api/batch/status' && req.method === 'GET') {
+        return sendJson(res, 200, batch.status());
+      }
+      if (p === '/api/session' && req.method === 'GET') return sendJson(res, 200, session.status());
+      if (p === '/api/session' && req.method === 'POST') {
+        const b = await readBody(req);
+        return sendJson(res, 200, b.action === 'stop' ? session.stop() : session.start());
+      }
+      // --- Оверлей-«плашка» ---
+      // Хук игры шлёт последнюю переведённую строку сюда (env OT_OVERLAY=1),
+      // оверлей-окно public/overlay.html опрашивает /api/overlay/last.
+      // См. hooks/overlay/README.md — стратегия выбора вариантов A/B.
+      if (p === '/api/overlay/push' && req.method === 'POST') {
+        const b = await readBody(req);
+        const ok = overlay.push(b.text, b.gameExe);
+        return sendJson(res, 200, { ok: ok, count: overlay.count });
+      }
+      if (p === '/api/overlay/last' && req.method === 'GET') {
+        return sendJson(res, 200, overlay.get());
+      }
+      if (p === '/api/overlay/clear' && req.method === 'POST') {
+        overlay.clear();
+        return sendJson(res, 200, { ok: true });
+      }
+      // : видимость плашки — действие маппера overlay-toggle
+      // (хук MV шлёт POST /api/overlay/toggle); overlay.html опрашивает
+      // состояние и прячет/показывает плашку.
+      if (p === '/api/overlay/toggle' && req.method === 'POST') {
+        return sendJson(res, 200, { ok: true, visible: overlay.toggle() });
+      }
+      if (p === '/api/overlay/state' && req.method === 'GET') {
+        return sendJson(res, 200, { visible: overlay.visible !== false });
+      }
+      // : настройки оверлея (позиция/прозрачность/шрифт) — overlay.html
+      // читает их и применяет на лету; UI-карточка «Оверлей» в Настройках
+      // пишет их через POST /api/config {overlay:{...}}.
+      if (p === '/api/overlay/settings' && req.method === 'GET') {
+        const o = config.get('overlay') || {};
+        return sendJson(res, 200, {
+          position: o.position === 'top' || o.position === 'center' ? o.position : 'bottom',
+          opacity: Math.max(0, Math.min(100, parseInt(o.opacity, 10) || 0)),
+          fontSize: Math.max(8, Math.min(72, parseInt(o.fontSize, 10) || 16))
+        });
+      }
+      // POST /api/overlay/topmost — закрепить окно-оверлей поверх всех окон
+      // (tools/overlay-topmost.ps1: SetWindowPos TOPMOST по точному тайтлу
+      // «OpenTranslator Overlay»). UI зовёт при открытии оверлея.
+      if (p === '/api/overlay/topmost' && req.method === 'POST') {
+        if (process.platform !== 'win32') return sendJson(res, 400, { error: 'только Windows' });
+        const ps1 = path.join(ROOT, 'tools', 'overlay-topmost.ps1');
+        if (!fs.existsSync(ps1)) return sendJson(res, 404, { error: 'скрипт overlay-topmost.ps1 не найден' });
+        const r = await new Promise((resolve) => {
+          try {
+            const ch = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ps1], { windowsHide: true });
+            let out = '';
+            // Таймер-страховка снимается при завершении процесса (см. pick-exe).
+            let timer = null;
+            const done = (v) => { if (timer) { clearTimeout(timer); timer = null; } resolve(v); };
+            ch.stdout.on('data', c => { out += c.toString('utf8'); });
+            ch.on('error', () => done({ ok: false, out: out }));
+            ch.on('close', (code) => done({ ok: code === 0, out: out }));
+            timer = setTimeout(() => { try { ch.kill(); } catch (e) { /* noop */ } done({ ok: false, out: out }); }, 15000);
+            if (timer.unref) timer.unref();
+          } catch (e) { resolve({ ok: false, out: '' }); }
+        });
+        return sendJson(res, 200, { ok: !!r.ok, out: String(r.out || '').trim().slice(-200) });
+      }
+      // Мост для игровых хуков: {text, from?, to?, gameExe?} -> {translated, cached, active}
+      if (p === '/api/krkr/translate' && req.method === 'POST') {
+        // Перевод сценариев KAG3 (Krkr/Z): .ks-файлы data/ на месте, с бэкапами.
+        // mode='patch' — альтернативная доставка: patch.xp3 в каталоге игры
+        // (монтируется KAG3 выше data.xp3, later wins) вместо loose+hook.
+        const b = await readBody(req);
+        const gameDir = String(b.gameDir || '');
+        if (!gameDir || !fs.existsSync(gameDir)) return sendJson(res, 404, { error: 'gameDir не найден' });
+        const patchMode = String(b.mode || '') === 'patch';
+        const dataDir = path.join(gameDir, 'data');
+        const all = scn.findKsFiles(dataDir, 500);
+        // Сценарии диалогов — в data/scenario/: их в приоритете.
+        all.sort((a, b2) => (a.toLowerCase().includes('scenario') ? -1 : 0) - (b2.toLowerCase().includes('scenario') ? -1 : 0));
+        const limit = limitOf(b.limit, 40, 2000);
+        const files = all.slice(0, limit);
+        const rawGameExe = b.gameExe ? String(b.gameExe) : '';
+        const exeKey = rawGameExe || gameDir;
+        // Языки — как у живого перевода: per-game override fromLang
+        // (record.fromLang) приоритетнее настройки, иначе записи кэша
+        // помечаются дефолтным from и живой перевод их не находит.
+        const from = resolveFromLang(rawGameExe || null);
+        const to = config.get('toLang');
+        // Архивные игры (.ks внутри xp3): читаем ВСЕ архивы каталога игры
+        // (data.xp3, scenario.xp3, patch.xp3, src.xp3, Kansen5_patch.xp3 …) —
+        // у части игр сценарии лежат не в data.xp3, а в отдельном
+        // scenario.xp3/patch.xp3 и в корне архива, а не в scenario/.
+        if (files.length === 0) {
+          const arkKs = scn.collectXp3Ks(gameDir, limit);
+          if (arkKs.length) {
+            const results = [];
+            const patchEntries = []; // для mode='patch': [{name, data}]
+            try {
+              for (const k of arkKs) {
+                const n = k.name;
+                try {
+                  const raw = k.arc.read(n);
+                  if (!raw) { results.push({ file: n, error: 'не читается из ' + k.file }); continue; }
+                  const { text } = scn.decodeKs(raw);
+                  const { text: outText, changed } = await scn.translateText(text, async (t) => {
+                    const rr = await translateForGame(t, from, to, exeKey, null);
+                    return rr.translated;
+                  });
+                  if (changed > 0) {
+                    if (patchMode) {
+                      // В patch.xp3: путь в архиве сохраняется.
+                      patchEntries.push({ name: n, data: scn.encodeKsUtf16(outText) });
+                      results.push({ file: n, changed });
+                    } else {
+                      // Loose в отдельном каталоге ot-tr/ (не в data/ — иначе
+                      // конфликт с игровым data/); приоритет даёт хук addAutoPath.
+                      const loose = scn.krkrLoosePath(gameDir, n);
+                      fs.mkdirSync(path.dirname(loose), { recursive: true });
+                      fs.writeFileSync(loose, scn.encodeKsUtf16(outText));
+                      results.push({ file: loose, changed });
+                    }
+                  } else results.push({ file: n, changed: 0 });
+                } catch (e) {
+                  results.push({ file: n, error: String(e && e.message || e) });
+                }
+              }
+            } finally { scn.closeXp3Arcs(arkKs); }
+            if (patchMode) {
+              // Пишем patch.xp3 в каталог игры — второй путь доставки перевода.
+              // Merge с существующим patch.xp3: игра может ставить свой
+              // (Leane 2: event CG + scrollback.png — без них KAG3 падает).
+              const scanned = arkKs.length;
+              const changed = results.filter(r => r.changed > 0).length;
+              const saved = finalizeKrkrPatch(gameDir, patchEntries);
+              if (saved.error) {
+                return sendJson(res, 500, { ok: false, via: 'patch', patch: saved.patch, scanned, changed, results, error: saved.error });
+              }
+              const resp = {
+                ok: true, via: 'patch', patch: saved.patch,
+                written: !!saved.written, kept: !!saved.kept,
+                scanned, changed, results
+              };
+              if (saved.note) resp.note = saved.note;
+              return sendJson(res, 200, resp);
+            }
+            // Хуки приоритета (init-входы билдов): addAutoPath("ot-tr/") —
+            // хвостовой '/' обязателен (иначе KAG3 бросает и ot-tr не
+            // монтируется; см. scn.writeKrkrHooks).
+            scn.writeKrkrHooks(gameDir);
+            return sendJson(res, 200, { ok: true, via: 'xp3', scanned: arkKs.length, changed: results.filter(r => r.changed > 0).length, results });
+          }
+        }
+        const results = [];
+        if (patchMode) {
+          // Loose-игра + mode='patch': переводим .ks и пакуем в patch.xp3,
+          // не трогая оригиналы (оригинал остаётся в data.xp3/data/).
+          const patchEntries = [];
+          for (const f of files) {
+            try {
+              const raw = fs.readFileSync(f);
+              const { text } = scn.decodeKs(raw);
+              const { text: outText, changed } = await scn.translateText(text, async (t) => {
+                const rr = await translateForGame(t, from, to, exeKey, null);
+                return rr.translated;
+              });
+              if (changed > 0) {
+                const rel = path.relative(dataDir, f).split(path.sep).join('/');
+                patchEntries.push({ name: rel, data: scn.encodeKsUtf16(outText) });
+                results.push({ file: f, changed });
+              } else results.push({ file: f, changed: 0 });
+            } catch (e) {
+              results.push({ file: f, error: String(e && e.message || e) });
+            }
+          }
+          const scanned = files.length;
+          const changed = results.filter(r => r.changed > 0).length;
+          const saved = finalizeKrkrPatch(gameDir, patchEntries);
+          if (saved.error) {
+            return sendJson(res, 500, { ok: false, via: 'patch', patch: saved.patch, scanned, changed, results, error: saved.error });
+          }
+          const resp = {
+            ok: true, via: 'patch', patch: saved.patch,
+            written: !!saved.written, kept: !!saved.kept,
+            scanned, changed, results
+          };
+          if (saved.note) resp.note = saved.note;
+          return sendJson(res, 200, resp);
+        }
+        for (const f of files) {
+          try {
+            const r = await scn.translateKsFile(f, async (t) => {
+              const rr = await translateForGame(t, from, to, exeKey, null);
+              return rr.translated;
+            });
+            results.push(r);
+          } catch (e) {
+            results.push({ file: f, error: String(e && e.message || e) });
+          }
+        }
+        return sendJson(res, 200, { ok: true, scanned: files.length, changed: results.filter(r => r.changed > 0).length, results });
+      }
+      // Wolf RPG Maker: data-level перевод.
+      // Распаковка архива (DXArchive) -> loose Data/ + перевод текстовых
+      // записей .dat -> rename архива в .otbak (движок читает loose,
+      // когда архива нет — см. hooks/wolf/README.md, RuneTranslate).
+      if (p === '/api/wolf/translate' && req.method === 'POST') {
+        const b = await readBody(req);
+        const wolfLib = require('./wolf');
+        let exe = String(b.gameExe || '');
+        if (!exe && b.id) { const g = library.get(b.id); if (g) exe = g.exe; }
+        if (!exe) return sendJson(res, 400, { error: 'нужен gameExe или id' });
+        const info = wolfLib.detectWolf(exe);
+        if (!info) return sendJson(res, 404, { error: 'не Wolf-игра: ' + exe });
+        const gameRoot = info.gameRoot;
+        const limit = limitOf(b.limit, 300, 100000);
+        const from = String(b.from || resolveFromLang(exe) || 'ja');
+        const to = String(b.to || config.get('toLang') || 'ru');
+        // Без явного files переводим ВСЁ (диалоги/выборы CommonEvent, DataBase —
+        // предметы/меню, CDataBase — команды, Game/SysDatabase — системные
+        // строки, карты .mps): иначе пункты меню и выборы оставались японскими.
+        if (!Array.isArray(b.files) || !b.files.length) {
+          let used = 0;
+          const trAll = async (text) => {
+            if (used >= limit) return null;
+            const rr = await translateForGame(text, from, to, exe, null);
+            used++;
+            return rr.translated;
+          };
+          try {
+            const out = await wolfLib.translateWolf(exe, trAll);
+            return sendJson(res, 200, { ok: true, translated: used,
+              scanned: out && out.scanned, results: (out && out.results) || [] });
+          } catch (e) {
+            return sendJson(res, 500, { error: 'Wolf-перевод: ' + (e && e.message || e) });
+          }
+        }
+        // Маска переводимых .dat (если files заданы явно).
+        const fileNames = b.files.map(s => String(s));
+        const fileRe = new RegExp('^(' + fileNames.map(s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')\\.dat$', 'i');
+        // Перевод одной строки через мост (кэш trs по exe); limit — потолок строк.
+        let translatedCount = 0;
+        const trFn = async (text) => {
+          if (translatedCount >= limit) return null;
+          const rr = await translateForGame(text, from, to, exe, null);
+          translatedCount++;
+          return rr.translated;
+        };
+        // Целевые архивы: data-wolf -> Data.wolf (всё loose); data-dir ->
+        // архив категории BasicData (диалоги), остальные архивы не трогаем.
+        const targets = [];
+        if (info.layout === 'data-wolf' && info.dataWolf) {
+          targets.push({ arch: info.dataWolf, catDir: '' });
+        } else {
+          const basic = info.archives.find(a => /BasicData/i.test(a));
+          const list = basic ? [basic] : info.archives;
+          for (const rel of list) targets.push({ arch: path.join(gameRoot, rel), catDir: path.basename(rel, '.wolf') });
+        }
+        const results = [];
+        for (const t of targets) {
+          // Архив мог уже быть переименован предыдущим прогоном.
+          let archPath = fs.existsSync(t.arch) ? t.arch
+            : (fs.existsSync(t.arch + '.otbak') ? t.arch + '.otbak' : null);
+          if (!archPath) { results.push({ archive: t.arch, error: 'архив не найден' }); continue; }
+          let map;
+          try { map = wolfLib.readWolfArchive(archPath); }
+          catch (e) { results.push({ archive: path.relative(gameRoot, t.arch), error: String(e && e.message || e) }); continue; }
+          let written = 0, changed = 0;
+          for (const [name, buf] of map) {
+            if (!buf) continue;
+            const base = path.posix.basename(name);
+            const looseRel = t.catDir ? t.catDir + '/' + name : name;
+            const loosePath = path.join(gameRoot, 'Data', looseRel);
+            // имена записей архива могут содержать '..' —
+            // не даём им выйти за <gameRoot>/Data (иначе запись вне игры).
+            const dataRoot = path.resolve(gameRoot, 'Data');
+            if (!isInsideDir(dataRoot, loosePath)) continue;
+            let outBuf = buf;
+            if (fileRe.test(base)) {
+              try { outBuf = await wolfLib.wolfTranslateDatBuffer(buf, trFn); changed++; }
+              catch (e) { /* ошибка перевода — пишем оригинал */ }
+            }
+            fs.mkdirSync(path.dirname(loosePath), { recursive: true });
+            fs.writeFileSync(loosePath, outBuf);
+            written++;
+          }
+          // Бэкап архива в .otbak (копия) — архив остаётся на месте: игре
+          // нужен Data.wolf (rename -> .otbak вешает её на loading), а loose
+          // Data/<cat>/ переопределяют файлы поверх архива.
+          if (fs.existsSync(t.arch) && !fs.existsSync(t.arch + '.otbak')) {
+            try { fs.copyFileSync(t.arch, t.arch + '.otbak'); } catch (e) { /* no-op */ }
+          }
+          results.push({ archive: path.relative(gameRoot, t.arch).split(path.sep).join('/'), written: written, changed: changed, translatedStrings: translatedCount });
+        }
+        return sendJson(res, 200, { ok: true, translated: translatedCount, results: results });
+      }
+      // --- Unreal Engine 4/5: перевод через patch-pak overlay ---
+      // POST /api/ue/translate {gameExe|id, limit?, from?, to?}:
+      //   1. detectUnreal => paksDir + список пэков (size desc — базовый первый);
+      //   2. читаем *.locres из пэков (stored/zlib; Oodle/шифрованные — с пометкой);
+      //   3. translateLocres через мост (кэш trs по exe; limit — потолок строк);
+      //   4. packPak (версия/мOUNT как у базового пака) => <gameDir>/ot-tr/ue/patch.pak.
+      // Доставка: launch-шов uePatchArgs копирует patch.pak в Content/Paks как
+      // OpenTranslator_1_P.pak («_P» => PakOrder += 100*ChunkVersion — выше базового
+      // пака; см. hooks/ue/README.md). См. server/uepakwrite.js + server/uelocres.js.
+      if (p === '/api/ue/translate' && req.method === 'POST') {
+        const b = await readBody(req);
+        const ueLib = require('./ue');
+        const ueWrite = require('./uepakwrite');
+        const ueLocres = require('./uelocres');
+        let exe = String(b.gameExe || '');
+        if (!exe && b.id) { const g = library.get(b.id); if (g) exe = g.exe; }
+        if (!exe) return sendJson(res, 400, { error: 'нужен gameExe или id' });
+        const det = ueLib.detectUnreal(exe);
+        if (!det) return sendJson(res, 404, { error: 'не UE-игра (нет Content/Paks): ' + exe });
+        const limit = limitOf(b.limit, 200, 100000);
+        const from = String(b.from || resolveFromLang(exe) || 'ja');
+        const to = String(b.to || config.get('toLang') || 'ru');
+        // Потолок переводов через мост (кэш trs по exe); limit reached => оригинал.
+        let translatedCount = 0;
+        const trFn = async (text) => {
+          if (translatedCount >= limit) return null;
+          const rr = await translateForGame(text, from, to, exe, null);
+          translatedCount++;
+          return rr.translated;
+        };
+        const results = [];
+        const bestByPath = new Map(); // path => {data, changed} — дедуп одинаковых locres между паками
+        let baseInfo = null;     // версия/мOUNT первого прочитанного пака
+        for (const pk of det.paks) {
+          // Наш собственный оверлей предыдущего запуска (OpenTranslator_1_P.pak) пропускаем —
+          // иначе его переведённые locres станут «второй» записью в патче (дубли имени).
+          if (/^OpenTranslator.*_P\.pak$/i.test(pk.name)) { results.push({ pak: pk.name, skipped: 'own overlay' }); continue; }
+          let arch;
+          try { arch = ueLib.readPak(pk.path); }
+          catch (e) { results.push({ pak: pk.name, error: String(e && e.message || e) }); continue; }
+          try {
+            // Игровые лочели (не Engine/*): их текст и есть переводимый UI/диалоги.
+            const locresNames = arch.names().filter(n => /\.locres$/i.test(n) && !/^Engine\//i.test(n));
+            if (!baseInfo) baseInfo = { version: arch.version, mountPoint: arch.mountPoint };
+            for (const name of locresNames) {
+              const entry = arch.get(name);
+              if (!entry || entry.deleted) continue;
+              if (entry.compression && !/^(zlib|gzip)$/i.test(entry.compression)) {
+                results.push({ locres: name, skipped: entry.compression + '' });
+                continue;
+              }
+              let raw;
+              try { raw = arch.readEntry(name); }
+              catch (e) { results.push({ locres: name, error: String(e && e.message || e) }); continue; }
+              if (!raw) continue;
+              try {
+                const r = await ueLocres.translateLocres(raw, trFn, {});
+                const prev = bestByPath.get(name);
+                // Первый пак с changed>0 побеждает (базовый пак первый — size desc);
+                // changed=0 не затирает уже готовый перевод.
+                if (r.changed > 0 && (!prev || prev.changed === 0)) bestByPath.set(name, { data: r.buf, changed: r.changed });
+                else if (!prev) bestByPath.set(name, { data: null, changed: r.changed });
+                results.push({ locres: name, changed: r.changed, pak: pk.name });
+              } catch (e) { results.push({ locres: name, error: String(e && e.message || e) }); }
+            }
+          } catch (e) {
+            results.push({ pak: pk.name, error: String(e && e.message || e) });
+          } finally {
+            // fd пака закрываем всегда, даже если индекс/запись бросили.
+            try { if (arch && typeof arch.close === 'function') arch.close(); } catch (e) { /* noop */ }
+          }
+        }
+        // Собираем оверлей из лучших записей (только с реальным переводом).
+        const patchEntries = [...bestByPath.entries()].filter(([, v]) => v.data).map(([path, v]) => ({ path, data: v.data }));
+        if (!patchEntries.length) {
+          return sendJson(res, 200, { ok: true, translated: 0, note: 'читаемых .locres нет', results });
+        }
+        // Оверлей: stored-записи (locres малы), версия/мOUNT как у базового пака.
+        const buf = ueWrite.packPak({
+          version: baseInfo.version, mountPoint: baseInfo.mountPoint, entries: patchEntries
+        });
+        const gameDir = path.dirname(exe);
+        const patchFile = path.join(gameDir, 'ot-tr', 'ue', 'patch.pak');
+        fs.mkdirSync(path.dirname(patchFile), { recursive: true });
+        fs.writeFileSync(patchFile, buf);
+        return sendJson(res, 200, {
+          ok: true, patch: patchFile, entries: patchEntries.map(e => e.path),
+          translated: translatedCount, results
+        });
+      }
+      // Живая смена шрифта в запущенной игре: хуки периодически опрашивают
+      // этот эндпоинт и применяют новые размер/семейство без перезапуска.
+      if (p === '/api/game/font' && req.method === 'GET') {
+        const exe = u.searchParams.get('gameExe') || u.searchParams.get('exe') || '';
+        const rec = library.list().find(g => g.exe === exe) || null;
+        const fcfg = fontsLib.resolveFontConfig(config, rec);
+        return sendJson(res, 200, { fontScale: fcfg.fontScale, fontFamily: fcfg.fontFamily || '' });
+      }
+      if (p === '/api/game/translate' && req.method === 'POST') {
+        const b = await readBody(req);
+        // Перевод «под игру»: per-game override (record.fromLang), иначе
+        // настройка. Если override ещё нет — детектим язык по первой строке.
+        let from = b.from || resolveFromLang(b.gameExe || null);
+        const to = b.to || config.get('toLang');
+        if (!b.from && b.gameExe) {
+          const g = library.list().find(x => x.exe === b.gameExe);
+          if (g && !g.fromLang) {
+            const det = langdetect.detectLangFromSample([String(b.text || '')]);
+            if (det) {
+              try { library.update(g.id, { fromLang: det }); } catch (e) { /* нет */ }
+              // from для ЭТОЙ строки тоже берём определённый: иначе первая
+              // строка переводится с дефолтным языком и попадает в кэш с
+              // чужим from (живой перевод с record.fromLang её потом не найдёт).
+              from = det;
+            }
+          }
+        }
+        try {
+          // refresh: true — минуть кэш (действие translate-retry маппера).
+          const r = await translateForGame(String(b.text || ''), from, to, b.gameExe || null, b.engine || null, { refresh: !!b.refresh });
+          return sendJson(res, 200, { translated: r.translated, cached: r.cached, engine: r.engine, active: session.active });
+        } catch (e) {
+          // Движок недоступен — отдаём оригинал, чтобы игра не ломалась.
+          session.record({ text: b.text, translated: null, engine: config.get('engine'), error: String(e && e.message || e) });
+          return sendJson(res, 200, { translated: String(b.text || ''), cached: false, error: String(e && e.message || e), active: session.active });
+        }
+      }
+      // Хук-«hello»: сервер пишет маркер-файл в папку игры сам
+      // (запись из процесса игры может блокироваться AV/launcher'ом —
+      // node-процесс пишет надёжно) и логирует диагностику хука.
+      // Пинг моста: хуки при прямом запуске игры проверяют, жив ли сервер,
+      // и если нет — поднимают его сами (node server/index.js --port=… --no-browser).
+      // Версия статики интерфейса (app.js/index.html/i18n.js): страница
+      // опрашивает её и сама перезагружается, когда файлы обновились —
+      // окно приложения не застревает на старом JS после обновления.
+      // ---- встроенный файловый выбор .exe (в окне приложения) ----
+      // Системный OpenFileDialog (PowerShell) на Windows открывался за окном
+      // приложения — заменён собственным диалогом: список дисков, переход по
+      // каталогам, выбор .exe (только чтение, Origin-защита как у /api/*).
+      if (p === '/api/fs/drives' && req.method === 'GET') {
+        const drives = [];
+        for (let c = 65; c <= 90; c++) {
+          const L = String.fromCharCode(c);
+          const d = L + ':/';
+          try { if (fs.existsSync(d)) drives.push({ label: L + ':', path: L + ':' + String.fromCharCode(92) }); } catch (e) { /* skip */ }
+        }
+        return sendJson(res, 200, { drives });
+      }
+      if (p === '/api/fs/list' && req.method === 'GET') {
+        let qdir = '';
+        try { qdir = new URL(req.url, 'http://127.0.0.1').searchParams.get('path') || ''; } catch (e) { qdir = ''; }
+        const dir = String(qdir).trim();
+        if (!dir) return sendJson(res, 400, { error: 'нужен path' });
+        let st; try { st = fs.statSync(dir); } catch (e) { return sendJson(res, 404, { error: 'нет каталога' }); }
+        if (!st.isDirectory()) return sendJson(res, 400, { error: 'не каталог' });
+        let ents = [];
+        try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return sendJson(res, 403, { error: 'нет доступа' }); }
+        const dirs = [], exes = [];
+        for (const e of ents) {
+          try {
+            if (e.isDirectory()) dirs.push(e.name);
+            else if (e.isFile() && /\.exe$/i.test(e.name)) exes.push(e.name);
+          } catch (e2) { /* skip */ }
+        }
+        dirs.sort((a, b) => a.localeCompare(b));
+        exes.sort((a, b) => a.localeCompare(b));
+        const parent = path.dirname(dir);
+        return sendJson(res, 200, { path: dir, parent: parent && parent !== dir ? parent : '', dirs, exes });
+      }
+      if (p === '/api/ui-version' && req.method === 'GET') {
+        let v = '';
+        try {
+          for (const f of ['app.js', 'index.html', 'i18n.js']) {
+            const st = fs.statSync(path.join(ROOT, 'public', f));
+            v += f + ':' + Math.round(st.mtimeMs) + ':' + st.size + ';';
+          }
+        } catch (e) { v = 'err'; }
+        return sendJson(res, 200, { v });
+      }
+      if (p === '/api/hook/ping') {
+        return sendJson(res, 200, { ok: true, app: 'OpenTranslator' });
+      }
+      if (p === '/api/hook/hello' && req.method === 'POST') {
+        const b = await readBody(req);
+        console.log('[hook-hello]', JSON.stringify(b.info || {}));
+        if (b.exe) {
+          // Реестр для ожидания batch-очереди (шаг «hello»): игра жива.
+          batch.hello(b.exe);
+          try {
+            const gamedir = path.dirname(String(b.exe));
+            fs.writeFileSync(path.join(gamedir, 'ot_hook_ok.json'),
+              JSON.stringify(Object.assign({ t: Date.now(), serverWritten: true }, b.info || {}), null, 1), 'utf8');
+          } catch (e) { /* папка может быть недоступна */ }
+        }
+        return sendJson(res, 200, { ok: true });
+      }
+      // Документы перевода: импорт/экспорт JSON-словаря {оригинал: перевод}.
+      // Открытый формат оригинала (ManualTransFile*.json в папке игры) —
+      // миграция уже переведённых игр без взлома шифра TrsData.bin.
+      //  (UI-кнопки документов):
+      //   - exe ИЛИ gameExe (алиас из контракта UI-кнопок);
+      //   - file ИЛИ как путь на диске (старый контракт), ИЛИ как base64 —
+      //     браузерный file-input не умеет отдавать путь, шлёт содержимое.
+      if (p === '/api/trs/import' && req.method === 'POST') {
+        // Лимит тела — 32 МБ: документ перевода большой игры в base64
+        // не влезал в дефолтные 4 МБ (readBody на переполнении рвёт сокет, и
+        // клиент получал ECONNRESET вместо понятной ошибки).
+        const b = await readBody(req, 32 * 1024 * 1024);
+        const exe = b.gameExe || b.exe;
+        if (!exe || !b.file) return sendJson(res, 400, { error: 'нужны exe и file' });
+        let doc = null;
+        // Путь — короткий (реальные пути < 4К; base64 документа длиннее).
+        // existsSync на base64-строке просто вернёт false — без рисков.
+        if (typeof b.file === 'string' && b.file.length < 4096 && fs.existsSync(b.file)) {
+          try { doc = JSON.parse(fs.readFileSync(b.file, 'utf8')); }
+          catch (e) { return sendJson(res, 400, { error: 'файл не читается: ' + e.message }); }
+        } else {
+          try { doc = JSON.parse(Buffer.from(String(b.file), 'base64').toString('utf8')); }
+          catch (e) { return sendJson(res, 400, { error: 'файл не читается: ' + e.message }); }
+        }
+        if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return sendJson(res, 400, { error: 'документ — не словарь' });
+        const from = b.from || resolveFromLang(exe);
+        const to = b.to || config.get('toLang');
+        // ОДНИМ putMany: trs.put() на каждую строку читал и перезаписывал весь
+        // файл кэша — импорт 4000 строк занимал 25 с и вешал сервер (O(n^2) I/O).
+        const items = [];
+        for (const k of Object.keys(doc)) {
+          if (!k) continue;
+          const dst = doc[k];
+          if (typeof dst === 'string' && dst) items.push({ src: k, dst: dst });
+        }
+        if (items.length) trs.putMany(exe, items, from, to);
+        return sendJson(res, 200, { ok: true, imported: items.length });
+      }
+      if (p === '/api/trs/export' && req.method === 'GET') {
+        const exe = u.searchParams.get('exe') || u.searchParams.get('gameExe');
+        if (!exe) return sendJson(res, 400, { error: 'нужен exe' });
+        const map = trs.get(exe);
+        // null-прототип: ключ «__proto__» — обычное own-свойство словаря.
+        const out = Object.create(null);
+        for (const k of Object.keys(map)) {
+          const e = map[k];
+          out[k] = (e && e.dst != null) ? e.dst : '';
+        }
+        return sendJson(res, 200, out);
+      }
+      // --- Редактор trs-словаря ---
+      // GET /api/trs/list?gameExe=&q= — записи кэша игры для UI-редактора.
+      // q — поиск подстрокой в оригинале ИЛИ в переводе (аналог фильтра
+      // «Noun/Translation» у оригинала). Лимит 500 записей на ответ.
+      if (p === '/api/trs/list' && req.method === 'GET') {
+        const exe = u.searchParams.get('gameExe') || u.searchParams.get('exe');
+        if (!exe) return sendJson(res, 400, { error: 'нужен gameExe' });
+        const q = (u.searchParams.get('q') || '').trim().toLowerCase();
+        const map = trs.get(exe);
+        const out = [];
+        for (const k of Object.keys(map)) {
+          const e = map[k];
+          if (q && String(k).toLowerCase().indexOf(q) < 0 && String((e && e.dst) || '').toLowerCase().indexOf(q) < 0) continue;
+          out.push({ text: k, dst: (e && e.dst) || '', from: (e && e.from) || '', to: (e && e.to) || '', t: (e && e.t) || 0 });
+          if (out.length >= 500) break;
+        }
+        return sendJson(res, 200, { total: Object.keys(map).length, shown: out.length, entries: out });
+      }
+      // POST /api/trs/set {gameExe, text, dst} — правка перевода строки.
+      if (p === '/api/trs/set' && req.method === 'POST') {
+        const b = await readBody(req);
+        const exe = b.gameExe || b.exe;
+        if (!exe || !b.text) return sendJson(res, 400, { error: 'нужны gameExe и text' });
+        const ok = trs.update(exe, String(b.text), b.dst);
+        return sendJson(res, 200, { ok: ok });
+      }
+      // POST /api/trs/clear {gameExe} — «восстановить оригинал» (аналог
+      // restoreOriTrsN): кэш игры удаляется, хуки переведут строки заново.
+      if (p === '/api/trs/clear' && req.method === 'POST') {
+        const b = await readBody(req);
+        const exe = b.gameExe || b.exe;
+        if (!exe) return sendJson(res, 400, { error: 'нужен gameExe' });
+        return sendJson(res, 200, { ok: trs.clear(exe) });
+      }
+      // POST /api/game/export-text {id|gameExe, withTranslations?, cap?} —
+      // «экспорт текста для внешнего перевода» (аналог exportManualTransFile):
+      // экстрактор движка собирает строки диалогов → JSON-пары {оригинал: ""}
+      // (или с текущим переводом кэша). Копия пишется в data/exports/,
+      // документ возвращается клиенту для скачивания.
+      if (p === '/api/game/export-text' && req.method === 'POST') {
+        const b = await readBody(req);
+        let exe = String(b.gameExe || b.exe || '');
+        if (!exe && b.id) {
+          const g = library.get(String(b.id));
+          if (!g) return sendJson(res, 404, { error: 'игра не найдена' });
+          exe = g.exe;
+        }
+        if (!exe) return sendJson(res, 400, { error: 'нужен exe или id' });
+        const gameDir = path.dirname(exe);
+        const eng = batchExports.detectEngine(exe);
+        const cap = Math.max(100, Math.min(200000, parseInt(b.cap, 10) || 20000));
+        let lines = [];
+        const seen = new Set();
+        if (eng === 'mv') lines = batchExports.extractMvStrings(gameDir, cap);
+        else if (eng === 'renpy') lines = batchExports.extractRenpyStrings(gameDir, cap);
+        else if (eng === 'rgss') lines = batchExports.extractRgssStrings(gameDir, cap);
+        else if (eng === 'krkr') {
+          for (const f of scn.findKsFiles(path.join(gameDir, 'data'), 300)) {
+            if (lines.length >= cap) break;
+            try {
+              const dec = scn.decodeKs(fs.readFileSync(f));
+              for (const ln of dec.text.split(/\r?\n/)) {
+                if (!scn.isDialogueLine(ln)) continue;
+                for (const c of scn.splitInline(ln)) {
+                  if (!c || c.charAt(0) === '[') continue;
+                  const t = c.trim();
+                  if (t.length < 2 || !/[぀-ヿ㐀-䶿一-鿿豈-﫿]/.test(t)) continue;
+                  if (/[Ѐ-ӿ]/.test(t) || seen.has(t)) continue;
+                  seen.add(t); lines.push(t);
+                  if (lines.length >= cap) break;
+                }
+              }
+            } catch (e) { /* битый файл — пропускаем */ }
+          }
+          // Архивные игры (сценарии внутри data.xp3) — читаем из архива.
+          if (!lines.length) {
+            const xpPath = path.join(gameDir, 'data.xp3');
+            if (fs.existsSync(xpPath)) {
+              try {
+                const { openXp3 } = require('./xp3');
+                const arc = openXp3(fs.readFileSync(xpPath));
+                for (const n of arc.names().filter(x => /^scenario\/.+\.ks$/i.test(x))) {
+                  if (lines.length >= cap) break;
+                  try {
+                    const dec = scn.decodeKs(arc.read(n));
+                    for (const ln of dec.text.split(/\r?\n/)) {
+                      if (!scn.isDialogueLine(ln)) continue;
+                      for (const c of scn.splitInline(ln)) {
+                        if (!c || c.charAt(0) === '[') continue;
+                        const t = c.trim();
+                        if (t.length < 2 || !/[぀-ヿ㐀-䶿一-鿿]/.test(t)) continue;
+                        if (/[Ѐ-ӿ]/.test(t) || seen.has(t)) continue;
+                        seen.add(t); lines.push(t);
+                        if (lines.length >= cap) break;
+                      }
+                    }
+                  } catch (e) { /* битая запись */ }
+                }
+              } catch (e) { /* xp3 не читается */ }
+            }
+          }
+        }
+        else if (eng === 'wolf') {
+          // Wolf RPG: архивы Data/*.wolf / data-wolf → текстовые записи .dat.
+          try {
+            const wolfLib = require('./wolf');
+            const info = wolfLib.detectWolf(exe);
+            if (info) {
+              const targets = [];
+              if (info.layout === 'data-wolf' && info.dataWolf) targets.push(info.dataWolf);
+              else {
+                const basic = info.archives.find(a => /BasicData/i.test(a));
+                for (const rel of (basic ? [basic] : info.archives)) targets.push(path.join(info.gameRoot, rel));
+              }
+              for (const arch of targets) {
+                if (lines.length >= cap) break;
+                let map = null;
+                try { map = wolfLib.readWolfArchive(arch); } catch (e) { map = null; }
+                if (!map) continue;
+                // readWolfArchive отдаёт Map (имя -> Buffer).
+                for (const [name, buf] of map.entries()) {
+                  if (lines.length >= cap) break;
+                  if (!/\.dat$/i.test(name)) continue;
+                  if (!buf || !wolfLib.wolfIsDat || !wolfLib.wolfIsDat(buf)) continue;
+                  for (const rec of wolfLib.wolfScanTextRecords(buf)) {
+                    const t = String(rec.text || '').trim();
+                    if (t.length < 2 || !/[぀-ヿ㐀-䶿一-鿿]/.test(t)) continue;
+                    if (seen.has(t)) continue;
+                    seen.add(t); lines.push(t);
+                  }
+                }
+              }
+            }
+          } catch (e) { /* Wolf не читается */ }
+        }
+        // Запасной путь для движков без экстрактора (Tyrano/NW-игры и прочее):
+        // .ks-сценарии где угодно в папке игры + www/data/*.json.
+        if (!lines.length && eng !== 'renpy' && eng !== 'mv' && eng !== 'rgss' && eng !== 'krkr' && eng !== 'wolf') {
+          for (const f of scn.findKsFiles(gameDir, 300)) {
+            if (lines.length >= cap) break;
+            try {
+              const dec = scn.decodeKs(fs.readFileSync(f));
+              for (const ln of dec.text.split(/\r?\n/)) {
+                if (!scn.isDialogueLine(ln)) continue;
+                for (const c of scn.splitInline(ln)) {
+                  if (!c || c.charAt(0) === '[') continue;
+                  const t = c.trim();
+                  if (t.length < 2 || !/[぀-ヿ㐀-䶿一-鿿]/.test(t)) continue;
+                  if (/[Ѐ-ӿ]/.test(t) || seen.has(t)) continue;
+                  seen.add(t); lines.push(t);
+                  if (lines.length >= cap) break;
+                }
+              }
+            } catch (e) { /* битый файл */ }
+          }
+          if (!lines.length) {
+            try { lines = batchExports.extractMvStrings(gameDir, cap); } catch (e) { /* нет www/data */ }
+          }
+        }
+        const cacheMap = trs.get(exe) || {};
+        // null-прототип: ключ «__proto__» из текста игры становится обычным
+        // own-свойством словаря, а не меняет прототип объекта.
+        const doc = Object.create(null);
+        for (const t of lines) {
+          const e = ownProp(cacheMap, t) ? cacheMap[t] : null;
+          doc[t] = (b.withTranslations && e && e.dst != null) ? e.dst : '';
+        }
+        const gname = ((library.list().find(g => g.exe === exe) || {}).name) || path.basename(path.dirname(exe)) || 'game';
+        const slug = String(gname).replace(/[^\w.-]+/g, '_').slice(0, 60) || 'game';
+        const dir = dataSubDir('exports');
+        fs.mkdirSync(dir, { recursive: true });
+        const file = path.join(dir, slug + '_' + Date.now() + '.json');
+        fs.writeFileSync(file, JSON.stringify(doc, null, 1), 'utf8');
+        return sendJson(res, 200, {
+          ok: true, engine: eng || 'other', count: lines.length,
+          doc: doc, file: file,
+          note: lines.length ? '' : 'для движка «' + (eng || 'other') + '» нет экстрактора строк (есть: renpy, mv, rgss, krkr, wolf) — текст соберётся по ходу реплик'
+        });
+      }
+      // --- Глоссарий терминов ---
+      // GET — термины игры: { global, game, merged }. Без gameExe — только global.
+      if (p === '/api/glossary' && req.method === 'GET') {
+        const exe = u.searchParams.get('gameExe') || u.searchParams.get('exe') || '';
+        const global = glossary.getOwn('');
+        const game = exe ? glossary.getOwn(exe) : {};
+        return sendJson(res, 200, { global: global, game: game, merged: glossary.get(exe) });
+      }
+      // POST — добавить/изменить термин: { gameExe?, term, replacement }.
+      // Без gameExe — глобальный термин (действует на все игры).
+      if (p === '/api/glossary' && req.method === 'POST') {
+        const b = await readBody(req);
+        const exe = b.gameExe || b.exe || '';
+        if (!b.term || !String(b.term).trim()) return sendJson(res, 400, { error: 'нужен term' });
+        glossary.set(exe, b.term, b.replacement == null ? '' : String(b.replacement));
+        return sendJson(res, 200, { ok: true });
+      }
+      // Удалить термин: { gameExe?, term }.
+      if (p === '/api/glossary/remove' && req.method === 'POST') {
+        const b = await readBody(req);
+        const exe = b.gameExe || b.exe || '';
+        const ok = glossary.remove(exe, b.term);
+        return sendJson(res, 200, { ok: ok });
+      }
+      // Пакетная замена в кэше игры (аналог nounOverrideBatchReplace*:
+      // «пакетная замена в результатах фильтра (перевод)»). Ищем find в
+      // сохранённых переводах (dst) и заменяем на replace. Возвращаем
+      // число изменённых записей.
+      if (p === '/api/glossary/batch' && req.method === 'POST') {
+        const b = await readBody(req);
+        const exe = b.gameExe || b.exe;
+        if (!exe) return sendJson(res, 400, { error: 'нужен gameExe' });
+        const find = String(b.find == null ? '' : b.find);
+        if (!find) return sendJson(res, 400, { error: 'поисковый запрос не может быть пустым' });
+        const replace = String(b.replace == null ? '' : b.replace);
+        const map = trs.get(exe);
+        let changed = 0;
+        for (const k of Object.keys(map)) {
+          const e = map[k];
+          if (e && typeof e.dst === 'string' && e.dst.indexOf(find) >= 0) {
+            e.dst = e.dst.split(find).join(replace);
+            e.t = Date.now();
+            changed++;
+          }
+        }
+        if (changed) {
+          // Атомарно (tmp + rename), как TrsCache: прямой writeFileSync мог
+          // оставить полузаписанный data/trs/<hash>.json при сбое/краше.
+          writeJsonAtomic(trs.fileFor(exe), JSON.stringify(map, null, 1));
+        }
+        return sendJson(res, 200, { ok: true, changed: changed });
+      }
+      // --- Коллекции ( / 6e, аналог coll оригинала: collTypes,
+      // collReplaceDetails, collReplaceAnalysis) ---
+      // Хранилище: data/collections/<slug>.json. Типы: 'trs' — словарь пар
+      // «оригинал→перевод» (entries: src/dst/tag), 'replace' — правила
+      // замены по dst кэша (rules: find/replace/regex/flags/note).
+      // GET /api/collections — сводки списка (без массивов).
+      if (p === '/api/collections' && req.method === 'GET') {
+        return sendJson(res, 200, { ok: true, collections: collections.list() });
+      }
+      // POST /api/collections — создать/обновить. Тело: {id?, name, desc?,
+      // type, entries|rules|text?}. Без id — создание (id = slug из name);
+      // id существующей коллекции — обновление.
+      if (p === '/api/collections' && req.method === 'POST') {
+        const b = await readBody(req);
+        try {
+          const doc = collections.upsert(b);
+          return sendJson(res, 200, { ok: true, id: doc.id, collection: doc, text: collectionsLib.serializeText(doc) });
+        } catch (e) {
+          return sendJson(res, 400, { error: String(e && e.message || e) });
+        }
+      }
+      // POST /api/collections/import — импорт коллекции из JSON: {file}
+      // (base64 или путь на диске, как /api/trs/import), {collection: doc}
+      // или сам документ коллекции {name, type, entries|rules|text}.
+      if (p === '/api/collections/import' && req.method === 'POST') {
+        // Лимит тела 16 МБ: коллекция из файла в base64 может не влезать в
+        // дефолтные 4 МБ (readBody на переполнении рвёт сокет → ECONNRESET).
+        const b = await readBody(req, 16 * 1024 * 1024);
+        try {
+          let doc = null;
+          if (b && b.collection && typeof b.collection === 'object') doc = b.collection;
+          else if (b && b.file) {
+            if (typeof b.file === 'string' && b.file.length < 4096 && fs.existsSync(b.file)) {
+              doc = JSON.parse(fs.readFileSync(b.file, 'utf8'));
+            } else {
+              doc = JSON.parse(Buffer.from(String(b.file), 'base64').toString('utf8'));
+            }
+          } else if (b && typeof b === 'object' && !Array.isArray(b) && (b.name || b.type || b.entries || b.rules || b.text)) {
+            doc = b;
+          }
+          if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return sendJson(res, 400, { error: 'файл коллекции — не JSON-объект' });
+          const saved = collections.upsert(doc);
+          return sendJson(res, 200, { ok: true, id: saved.id, collection: saved, text: collectionsLib.serializeText(saved) });
+        } catch (e) {
+          return sendJson(res, 400, { error: 'импорт не удался: ' + String(e && e.message || e) });
+        }
+      }
+      // GET /api/collections/export?id= — выгрузить коллекцию JSON-файлом.
+      if (p === '/api/collections/export' && req.method === 'GET') {
+        const id = u.searchParams.get('id') || '';
+        if (!id) return sendJson(res, 400, { error: 'нужен id' });
+        const doc = collections.get(id);
+        if (!doc) return sendJson(res, 404, { error: 'коллекция не найдена' });
+        return sendJson(res, 200, doc);
+      }
+      // POST /api/collections/apply {id, gameExe} — применить к trs-кэшу
+      // игры: trs — merge пар (существующие правятся как ручные, новые
+      // добавляются), replace — замены по dst. Возвращает {applied, changed}.
+      if (p === '/api/collections/apply' && req.method === 'POST') {
+        const b = await readBody(req);
+        const exe = b.gameExe || b.exe;
+        const id = String(b.id || '');
+        if (!id || !exe) return sendJson(res, 400, { error: 'нужны id и gameExe' });
+        const doc = collections.get(id);
+        if (!doc) return sendJson(res, 404, { error: 'коллекция не найдена: ' + id });
+        try {
+          const r = collectionsLib.applyCollection(doc, trs, exe, {
+            // from — per-game override (record.fromLang), иначе настройка
+            from: b.from || resolveFromLang(exe),
+            to: b.to || config.get('toLang')
+          });
+          return sendJson(res, 200, {
+            ok: true, id: doc.id, type: doc.type,
+            applied: r.applied, changed: r.changed, added: r.added,
+            total: Object.keys(trs.get(exe)).length
+          });
+        } catch (e) {
+          return sendJson(res, 400, { error: String(e && e.message || e) });
+        }
+      }
+      // POST /api/collections/analyze {id, gameExe} — dry-run (аналог
+      // collReplaceAnalysis): сколько строк кэша затронет коллекция.
+      if (p === '/api/collections/analyze' && req.method === 'POST') {
+        const b = await readBody(req);
+        const exe = b.gameExe || b.exe;
+        const id = String(b.id || '');
+        if (!id || !exe) return sendJson(res, 400, { error: 'нужны id и gameExe' });
+        const doc = collections.get(id);
+        if (!doc) return sendJson(res, 404, { error: 'коллекция не найдена: ' + id });
+        const r = collectionsLib.analyzeCollection(doc, trs.get(exe));
+        return sendJson(res, 200, {
+          ok: true, id: doc.id, type: doc.type,
+          total: r.total, affected: r.affected, changes: r.changes, added: r.added, preview: r.preview
+        });
+      }
+      // GET /api/collections/:id — полная коллекция + текст для редактора;
+      // DELETE /api/collections/:id — удалить файл коллекции.
+      if (p.startsWith('/api/collections/') && (req.method === 'GET' || req.method === 'DELETE')) {
+        let id = p.slice('/api/collections/'.length);
+        try { id = decodeURIComponent(id); } catch (e) { return sendJson(res, 400, { error: 'битый id' }); }
+        if (!id || id.indexOf('/') >= 0 || !collectionsLib.validId(id)) return sendJson(res, 404, { error: 'коллекция не найдена' });
+        if (req.method === 'GET') {
+          const doc = collections.get(id);
+          if (!doc) return sendJson(res, 404, { error: 'коллекция не найдена' });
+          return sendJson(res, 200, { ok: true, id: doc.id, collection: doc, text: collectionsLib.serializeText(doc) });
+        }
+        const ok = collections.remove(id);
+        if (!ok) return sendJson(res, 404, { error: 'коллекция не найдена' });
+        return sendJson(res, 200, { ok: true, id: id });
+      }
+      // Проверка движка из настроек (кнопка «Проверить» в UI).
+      if (p === '/api/engines/test' && req.method === 'GET') {
+        const eng = u.searchParams.get('engine') || config.get('engine');
+        const from = config.get('fromLang'), to = config.get('toLang');
+        const t0 = Date.now();
+        try {
+          const out = await engines.translate('Это проверка перевода. Сегодня хорошая погода.', from, to, eng, config.get('engines'), { fetch: fetchImpl });
+          return sendJson(res, 200, { ok: true, engine: eng, sample: out, ms: Date.now() - t0 });
+        } catch (e) {
+          return sendJson(res, 200, { ok: false, engine: eng, error: String(e && e.message || e), ms: Date.now() - t0 });
+        }
+      }
+      // --- Читы ---
+      // Каталог пресетов — для UI-карточки «Читы».
+      if (p === '/api/cheats/presets' && req.method === 'GET') {
+        return sendJson(res, 200, { presets: cheatsLib.PRESETS });
+      }
+      // Применить чит: { gameExe, preset } или { gameExe, commands: [...] }.
+      // Пишем data/cheats/<sha1(exe)>.json; хук игры подхватит файл (boot +
+      // перепроверка раз в 2 с) и исполнит команды через свой движковый шов.
+      if (p === '/api/cheats/apply' && req.method === 'POST') {
+        const b = await readBody(req);
+        const exe = b.gameExe || b.exe;
+        if (!exe) return sendJson(res, 400, { error: 'нужен gameExe' });
+        let doc = null;
+        if (b.preset) {
+          const pr = cheatsLib.findPreset(b.preset);
+          if (!pr) return sendJson(res, 400, { error: 'неизвестный пресет: ' + b.preset });
+          doc = { preset: pr.id, engine: pr.engine, commands: pr.commands.slice(), t: Date.now() };
+        } else if (Array.isArray(b.commands) && b.commands.length) {
+          doc = { preset: '', engine: b.engine || 'custom', commands: b.commands.map(String), t: Date.now() };
+        } else {
+          return sendJson(res, 400, { error: 'нужен preset или список commands' });
+        }
+        cheats.put(exe, doc);
+        return sendJson(res, 200, { ok: true, file: cheats.fileFor(exe), commands: doc.commands });
+      }
+      // Снять читы с игры (удаляем файл — хук перестанет применять).
+      if (p === '/api/cheats/clear' && req.method === 'POST') {
+        const b = await readBody(req);
+        const exe = b.gameExe || b.exe;
+        if (!exe) return sendJson(res, 400, { error: 'нужен gameExe' });
+        return sendJson(res, 200, { ok: true, cleared: cheats.clear(exe) });
+      }
+      // Активные читы игры (для UI): null, если файла нет.
+      if (p === '/api/cheats/active' && req.method === 'GET') {
+        const exe = u.searchParams.get('gameExe') || u.searchParams.get('exe') || '';
+        return sendJson(res, 200, { active: exe ? cheats.get(exe) : null });
+      }
+      // --- Читы живой игры: аналог MCenter (по скриншотам MTool) ---
+      // GET /api/cheat/live — какие игры сейчас запущены (хук опрашивает очередь).
+      if (p === '/api/cheat/live' && req.method === 'GET') {
+        const now = Date.now();
+        const games = [];
+        let live = [];
+        try { live = cheatLive ? cheatLive.list(now) : []; } catch (e) { live = []; }
+        const all = library.list();
+        for (const it of live) {
+          const k = String(it.exe || '').toLowerCase();
+          const g = all.find(x => String(x.exe || '').toLowerCase() === k) || null;
+          games.push({ exe: it.exe, name: g ? g.name : path.basename(path.dirname(it.exe)), engine: cheatEngineOf(it.exe), lastSeen: now - (it.lastSeen || now) });
+        }
+        return sendJson(res, 200, { ok: true, games });
+      }
+      // GET /api/cheat/state?gameExe=... — снимок живой игры (items/switches/vars/actors/map...).
+      if (p === '/api/cheat/state' && req.method === 'GET') {
+        const exe = u.searchParams.get('gameExe') || u.searchParams.get('exe') || '';
+        if (!exe) return sendJson(res, 400, { ok: false, error: 'нужен gameExe' });
+        const eng = cheatEngineOf(exe);
+        const cl = cheatLibFor(eng);
+        if (!cl) return sendJson(res, 200, { ok: false, error: 'читы для движка не поддерживаются: ' + (eng || 'неизвестный') });
+        try {
+          const entry = mveval.enqueue(exe, cl.snapshotCode());
+          const r = await waitEvalResult(entry.id, 5000);
+          if (!r.ok) return sendJson(res, 200, { ok: false, error: r.error || 'ошибка снимка' });
+          return sendJson(res, 200, { ok: true, engine: eng, snapshot: r.result });
+        } catch (e) { return sendJson(res, 200, { ok: false, error: String(e && e.message || e) }); }
+      }
+      // POST /api/cheat/act {gameExe, act, ...args} — действие в живой игре.
+      if (p === '/api/cheat/act' && req.method === 'POST') {
+        const b = await readBody(req);
+        const exe = b.gameExe || b.exe || '';
+        if (!exe) return sendJson(res, 400, { ok: false, error: 'нужен gameExe' });
+        const eng = cheatEngineOf(exe);
+        const cl = cheatLibFor(eng);
+        if (!cl) return sendJson(res, 200, { ok: false, error: 'читы для движка не поддерживаются: ' + (eng || 'неизвестный') });
+        try {
+          const code = cl.actCode(b.act, b);
+          const entry = mveval.enqueue(exe, code);
+          const r = await waitEvalResult(entry.id, 5000);
+          return sendJson(res, 200, r.ok ? { ok: true, result: r.result === undefined ? null : r.result } : { ok: false, error: r.error || 'ошибка' });
+        } catch (e) { return sendJson(res, 200, { ok: false, error: String(e && e.message || e) }); }
+      }
+      // Lock-статусы (Save/Load Lock Status переключателей/переменных/предметов).
+      if (p === '/api/cheat/locks' && req.method === 'GET') {
+        const exe = u.searchParams.get('gameExe') || u.searchParams.get('exe') || '';
+        let locks = {};
+        try { locks = (exe && cheatLocks) ? cheatLocks.all(exe) : {}; } catch (e) { locks = {}; }
+        return sendJson(res, 200, { ok: true, locks });
+      }
+      if (p === '/api/cheat/locks/save' && req.method === 'POST') {
+        const b = await readBody(req);
+        const exe = b.gameExe || b.exe || '';
+        if (!exe) return sendJson(res, 400, { ok: false, error: 'нужен gameExe' });
+        if (!cheatLocks) return sendJson(res, 200, { ok: false, error: 'LockStore недоступен (нет server/cheatmv.js)' });
+        try {
+          cheatLocks.save(exe, b.kind, b.values || {});
+          return sendJson(res, 200, { ok: true, locks: cheatLocks.all(exe) });
+        } catch (e) { return sendJson(res, 400, { ok: false, error: String(e && e.message || e) }); }
+      }
+      // --- Eval-мост MV/MZ ---
+      // Каталог mvlang-пресетов (noclip/alwaysDash/godMode/...).
+      if (p === '/api/mv/presets' && req.method === 'GET') {
+        return sendJson(res, 200, { presets: evalMvLib.MV_PRESETS });
+      }
+      // Поставить JS-команду в очередь живой игры: {gameExe, code} -> {id}.
+      if (p === '/api/mv/eval' && req.method === 'POST') {
+        const b = await readBody(req);
+        try {
+          const entry = mveval.enqueue(b.gameExe || b.exe, b.code);
+          return sendJson(res, 200, { ok: true, id: entry.id });
+        } catch (e) {
+          return sendJson(res, e.status || 400, { error: String(e && e.message || e) });
+        }
+      }
+      // Хук игры опрашивает очередь (раз в ~1.5 с): {commands:[{id, code}]}.
+      if (p === '/api/game/commands' && req.method === 'GET') {
+        const exe = u.searchParams.get('gameExe') || u.searchParams.get('exe') || '';
+        if (exe && cheatLive) { try { cheatLive.touch(exe); } catch (e) { /* noop */ } }
+        return sendJson(res, 200, { commands: mveval.poll(exe) });
+      }
+      // Результат выполнения команды от хука: {id, ok, result?|error?}.
+      if (p === '/api/game/commands/result' && req.method === 'POST') {
+        const b = await readBody(req);
+        if (!b || !b.id) return sendJson(res, 400, { error: 'нужен id' });
+        try {
+          const rec = mveval.setResult(b);
+          return sendJson(res, 200, { ok: true, stored: rec.id });
+        } catch (e) {
+          return sendJson(res, e.status || 400, { error: String(e && e.message || e) });
+        }
+      }
+      // Результат по id: {id, ok, result|error} | {pending:true} | 404.
+      if (p === '/api/mv/result' && req.method === 'GET') {
+        const id = u.searchParams.get('id') || '';
+        if (!id) return sendJson(res, 400, { error: 'нужен id' });
+        const r = mveval.getResult(id);
+        if (!r) return sendJson(res, 404, { error: 'нет такого id', found: false });
+        return sendJson(res, 200, r);
+      }
+      // --- AI-помощник ---
+      // Чат-панель UI -> openai-совместимый движок из config (engines.js).
+      // history — массив {role, content} из localStorage клиента (сервер
+      // stateless, шлём последние сообщения как контекст).
+      if (p === '/api/ai/ask' && req.method === 'POST') {
+        const b = await readBody(req);
+        const text = String(b.text || '').trim();
+        if (!text) return sendJson(res, 400, { error: 'нужен text' });
+        // Контекст приложения для помощника: игры библиотеки, сессия,
+        // пакетный перевод, запущенные процессы, настройки перевода.
+        let ctx = '';
+        try {
+          const games = library.list().map(g => g.name + ' (' + (g.engine || '?') + ')');
+          const sess = session.status();
+          const bat = batch.status();
+          ctx = '\n\nСостояние приложения OpenTranslator (для orientира):\n' +
+            '- Игры в библиотеке: ' + (games.length ? games.join(', ') : 'нет') + '\n' +
+            '- Живая сессия перевода: ' + (sess && sess.active ? 'активна' : 'нет') +
+            (sess && sess.count != null ? ' (строк: ' + sess.count + ')' : '') + '\n' +
+            '- Пакетный перевод: ' + (bat && bat.running ? 'идёт (' +
+              (bat.current ? bat.current.name + ', шаг ' + bat.current.step : '') + ')' : 'не идёт') + '\n' +
+            '- Запущенные игры: ' + (launchedGames.length
+              ? launchedGames.map(x => x.name + ' pid=' + x.pid).join(', ') : 'нет') + '\n' +
+            '- Настройки перевода: ' + config.get('fromLang') + '→' + config.get('toLang') +
+            ', движок ' + config.get('engine');
+        } catch (e) { ctx = ''; }
+        try {
+          const reply = await engines.aiAsk(text, b.history, config.get('engines'),
+            { fetch: fetchImpl, contextSuffix: ctx });
+          return sendJson(res, 200, { ok: true, reply: reply });
+        } catch (e) {
+          return sendJson(res, 200, { ok: false, error: String(e && e.message || e) });
+        }
+      }
+      // --- Галерея тем и ИИ-дизайнер скинов ---
+      // Каталог пользовательских тем: data/themes/<id>.json (variables whitelist
+      // + hex-валидация — server/themes.js). GET /api/themes — список + каталог
+      // переменных/дефолтов для UI; POST — сохранить/обновить; GET/DELETE
+      // /api/themes/:id — одна тема / удалить.
+      if (p === '/api/themes' && req.method === 'GET') {
+        return sendJson(res, 200, {
+          themes: themesLib.listThemes(dataRoot),
+          catalog: themesLib.catalog()
+        });
+      }
+      if (p === '/api/themes' && req.method === 'POST') {
+        const b = await readBody(req);
+        const r = themesLib.saveTheme(dataRoot, b);
+        if (r.error) return sendJson(res, 400, { error: r.error });
+        return sendJson(res, 200, { ok: true, theme: r.theme, updated: r.updated });
+      }
+      if (p.startsWith('/api/themes/') && req.method === 'GET') {
+        let id = '';
+        try { id = decodeURIComponent(p.slice('/api/themes/'.length)); } catch (e) { return sendJson(res, 400, { error: 'битый id' }); }
+        const th = themesLib.loadTheme(dataRoot, id);
+        if (!th) return sendJson(res, 404, { error: 'тема не найдена' });
+        return sendJson(res, 200, th);
+      }
+      if (p.startsWith('/api/themes/') && req.method === 'DELETE') {
+        let id = '';
+        try { id = decodeURIComponent(p.slice('/api/themes/'.length)); } catch (e) { return sendJson(res, 400, { error: 'битый id' }); }
+        if (!themesLib.deleteTheme(dataRoot, id)) return sendJson(res, 404, { error: 'тема не найдена' });
+        return sendJson(res, 200, { ok: true, id: id });
+      }
+      // POST /api/ai/palette {prompt, save?} — ИИ-дизайнер: engines.aiAsk со
+      // строгим системным промптом (JSON {name, base, vars}), парсинг с
+      // фолбэком ```json```, валидация hex/whitelist, сохранение темой
+      // (save:false — только вернуть палитру для превью в UI).
+      if (p === '/api/ai/palette' && req.method === 'POST') {
+        const b = await readBody(req);
+        const prompt = String(b.prompt || '').trim();
+        if (!prompt) return sendJson(res, 400, { error: 'нужен prompt' });
+        try {
+          const r = await themesLib.generatePalette(dataRoot, prompt, config.get('engines'), {
+            fetch: fetchImpl, save: b.save !== false
+          });
+          if (r.theme) return sendJson(res, 200, { ok: true, theme: r.theme, saved: true });
+          return sendJson(res, 200, { ok: true, palette: r.palette, saved: false });
+        } catch (e) {
+          return sendJson(res, 200, { ok: false, error: String(e && e.message || e) });
+        }
+      }
+      // --- Мастер отчётов об ошибках ---
+      // Каталог шрифтов для select «Шрифт игры» (data/fonts/*.ttf +
+      // internal family name из name-таблицы).
+      if (p === '/api/fonts' && req.method === 'GET') {
+        return sendJson(res, 200, { fonts: fontsLib.listFontsWithFamily(ROOT) });
+      }
+      // --- Фоны/параллакс игрового окна ---
+      // GET /api/backgrounds — каталог data/backgrounds/ + текущий config.background
+      // для UI-карточки «Фон/параллакс».
+      if (p === '/api/backgrounds' && req.method === 'GET') {
+        return sendJson(res, 200, {
+          backgrounds: bgLib.listBackgrounds(dataRoot),
+          config: bgLib.normalizeBackground(config.get('background'))
+        });
+      }
+      // POST /api/backgrounds/upload {name, data} — upload картинки фона
+      // (data URL/base64 из браузера) в data/backgrounds/ (по образцу обложек).
+      if (p === '/api/backgrounds/upload' && req.method === 'POST') {
+        // Лимит тела чуть выше 4 МБ: картинка 2.5–3 МБ в base64 иначе молча
+        // превращалась в 400 «нужны name и data» вместо проверки bgLib
+        // (там свой предел 2.5 МБ и внятная ошибка).
+        let b;
+        try {
+          b = await readBody(req, 8 * 1024 * 1024, { strict: true });
+        } catch (e) {
+          if (e && e.code === 'too_large') {
+            return sendJson(res, 413, { error: 'фон слишком большой: тело запроса больше 8 МБ' });
+          }
+          throw e;
+        }
+        if (!b || !b.data) return sendJson(res, 400, { error: 'нужны name и data (data URL или base64)' });
+        const r = bgLib.saveBackgroundUpload(dataRoot, b.name, b.data);
+        if (r.error) return sendJson(res, 400, { error: r.error });
+        return sendJson(res, 200, r);
+      }
+      // POST /api/backgrounds/remove {name} — удалить картинку фона.
+      if (p === '/api/backgrounds/remove' && req.method === 'POST') {
+        const b = await readBody(req);
+        return sendJson(res, 200, { ok: bgLib.removeBackground(dataRoot, b && b.name) });
+      }
+      // GET /api/backgrounds/file?name=... — байты картинки фона для хука
+      // (CSS background-image из страницы игры; CORS '*' обязателен).
+      if (p === '/api/backgrounds/file' && req.method === 'GET') {
+        const r = bgLib.readBackground(dataRoot, u.searchParams.get('name') || '');
+        if (!r) return sendJson(res, 404, { error: 'фон не найден' });
+        res.writeHead(200, {
+          'Content-Type': r.mime,
+          'Content-Length': r.buf.length,
+          'Access-Control-Allow-Origin': '*',
+          'Cache-Control': 'no-store'
+        });
+        return res.end(r.buf);
+      }
+      // Компиляция промпта отчёта: сервер знает имя игры по exe (библиотека)
+      // и хвост строк сессии перевода (attachSession). Клиент затем шлёт
+      // промпт в /api/ai/ask, а ответ — в /api/error-report/save.
+      if (p === '/api/error-report/compile' && req.method === 'POST') {
+        const b = await readBody(req);
+        const gameExe = String(b.gameExe || '');
+        let gameName = '';
+        if (gameExe) {
+          const g = library.list().find(x => x.exe === gameExe);
+          if (g) gameName = g.name || '';
+        }
+        let sessionLines = [];
+        if (b.attachSession) {
+          try {
+            const st = session.status();
+            sessionLines = (st.logTail || []).map(e => ({
+              text: e.text, translated: e.translated, engine: e.engine, cached: e.cached
+            }));
+          } catch (e) { /* сессия недоступна — без строк */ }
+        }
+        const prompt = errorreport.compilePrompt({
+          type: b.type, gameExe: gameExe, gameName: gameName,
+          description: b.description, sessionLines: sessionLines, hasShot: !!b.hasShot
+        });
+        return sendJson(res, 200, { ok: true, prompt: prompt, gameName: gameName });
+      }
+      // Сохранение отчёта в data/error-reports/<ts>.json (пишется после
+      // ответа AI; reply может отсутствовать, если движок ошибся).
+      if (p === '/api/error-report/save' && req.method === 'POST') {
+        const b = await readBody(req, 14 * 1024 * 1024);
+        const file = errorreport.saveReport(errorReportDir, {
+          type: String(b.type || ''),
+          gameExe: String(b.gameExe || ''),
+          gameName: String(b.gameName || ''),
+          description: String(b.description || ''),
+          prompt: String(b.prompt || ''),
+          reply: b.reply == null ? '' : String(b.reply),
+          error: b.error == null ? '' : String(b.error),
+          shotDataUrl: b.shot ? String(b.shot) : ''
+        });
+        if (!file) return sendJson(res, 200, { ok: false, error: 'не удалось записать отчёт' });
+        // Имя сохранённого скриншота (если он был приложен).
+        let shot = '';
+        const base = path.basename(file, '.json');
+        for (const ex of ['.png', '.jpg', '.webp']) {
+          if (fs.existsSync(path.join(errorReportDir, base + ex))) { shot = base + ex; break; }
+        }
+        return sendJson(res, 200, { ok: true, file: file, shot: shot });
+      }
+      // --- Live-редактор переменных Ren'Py ---
+      // POST /api/renpy/vars/set {gameExe, name, value?|delta?} — команда в
+      // очередь; хук игры забирает её через GET /api/renpy/commands и
+      // возвращает результат POST /api/renpy/commands/result.
+      if (p === '/api/renpy/vars/set' && req.method === 'POST') {
+        const b = await readBody(req);
+        const exe = String(b.gameExe || b.exe || '');
+        const r = renpyVars.set(exe, b.name, b);
+        if (!r.ok) return sendJson(res, 400, { error: r.error });
+        const cmd = r.command;
+        return sendJson(res, 200, {
+          ok: true, id: cmd.id, command: {
+            id: cmd.id, op: cmd.op, name: cmd.name,
+            value: cmd.value, delta: cmd.delta
+          }
+        });
+      }
+      // POST /api/renpy/vars/get {gameExe, name} — прочитать переменную
+      // (хук вернёт repr значения через результат команды).
+      if (p === '/api/renpy/vars/get' && req.method === 'POST') {
+        const b = await readBody(req);
+        const exe = String(b.gameExe || b.exe || '');
+        const r = renpyVars.get(exe, b.name);
+        if (!r.ok) return sendJson(res, 400, { error: r.error });
+        return sendJson(res, 200, { ok: true, id: r.command.id, command: { id: r.command.id, op: 'get', name: r.command.name } });
+      }
+      // POST /api/renpy/vars/snapshot {gameExe, vars} — хук шлёт снимок
+      // store (только простые типы, name -> repr).
+      if (p === '/api/renpy/vars/snapshot' && req.method === 'POST') {
+        const b = await readBody(req);
+        const exe = String(b.gameExe || b.exe || '');
+        if (!exe) return sendJson(res, 400, { error: 'нужен gameExe' });
+        const r = renpyVars.snapshot(exe, b.vars);
+        return sendJson(res, 200, { ok: true, count: r.count, total: r.total });
+      }
+      // GET /api/renpy/vars?gameExe=... — последний снимок переменных.
+      if (p === '/api/renpy/vars' && req.method === 'GET') {
+        const exe = u.searchParams.get('gameExe') || u.searchParams.get('exe') || '';
+        if (!exe) return sendJson(res, 400, { error: 'нужен gameExe' });
+        return sendJson(res, 200, renpyVars.snapshotFor(exe));
+      }
+      // GET /api/renpy/commands?gameExe=... — хук забирает очередь команд.
+      if (p === '/api/renpy/commands' && req.method === 'GET') {
+        const exe = u.searchParams.get('gameExe') || u.searchParams.get('exe') || '';
+        if (!exe) return sendJson(res, 400, { error: 'нужен gameExe' });
+        return sendJson(res, 200, { ok: true, commands: renpyVars.takeCommands(exe) });
+      }
+      // POST /api/renpy/commands/result {id, ok, value?, error?} — ответ хука.
+      if (p === '/api/renpy/commands/result' && req.method === 'POST') {
+        const b = await readBody(req);
+        const r = renpyVars.result(b);
+        if (!r.found) return sendJson(res, 404, { error: r.error });
+        return sendJson(res, 200, { ok: true, id: r.id, snapshotUpdated: r.snapshotUpdated, result: r.result });
+      }
+      // --- Файловый менеджер ---
+      // GET /api/fm/list?gameExe=&dir= — файлы/папки каталога (hideBackups
+      // по умолчанию; hideBackups=0 — показать .otbak/.trash).
+      if (p === '/api/fm/list' && req.method === 'GET') {
+        try {
+          return sendJson(res, 200, fm.list(fmReqFromQuery(u), u.searchParams.get('dir') || '',
+            { hideBackups: u.searchParams.get('hideBackups') !== '0' }));
+        } catch (e) { return fmFail(res, e); }
+      }
+      // GET /api/fm/read?gameExe=&file=[&mode=base64] — текст или base64
+      // (лимит 2 МБ; бинарные: binary:true, text:null).
+      if (p === '/api/fm/read' && req.method === 'GET') {
+        try {
+          const req0 = fmReqFromQuery(u);
+          const file = u.searchParams.get('file') || '';
+          const mode = u.searchParams.get('mode') || 'text';
+          return sendJson(res, 200, mode === 'base64'
+            ? fm.readBase64(req0, file)
+            : fm.readText(req0, file));
+        } catch (e) { return fmFail(res, e); }
+      }
+      // GET /api/fm/download?gameExe=&file= — скачать файл игры целиком
+      // (стрим без лимита предпросмотра 2 МБ; Content-Disposition attachment).
+      if (p === '/api/fm/download' && req.method === 'GET') {
+        try {
+          const req0 = fmReqFromQuery(u);
+          const f0 = fm.resolveFile(req0, u.searchParams.get('file') || '');
+          res.writeHead(200, {
+            'Content-Type': 'application/octet-stream',
+            'Content-Length': f0.size,
+            'Content-Disposition': "attachment; filename*=UTF-8''" + encodeURIComponent(path.basename(f0.rel)),
+            'X-Content-Type-Options': 'nosniff'
+          });
+          const st = fs.createReadStream(f0.abs);
+          st.on('error', () => { try { res.destroy(); } catch (e) { /* noop */ } });
+          res.on('close', () => { try { st.destroy(); } catch (e) { /* noop */ } });
+          return st.pipe(res);
+        } catch (e) { return fmFail(res, e); }
+      }
+      // POST /api/fm/write {gameExe|root, file, content, encoding?} —
+      // запись с авто-бэкапом <file>.otbak при перезаписи.
+      if (p === '/api/fm/write' && req.method === 'POST') {
+        const b = await readBody(req);
+        try {
+          return sendJson(res, 200, fm.write(
+            { gameExe: b.gameExe || b.exe || '', root: b.root || '' },
+            b.file, b.content, { encoding: b.encoding || 'utf8' }));
+        } catch (e) { return fmFail(res, e); }
+      }
+      // POST /api/fm/rename {gameExe|root, from, to}
+      if (p === '/api/fm/rename' && req.method === 'POST') {
+        const b = await readBody(req);
+        try {
+          return sendJson(res, 200, fm.rename(
+            { gameExe: b.gameExe || b.exe || '', root: b.root || '' }, b.from, b.to));
+        } catch (e) { return fmFail(res, e); }
+      }
+      // POST /api/fm/mkdir {gameExe|root, dir}
+      if (p === '/api/fm/mkdir' && req.method === 'POST') {
+        const b = await readBody(req);
+        try {
+          return sendJson(res, 200, fm.mkdir(
+            { gameExe: b.gameExe || b.exe || '', root: b.root || '' }, b.dir));
+        } catch (e) { return fmFail(res, e); }
+      }
+      // POST /api/fm/delete {gameExe|root, file} — перенос в .trash/ под корнем.
+      if (p === '/api/fm/delete' && req.method === 'POST') {
+        const b = await readBody(req);
+        try {
+          return sendJson(res, 200, fm.remove(
+            { gameExe: b.gameExe || b.exe || '', root: b.root || '' }, b.file));
+        } catch (e) { return fmFail(res, e); }
+      }
+      // GET /api/fm/search?gameExe=&q=&limit= — поиск по имени (рекурсивно).
+      if (p === '/api/fm/search' && req.method === 'GET') {
+        try {
+          const limit = parseInt(u.searchParams.get('limit') || '', 10) || undefined;
+          return sendJson(res, 200, fm.search(fmReqFromQuery(u), u.searchParams.get('q') || '', { limit: limit }));
+        } catch (e) { return fmFail(res, e); }
+      }
+      // GET /api/fm/archives?gameExe= — какие архивы есть в папке игры.
+      if (p === '/api/fm/archives' && req.method === 'GET') {
+        try {
+          return sendJson(res, 200, fm.archives(fmReqFromQuery(u)));
+        } catch (e) { return fmFail(res, e); }
+      }
+      // GET /api/fm/archive/list?gameExe=&archive= — записи архива (xp3/pak/pck/wolf).
+      if (p === '/api/fm/archive/list' && req.method === 'GET') {
+        try {
+          return sendJson(res, 200, fm.archiveList(fmReqFromQuery(u), u.searchParams.get('archive') || ''));
+        } catch (e) { return fmFail(res, e); }
+      }
+      // GET /api/fm/archive/read?gameExe=&archive=&entry=[&mode=base64] —
+      // чтение записи архива (только чтение, лимит 2 МБ).
+      if (p === '/api/fm/archive/read' && req.method === 'GET') {
+        try {
+          return sendJson(res, 200, fm.archiveRead(
+            fmReqFromQuery(u), u.searchParams.get('archive') || '',
+            u.searchParams.get('entry') || '',
+            { base64: u.searchParams.get('mode') === 'base64' }));
+        } catch (e) { return fmFail(res, e); }
+      }
+      // --- статика UI ---
+      if (!p.startsWith('/api/')) {
+        let file = p === '/' ? '/index.html' : p;
+        const pub = path.normalize(publicDir);
+        const full = path.normalize(path.join(pub, file));
+        // Границу каталога сверяем с разделителем: иначе префикс «.../public»
+        // пропустил бы соседний каталог «.../public-old/...».
+        const inside = full.startsWith(pub.endsWith(path.sep) ? pub : pub + path.sep);
+        if (inside && fs.existsSync(full) && fs.statSync(full).isFile()) {
+          const ext = path.extname(full).toLowerCase();
+          // Файл читаем ДО writeHead: иначе ошибка чтения (файл удалили между
+          // проверкой и чтением) уходила в catch уже после отправленных
+          // заголовков → ERR_HTTP_HEADERS_SENT и падение процесса.
+          const buf = fs.readFileSync(full);
+          res.writeHead(200, {
+            'Content-Type': MIME[ext] || 'application/octet-stream',
+            // : статику UI не кэшируем — окно приложения живёт в
+            // постоянном профиле (data/ui-profile), и без no-store Edge
+            // после обновления показывал старые index.html/style.css из кэша.
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff'
+          });
+          return res.end(buf);
+        }
+        return sendJson(res, 404, { error: 'not found' });
+      }
+      return sendJson(res, 404, { error: 'unknown api' });
+    } catch (e) {
+      // Если ответ уже начат (стрим скачивания/статика), sendJson() внутри
+      // catch бросил бы ERR_HTTP_HEADERS_SENT → снова rejected promise у
+      // async-обработчика и падение процесса. Просто закрываем ответ.
+      // Сам catch тоже не должен бросать (сокет мог быть уже уничтожен).
+      try {
+        if (res.headersSent) {
+          try { res.end(); } catch (e2) { /* сокет уже закрыт */ }
+          return;
+        }
+        return sendJson(res, 500, { error: String(e && e.message || e) });
+      } catch (e2) {
+        try { res.destroy(); } catch (e3) { /* noop */ }
+      }
+    }
+  });
+  // Закрытие сервера (тесты/перезапуск): сбросить буферы на диск, снять
+  // таймеры и отписать exit-хук — иначе createApp в одном процессе копил
+  // слушатели и карты trsBuf.
+  server.on('close', () => {
+    trsExitFns.delete(trsFlushOnExit);
+    trsShutdown();
+    clearInterval(uiSweepTimer);
+    uiCancelGone();
+  });
+
+  return { server, config, library, session, trs, translateForGame, batch, overlay, mapper, cheats, mveval, glossary, renpyVars, collections, fm, ensureGameLang, resolveFromLang };
+}
+
+function openBrowser(url, mode) {
+  // : интерфейс по умолчанию открывается отдельным окном
+  // приложения (Edge/Chrome --app — без вкладок и адресной строки),
+  // а не вкладкой браузера. Фолбэк — системный браузер.
+  // Принудительно вкладка: config.uiMode='browser' или OT_UI_MODE=browser.
+  const m = mode || process.env.OT_UI_MODE || 'window';
+  if (m !== 'browser') {
+    try {
+      if (appwindow.openAppWindow(url)) return;
+    } catch (e) { /* фолбэк ниже */ }
+  }
+  try {
+    let ch = null;
+    if (process.platform === 'win32') {
+      ch = spawn('cmd.exe', ['/c', 'start', '', url], { detached: true, stdio: 'ignore' });
+    } else if (process.platform === 'darwin') {
+      ch = spawn('open', [url], { detached: true, stdio: 'ignore' });
+    } else {
+      ch = spawn('xdg-open', [url], { detached: true, stdio: 'ignore' });
+    }
+    // Ошибка запуска приходит событием 'error' — без обработчика она роняет
+    // процесс сервера (как в appwindow.js).
+    if (ch) { ch.on('error', () => { /* браузер не запустился */ }); ch.unref(); }
+  } catch (e) { /* не критично */ }
+}
+
+// Обновить уже установленные файлы хуков в папках игр библиотеки (MV/MZ/NW):
+// игра, запущенная напрямую (двойной клик по exe в проводнике), тоже должна
+// получать свежий хук — иначе новые возможности (меню/выборы/drawText) в ней
+// не работают до первого запуска через OpenTranslator.
+function refreshInstalledHooks(app) {
+  let n = 0;
+  try {
+    const readSrc = (rel) => { try { return fs.readFileSync(path.join(ROOT, rel)); } catch (e) { return null; } };
+    const mvSrc = readSrc('hooks/mv/ot_hook.js');
+    const nwSrc = readSrc('hooks/nw/ot_hook.js');
+    const rgssSrc = readSrc('hooks/rgss/ot_hook.rb');
+    const renpySrc = readSrc('hooks/renpy/ot_hook.rpy');
+    if (!mvSrc && !nwSrc && !rgssSrc && !renpySrc) return 0;
+    for (const g of app.library.list()) {
+      if (!g.exe) continue;
+      const dir = path.dirname(g.exe);
+      // Файл запуска StartWithTool.bat — если его нет у игры библиотеки, создаём
+      // (раньше он делался только при добавлении/запуске через программу).
+      try {
+        const batMissing = !fs.existsSync(path.join(dir, 'StartWithTool.bat')) ||
+          !fs.existsSync(path.join(dir, 'RemoveOpenTranslator.bat'));
+        // Только если инструмент в игре есть: иначе после RemoveOpenTranslator.bat
+        // эти файлы появлялись бы снова в течение минуты.
+        const installed = ['', 'www/js', 'js', 'www', '_OtScripts', 'game']
+          .some(d => fs.existsSync(path.join(dir, d, 'ot_hook_config.json'))) ||
+          fs.existsSync(path.join(dir, 'ot-tr')) || fs.existsSync(path.join(dir, 'StartWithTool.bat'));
+        if (batMissing && installed && fs.existsSync(g.exe)) {
+          launchLib.generateBat(g.exe, ROOT, 0);
+          n++;
+        }
+      } catch (e) { /* папка read-only и т.п. */ }
+      // Все движки с файловым хуком (MV/MZ/NW — в web-каталоге, RGSS — ruby
+      // в _OtScripts, Ren'Py — ot_hook.rpy в game): обновляем установленные.
+      const pairs = [];
+      for (const web of [path.join(dir, 'www'), dir]) {
+        pairs.push([mvSrc, path.join(web, 'js', 'ot_hook.js')], [nwSrc, path.join(web, 'ot_hook.js')]);
+      }
+      pairs.push([rgssSrc, path.join(dir, '_OtScripts', 'ot_hook.rb')], [renpySrc, path.join(dir, 'game', 'ot_hook.rpy')]);
+      {
+        for (const [src, dst] of pairs) {
+          if (!src) continue;
+          try {
+            if (!fs.existsSync(dst)) continue;
+            const cur = fs.readFileSync(dst);
+            if (cur.length !== src.length || !cur.equals(src)) { fs.writeFileSync(dst, src); n++; }
+            // Конфиг автозапуска моста рядом с хуком (otDir + nodeExe).
+            launchLib.writeHookConfig(path.dirname(dst), ROOT);
+          } catch (e) { /* пропускаем игру */ }
+        }
+      }
+    }
+  } catch (e) { /* не критично */ }
+  return n;
+}
+
+// Перезапуск сервера из UI: поднимаем новый процесс с теми же аргументами,
+// кроме --launch (перезапуск сервера не должен заново запускать игру) и с
+// --no-browser (окно программы уже открыто). Новый процесс ждёт
+// OT_RESTART_DELAY мс перед listen — старый успевает освободить порт.
+function restartServerProcess() {
+  const args = process.argv.slice(1).filter(a => !/^--launch=/.test(a));
+  if (!args.includes('--no-browser')) args.push('--no-browser');
+  try {
+    const ch = spawn(process.execPath, args, {
+      cwd: ROOT, detached: true, stdio: 'ignore', windowsHide: true,
+      env: Object.assign({}, process.env, { OT_RESTART_DELAY: '800' })
+    });
+    ch.on('error', () => { /* не поднялся — UI покажет недоступность */ });
+    ch.unref();
+  } catch (e) { /* noop */ }
+}
+
+function main() {
+  // Отложенный старт после перезапуска сервера (см. restartServerProcess).
+  const restartDelay = parseInt(process.env.OT_RESTART_DELAY || '', 10);
+  if (restartDelay > 0) {
+    delete process.env.OT_RESTART_DELAY;
+    setTimeout(main, Math.min(restartDelay, 10000));
+    return;
+  }
+  const args = parseArgv(process.argv.slice(2));
+  let app = null;
+  // Остановка сервера при закрытии окна программы (последний UI-клиент ушёл).
+  function stopServer() {
+    try { if (app && app.server.close) app.server.close(); } catch (e) { /* noop */ }
+    try { if (app && app.server.closeAllConnections) app.server.closeAllConnections(); } catch (e) { /* noop */ }
+    setTimeout(() => process.exit(0), 150);
+  }
+  app = createApp({
+    onAllUiClosed: stopServer,
+    onRestart: () => {
+      // Ответ /api/server/restart уже отправлен: поднимаем новый процесс и выходим.
+      restartServerProcess();
+      try { if (app.server.close) app.server.close(); } catch (e) { /* noop */ }
+      setTimeout(() => process.exit(0), 120);
+    }
+  });
+  const port = args.port || envPort() || app.config.get('port') || 37883;
+
+  app.server.on('error', e => {
+    if (e.code === 'EADDRINUSE' && args.launch) {
+      // Сервер уже работает (или порт держит оригинал Ot) —
+      // делегируем запуск работающему серверу и выходим.
+      launchLib.postLaunch(port, args.launch).then(ok => {
+        if (ok) {
+          console.log('OpenTranslator: запуск делегирован работающему серверу на порту ' + port);
+          // Сервер уже был запущен — игру он запустил, но окно интерфейса в
+          // этом пути никто не открывал (StartWithTool.bat → запуск игры без
+          // окна программы). Открываем окно (или активируем уже открытое).
+          let waiting = false;
+          if (!args.noBrowser && app.config.get('autoOpenBrowser') !== false) {
+            try { openBrowser('http://127.0.0.1:' + port, app.config.get('uiMode') || 'window'); waiting = true; } catch (e) { /* ignore */ }
+          }
+          // openAppWindow() запускает окно асинхронно (сначала HTTP-проверка
+          // уже открытого окна на CDP-порту, потом spawn). Немедленный
+          // process.exit() убил бы этот путь — даём ему 2.5 с.
+          if (waiting) setTimeout(() => process.exit(0), 2500); else process.exit(0);
+          return;   // не проваливаемся в ветку «/api/launch не ответил»
+        }
+        console.error('Порт ' + port + ' занят, но /api/launch не ответил. Возможно, это оригинал Ot — запустите с --port=38000.');
+        process.exit(1);
+      });
+      return;
+    }
+    console.error('Ошибка сервера:', e.message);
+    process.exit(1);
+  });
+
+  app.server.listen(port, '127.0.0.1', () => {
+    console.log('OpenTranslator: http://127.0.0.1:' + port);
+    // Свежие хуки — во все игры библиотеки, где они уже стоят (запуск напрямую
+    // из проводника тоже должен видеть новые переводы меню/выборов).
+    try { const n = refreshInstalledHooks(app); if (n) console.log('Обновлены хуки в папках игр: ' + n); } catch (e) { /* noop */ }
+    // Периодическая досинхронизация: хук в папке игры всегда актуален, даже
+    // если игру запускают напрямую (двойной клик по exe), а не из приложения.
+    const hookSyncTimer = setInterval(() => { try { refreshInstalledHooks(app); } catch (e) { /* noop */ } }, 60000);
+    if (hookSyncTimer.unref) hookSyncTimer.unref();
+    if (args.launch) {
+      if (!fs.existsSync(args.launch)) {
+        console.error('Игра не найдена: ' + args.launch);
+        process.exit(1);
+      }
+      let hooked = false;
+      try { hooked = !!launchLib.installMvHook(args.launch, ROOT); } catch (e) { /* не MV/MZ */ }
+      let fontEngine = hooked ? 'mv' : null;
+      if (!hooked) { try { if (launchLib.installRenpyHook(args.launch, ROOT)) fontEngine = 'renpy'; } catch (e) { /* не renpy */ } }
+      if (!hooked) { try { launchLib.installNwHook(args.launch, ROOT); } catch (e) { /* не nw */ } }
+      // ВАЖНО: не перезаписываем `hooked` результатом Unity-хука — ниже
+      // `engineKind = hooked ? 'mv' : ''` (см. /api/launch).
+      if (!hooked) { try { launchLib.installUnityHook(args.launch, ROOT); } catch (e) { /* не unity mono */ } }
+      // Unity IL2CPP: MelonLoader-рантайм + прокси + мод + диагностика.
+      // Вызывается после unity-хука (обе ветки launch).
+      let il2cppHookCli = null;
+      try { il2cppHookCli = launchLib.installIl2CppHook(args.launch, ROOT); } catch (e) { /* не unity il2cpp */ }
+      if (il2cppHookCli) {
+        console.log('Unity IL2CPP-хук: MelonLoader ' + (il2cppHookCli.mlRuntimeOk ? 'на месте' : 'НЕ найден') +
+          ', прокси=' + (il2cppHookCli.proxyKind || (il2cppHookCli.proxyBlocked ? 'ЗАБЛОКИРОВАН (winhttp+version заняты)' : 'нет')) +
+          ', мод=' + (il2cppHookCli.modInstalled ? 'да' : 'НЕТ') +
+          ', Il2CppAssemblies=' + (il2cppHookCli.assembliesCached ? 'кэш' : 'первый запуск (генерация 20-120 с)'));
+      }
+      // Wolf RPG: серверный хук (рабочий каталог ot-tr/wolf/ + маркер).
+      try { launchLib.installWolfHook(args.launch, ROOT); } catch (e) { /* не wolf */ }
+      // KiriKiri/KAG3: init-хуки addAutoPath("ot-tr/") (loose-перевод из xp3).
+      try { launchLib.installKrkrHook(args.launch, ROOT); } catch (e) { /* не krkr */ }
+      // Язык игры (per-game override) и запись библиотеки — ДО импорта
+      // документа: иначе записи кэша из ManualTransFile получат дефолтный
+      // from и живой перевод (с record.fromLang) их не найдёт (см. /api/launch).
+      const gameRec = app.library.list().find(g => g.exe === args.launch) || null;
+      if (gameRec) { try { app.ensureGameLang(gameRec); } catch (e) { /* не критично */ } }
+      try { launchLib.importTrsDocForGame(args.launch, app.trs, app.resolveFromLang(args.launch), app.config.get('toLang')); } catch (e) { /* без документа */ }
+      try { launchLib.backupSaves(args.launch, ROOT); } catch (e) { /* без сейвов */ }
+      try { launchLib.generateBat(args.launch, ROOT, port); } catch (e) { /* ignore */ }
+      let launchExe = args.launch;
+      let launchArgs = '';
+      let launchCwd = null;
+      let launchGameExe = null;
+      // : тип движка для env локали ('mv' покрывает и MZ).
+      let engineKind = hooked ? 'mv' : '';
+      try {
+        const rgss = launchLib.installRgssHook(args.launch, ROOT);
+        if (rgss) {
+          fontEngine = 'rgss';
+          engineKind = 'rgss';
+          const mk = launchLib.findMkxp(ROOT);
+          if (mk) { launchExe = mk; launchArgs = ''; launchCwd = rgss.gameRoot; launchGameExe = args.launch; }
+        }
+      } catch (e) { /* не RGSS */ }
+      // : env эмуляции локали (OT_FORCE_LOCALE + LANG).
+      // (gameRec и ensureGameLang уже выполнены выше — до импорта документа.)
+      const localeEnv = localeLib.localeEnvForGame(engineKind, gameRec, app.config);
+      // : шрифты per-engine + размер/семейство (StartWithTool.bat
+      // ходит сюда): resolveFontConfig — глобальный config.font + per-game
+      // override в записи библиотеки. Никогда не бросает.
+      const fontCfg = fontsLib.resolveFontConfig(app.config, gameRec);
+      try { fontsLib.installFontPack(args.launch, ROOT, fontEngine, fontCfg); } catch (e) { /* шрифты — опция */ }
+      // Godot: patch-pck overlay — ot-tr/patch.pck
+      // => --main-pack в аргументах запуска (StartWithTool.bat ходит сюда).
+      if (launchExe === args.launch) {
+        try { launchArgs += launchLib.godotMainPackArgs(args.launch); } catch (e) { /* не godot */ }
+        // UE: patch-pak overlay — копия ot-tr/ue/patch.pak
+        // в Content/Paks как OpenTranslator_1_P.pak (StartWithTool.bat ходит сюда).
+        try { launchArgs += launchLib.uePatchArgs(args.launch); } catch (e) { /* не UE */ }
+      }
+      const pid = launchLib.launchGame(launchExe, launchArgs, launchCwd, launchGameExe,
+        Object.assign({
+          OT_BRIDGE: 'http://127.0.0.1:' + port,
+          OT_OVERLAY: '1',
+          // : масштаб шрифта (%) — MV-хук масштабирует
+          // Bitmap.prototype.fontSize (hooks/mv/ot_hook.js).
+          OT_FONT_SCALE: String(fontCfg.fontScale),
+          // : путь к файлу читов (StartWithTool.bat ходит сюда).
+          OT_CHEAT_FILE: app.cheats.fileFor(args.launch)
+        }, bgLib.backgroundEnv(app.config, ROOT, port), localeEnv));
+      console.log('Игра запущена, pid=' + pid);
+      // История запусков (сортировка «По недавним запускам»): в /api/launch
+      // lastLaunch пишется, а тут (StartWithTool.bat → --launch) его не было,
+      // и запуски через bat в истории не отмечались.
+      if (gameRec) { try { app.library.update(gameRec.id, { lastLaunch: Date.now() }); } catch (e) { /* noop */ } }
+      // Файл запуска (StartWithTool.bat) — заодно открываем окно приложения
+      // на этой игре: ?game=<id> выбирает её в библиотеке и грузит её словарь.
+      if (!args.noBrowser && app.config.get('autoOpenBrowser') !== false) {
+        try {
+          openBrowser('http://127.0.0.1:' + port + (gameRec ? '/?game=' + encodeURIComponent(gameRec.id) : ''),
+            app.config.get('uiMode') || 'window');
+        } catch (e) { /* ignore */ }
+      }
+    } else if (!args.noBrowser && app.config.get('autoOpenBrowser') !== false) {
+      // : окно приложения (uiMode: 'window' — дефолт; 'browser' — вкладка).
+      openBrowser('http://127.0.0.1:' + port, app.config.get('uiMode') || 'window');
+    }
+  });
+}
+
+if (require.main === module) main();
+
+module.exports = { createApp, parseArgv };
