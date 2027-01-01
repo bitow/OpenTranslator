@@ -201,6 +201,89 @@ function archiveKind(p) {
   return ARCHIVE_KINDS[path.extname(String(p)).toLowerCase()] || null;
 }
 
+function isUePakFileFallbackHeader(abs) {
+  try {
+    const fd = fs.openSync(abs, 'r');
+    try {
+      const b = Buffer.alloc(4);
+      const n = fs.readSync(fd, b, 0, 4, 0);
+      if (n < 4) return false;
+      return b.readUInt32LE(0) === 0x5A6F12E1;
+    } finally { try { fs.closeSync(fd); } catch (e) { /* noop */ } }
+  } catch (e) { return false; }
+}
+
+// 0.91 (B8): классификация .pak по сигнатурам (см. docs/audit/091-fs2.md §5.3):
+//  - 'ue'       — в хвосте валидный UE-футер (магия 0x5A6F12E1, версия 2..11,
+//                 индекс в границах файла);
+//  - 'chromium' — UE-футера нет, заголовок DataPack (v5: 05 00 00 00 01 00 00 00,
+//                 v4: 04 00 00 00 N) или типовое имя locales/<lang>.pak / *_resources.pak;
+//  - 'unknown'  — всё остальное (битый/чужой .pak, при явном открытии — corrupt как раньше).
+function sniffPakKind(abs) {
+  try {
+    const size = fs.statSync(abs).size;
+    if (size < 8) return { kind: 'unknown' };
+    const win = Math.min(size, (ue && ue.TAIL_WINDOW) || 8192);
+    const fd = fs.openSync(abs, 'r');
+    let tail, head;
+    try {
+      tail = Buffer.alloc(win);
+      fs.readSync(fd, tail, 0, win, size - win);
+      const hn = Math.min(16, size);
+      head = Buffer.alloc(hn);
+      fs.readSync(fd, head, 0, hn, 0);
+    } finally { try { fs.closeSync(fd); } catch (e) { /* noop */ } }
+    const footer = (ue && typeof ue.readFooter === 'function') ? ue.readFooter(tail, win, size) : null;
+    if (footer && footer.version >= 2 && footer.version <= 11 &&
+        footer.indexSize > 0 && footer.indexOffset + footer.indexSize <= size) {
+      return { kind: 'ue', footer: footer };
+    }
+    const u0 = head.length >= 4 ? head.readUInt32LE(0) : 0;
+    const u1 = head.length >= 8 ? head.readUInt32LE(4) : 0;
+    if (u0 === 5 && u1 === 1) return { kind: 'chromium', reason: 'datapack-v5' };
+    if (u0 === 4 && u1 > 0 && 8 + 6 * u1 <= size + 6) return { kind: 'chromium', reason: 'datapack-v4' };
+    const norm = String(abs).replace(/\\/g, '/');
+    const base = path.basename(abs);
+    if (/(^|\/)(locales|resources)\/[^/]+\.pak$/i.test(norm) &&
+        (/^[a-z]{2}([-_][A-Z]{2})?\.pak$/i.test(base) || /_resources\.pak$/i.test(base))) {
+      return { kind: 'chromium', reason: 'chromium-path' };
+    }
+    if (isUePakFileFallbackHeader(abs)) return { kind: 'ue', footer: null };
+    return { kind: 'unknown' };
+  } catch (e) { return { kind: 'unknown' }; }
+}
+
+function isUePakFile(abs) {
+  return sniffPakKind(abs).kind === 'ue';
+}
+
+// 0.91 (B8): текст из архива с авто-определением кодировки.
+// Сначала строгий UTF-8; при ошибке — Shift-JIS (частый случай XP3/KiriKiri
+// .tjs/.ks), затем EUC-JP / GB18030 с проверкой наличия японских/китайских
+// символов. Оригинальные байты не теряются: режим base64 отдаёт их как есть.
+function decodeArchiveText(data, wantEnc) {
+  const want = String(wantEnc || '').trim().toLowerCase();
+  const bytes = Buffer.isBuffer(data) || data instanceof Uint8Array ? Buffer.from(data) : Buffer.from([]);
+  const tryDecode = (enc, strict) => {
+    try { return new TextDecoder(enc, { fatal: strict !== false }).decode(bytes); }
+    catch (e) { return null; }
+  };
+  if (want) {
+    const d = tryDecode(want, false);
+    if (d !== null) return { text: d, encoding: want };
+  }
+  const u8 = tryDecode('utf-8', true);
+  if (u8 !== null) return { text: u8, encoding: 'utf-8' };
+  const jaCheck = /[\u3040-\u30ff\u4e00-\u9fff]/;
+  for (const enc of ['shift_jis', 'euc-jp']) {
+    const d = tryDecode(enc, true);
+    if (d !== null && jaCheck.test(d)) return { text: d, encoding: enc };
+  }
+  const gb = tryDecode('gb18030', true);
+  if (gb !== null && /[\u4e00-\u9fff]/.test(gb)) return { text: gb, encoding: 'gb18030' };
+  return { text: bytes.toString('utf8'), encoding: 'utf-8-lossy' };
+}
+
 function parentRel(rel) {
   if (!rel) return null;
   const i = rel.lastIndexOf('/');
@@ -485,6 +568,30 @@ class Fm {
     return { exists: true, ok: true, meta: meta, error: null };
   }
 
+  // 0.91 (T-SEC8c): очистка старых ротаций <file>.otbak.<ts> (оставляем
+  // последние keep; первичный .otbak не трогаем).
+  _pruneBackupRotations(primaryAbs, keep) {
+    const dir = path.dirname(primaryAbs);
+    const base = path.basename(primaryAbs) + BACKUP_EXT;
+    const escBase = base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp('^' + escBase + '\\.(\\d+)$');
+    let ents;
+    try { ents = fs.readdirSync(dir); } catch (e) { return 0; }
+    const rot = [];
+    for (const n of ents) {
+      const m = re.exec(n);
+      if (m) rot.push({ name: n, ver: Number(m[1]) });
+    }
+    rot.sort((a, b) => b.ver - a.ver);
+    let removed = 0;
+    for (const r of rot.slice(keep)) {
+      try { fs.unlinkSync(path.join(dir, r.name)); } catch (e) { /* noop */ }
+      try { fs.unlinkSync(path.join(dir, r.name + TRASH_META_EXT)); } catch (e) { /* noop */ }
+      removed++;
+    }
+    return removed;
+  }
+
   // Создать бэкап файла: первичный <file>.otbak (если его нет — неприкосновенен)
   // либо ротация <file>.otbak.<ts>. Возвращает {backup, backupVersion, size, sha256}.
   _createBackup(targetAbs, targetRel, srcInfo) {
@@ -536,6 +643,8 @@ class Fm {
       throw fmError('conflict', 'не удалось записать метку бэкапа: ' + (e && e.message || e));
     }
     const bakRel = targetRel + BACKUP_EXT + (version ? '.' + version : '');
+    // 0.91 (T-SEC8c): retention — не больше 5 ротаций на файл.
+    if (version) { try { this._pruneBackupRotations(primary, 5); } catch (e) { /* noop */ } }
     return { backup: bakRel, backupVersion: version, size: h.size, sha256: h.sha256 };
   }
 
@@ -944,12 +1053,26 @@ class Fm {
         try { ctx.sha256Before = sha256File(t.abs, { max: this.maxRestore }).sha256; } catch (e) { ctx.sha256Before = null; }
       }
       fs.mkdirSync(path.dirname(t.abs), { recursive: true });
+      // 0.91/T-SEC8b: сохраняем предыдущее содержимое на время подмены;
+      // при ошибке пост-проверки возвращаем его (раньше файл оставался
+      // перезаписанным, а restore бросал corrupt).
+      let prevSnap = null;
+      if (fs.existsSync(t.abs)) {
+        prevSnap = t.abs + '.otrestore.' + process.pid + '.tmp';
+        try { fs.copyFileSync(t.abs, prevSnap); } catch (e) { prevSnap = null; }
+      }
+      const rollbackPrev = () => {
+        if (!prevSnap) return;
+        try { fs.renameSync(prevSnap, t.abs); } catch (e) { try { fs.copyFileSync(prevSnap, t.abs); fs.unlinkSync(prevSnap); } catch (e2) { /* noop */ } }
+      };
       this._copyAtomic(info.bakAbs, t.abs);
       // Контрольное перечитывание записанного файла.
       const after = sha256File(t.abs, { max: this.maxRestore });
       if (after.size !== info.expected.size || after.sha256 !== info.expected.sha256) {
+        rollbackPrev();
         throw fmError('corrupt', 'проверка после восстановления не пройдена: ' + t.rel);
       }
+      if (prevSnap) { try { fs.unlinkSync(prevSnap); } catch (e) { /* noop */ } }
       let backupKept = true;
       if (!kept) {
         // Удаляем бэкап только после успешной проверки записанного файла.
@@ -995,10 +1118,17 @@ class Fm {
       ctx.file = dst.rel;
       if (fs.existsSync(dst.abs)) throw fmError('exists', 'файл уже существует: ' + dst.rel);
       fs.mkdirSync(path.dirname(dst.abs), { recursive: true });
+      // 0.91/T-SEC8b: проверяем содержимое ДО rename; при ошибке файл
+      // остаётся в корзине с меткой, ничего не теряется.
+      const pre = sha256File(info.abs);
+      if (pre.size !== info.size || pre.sha256 !== info.sha256) {
+        throw fmError('corrupt', 'проверка перед восстановлением из корзины не пройдена: ' + dst.rel);
+      }
       fs.renameSync(info.abs, dst.abs);
       // Проверка после rename: содержимое на новом месте совпадает с ожидаемым.
       const after = sha256File(dst.abs);
       if (after.size !== info.size || after.sha256 !== info.sha256) {
+        try { fs.renameSync(dst.abs, info.abs); } catch (eRb) { /* пробуем вернуть */ }
         throw fmError('corrupt', 'проверка после восстановления из корзины не пройдена: ' + dst.rel);
       }
       try { fs.unlinkSync(info.abs + TRASH_META_EXT); } catch (e) { /* noop */ }
@@ -1189,6 +1319,7 @@ class Fm {
     const o = opts || {};
     const found = [];
     let scanned = 0;
+    const skipped = { chromiumPak: 0, unknownPak: 0 };
     const maxScan = o.maxScan || MAX_SCAN;
     const walk = (absDir, relDir) => {
       let names;
@@ -1205,12 +1336,23 @@ class Fm {
         if (s.isDirectory()) walk(p, rel);
         else {
           const kind = archiveKind(name);
-          if (kind) found.push({ path: rel, name: name, kind: kind, size: s.size });
+          if (kind) {
+            // 0.91 (B8): ресурсные .pak Chromium/Electron (locales/*.pak и т.п.)
+            // и битые .pak в список игровых архивов не попадают.
+            if (kind === 'pak') {
+              const sniff = sniffPakKind(p);
+              if (sniff.kind === 'chromium') { skipped.chromiumPak++; continue; }
+              if (sniff.kind !== 'ue') { skipped.unknownPak++; continue; }
+              found.push({ path: rel, name: name, kind: kind, size: s.size, vendor: 'unreal' });
+              continue;
+            }
+            found.push({ path: rel, name: name, kind: kind, size: s.size });
+          }
         }
       }
     };
     walk(root, '');
-    return { ok: true, archives: found };
+    return { ok: true, archives: found, skipped: skipped };
   }
 
   // --- единый адаптер архива --------------------------------------------------
@@ -1233,6 +1375,13 @@ class Fm {
         };
       }
       if (kind === 'pak') {
+        // 0.91 (B8): Chromium DataPack (locales/*.pak, resources.pak) —
+        // честный unsupported вместо падения парсера; битый .pak ('unknown')
+        // по-прежнему даёт corrupt из readPak (тесты 090 ожидают 409).
+        const sniff = sniffPakKind(abs);
+        if (sniff.kind === 'chromium') {
+          throw fmError('unsupported', 'Chromium .pak (' + path.basename(abs) + ') — служебный файл, не игровой архив');
+        }
         const pak = ue.readPak(abs);
         return {
           kind: kind, raw: pak,
@@ -1379,9 +1528,15 @@ class Fm {
     if (o.base64) {
       return { ok: true, archive: t.rel, entry: entry, kind: kind, size: data.length, binary: binary, base64: data.toString('base64') };
     }
+    if (binary) {
+      return { ok: true, archive: t.rel, entry: entry, kind: kind, size: data.length, binary: true, encoding: null, text: null };
+    }
+    // 0.91 (B8): UTF-8 / Shift-JIS / EUC-JP / GB18030 — без кракозябр;
+    // при явном ?encoding=… используется указанная кодировка.
+    const got = decodeArchiveText(data, o.encoding);
     return {
       ok: true, archive: t.rel, entry: entry, kind: kind, size: data.length,
-      binary: binary, text: binary ? null : data.toString('utf8')
+      binary: false, encoding: got.encoding, text: got.text
     };
   }
 
@@ -1875,6 +2030,9 @@ module.exports = {
   normalizeRel,
   isBinary,
   archiveKind,
+  decodeArchiveText,
+  isUePakFile,
+  sniffPakKind,
   isBackupFile,
   isBackupLike,
   isProtectedRel,

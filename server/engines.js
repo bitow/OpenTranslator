@@ -21,14 +21,62 @@ function langName(code) {
   return LANG_NAMES[code] || code;
 }
 
-function withTimeout(promiseFactory, timeoutMs) {
+// 0.91: сигнал внешней отмены (autotr.stop/закрытие игры) — прокидывается
+// в fetch; при отмене ошибка помечается name='AbortError' (не ретраится).
+function withTimeout(promiseFactory, timeoutMs, outerSignal) {
   // promiseFactory(signal) -> Promise; бросает TimeoutError по таймауту.
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs || 20000);
+  let outerAborted = false;
+  const timer = setTimeout(() => { try { ctrl.abort(); } catch (e) { /* noop */ } }, timeoutMs || 20000);
+  const onOuter = () => { outerAborted = true; try { ctrl.abort(); } catch (e) { /* noop */ } };
+  if (outerSignal) {
+    if (outerSignal.aborted) {
+      clearTimeout(timer);
+      const e0 = new Error('перевод отменён');
+      e0.name = 'AbortError';
+      return Promise.reject(e0);
+    }
+    try { outerSignal.addEventListener('abort', onOuter, { once: true }); } catch (e) { /* noop */ }
+  }
   // Синхронный бросок внутри фабрики не должен оставлять таймер висеть.
   let p;
-  try { p = promiseFactory(ctrl.signal); } catch (e) { clearTimeout(timer); throw e; }
-  return Promise.resolve(p).finally(() => clearTimeout(timer));
+  try { p = promiseFactory(ctrl.signal); } catch (e) {
+    clearTimeout(timer);
+    if (outerSignal) { try { outerSignal.removeEventListener('abort', onOuter); } catch (e2) { /* noop */ } }
+    throw e;
+  }
+  return Promise.resolve(p).catch(e => {
+    if (outerAborted || (outerSignal && outerSignal.aborted)) {
+      const ea = new Error('перевод отменён');
+      ea.name = 'AbortError';
+      ea.cause = e;
+      throw ea;
+    }
+    throw e;
+  }).finally(() => {
+    clearTimeout(timer);
+    if (outerSignal) { try { outerSignal.removeEventListener('abort', onOuter); } catch (e) { /* noop */ } }
+  });
+}
+
+// 0.91 (B6): ошибка HTTP со статусом/Retry-After/retryable — чтобы
+// translateWithFallback и autotr различали 429 (пауза) и 400 (не повторять).
+function httpError(prefix, res, detail) {
+  const e = new Error(prefix + res.status + (detail ? ' ' + detail : ''));
+  e.status = res.status;
+  try {
+    const ra = res.headers && typeof res.headers.get === 'function' ? res.headers.get('retry-after') : null;
+    if (ra) {
+      const n = parseFloat(ra);
+      if (Number.isFinite(n)) e.retryAfter = Math.max(0, n);
+      else {
+        const t = Date.parse(ra);
+        if (Number.isFinite(t)) e.retryAfter = Math.max(0, Math.round((t - Date.now()) / 1000));
+      }
+    }
+  } catch (e2) { /* noop */ }
+  e.retryable = res.status === 429 || res.status === 408 || res.status === 425 || res.status >= 500;
+  return e;
 }
 
 // --- google -----------------------------------------------------------------
@@ -68,13 +116,13 @@ async function translateGoogle(text, from, to, opts) {
     init.body = enc;
   } else q += '&' + enc;
   return withTimeout(signal => fetchImpl(q, Object.assign({ signal }, init)).then(async res => {
-    if (!res.ok) throw new Error('google: HTTP ' + res.status);
+    if (!res.ok) throw httpError('google: HTTP ', res);
     const data = await res.json();
     const segs = (data && data[0]) || [];
     const out = segs.map(s => (s && s[0]) || '').join('');
     if (!out.trim()) throw new Error('google: пустой ответ');
     return out;
-  }), o.timeoutMs);
+  }), o.timeoutMs, o.signal);
 }
 
 // Пакетный google: endpoint translate_a/t (dict-chrome-ex) принимает несколько
@@ -96,11 +144,11 @@ async function translateGoogleBatch(texts, from, to, opts) {
     signal,
     headers: { 'User-Agent': 'Mozilla/5.0 (OpenTranslator)' }
   }).then(async res => {
-    if (!res.ok) throw new Error('google batch: HTTP ' + res.status);
+    if (!res.ok) throw httpError('google batch: HTTP ', res);
     const data = await res.json();
     if (!Array.isArray(data)) throw new Error('google batch: неожиданный ответ');
     return data.map(x => (Array.isArray(x) ? String(x[0] || '') : String(x || '')));
-  }), o.timeoutMs || 30000);
+  }), o.timeoutMs || 30000, o.signal);
 }
 
 // --- openai-совместимый ------------------------------------------------------
@@ -171,7 +219,7 @@ async function chatCompletions(messages, cfg, opts) {
     if (!res.ok) {
       let detail = '';
       try { detail = (await res.text()).slice(0, 300); } catch (e) { /* ignore */ }
-      throw new Error('openai: HTTP ' + res.status + ' ' + detail);
+      throw httpError('openai: HTTP ', res, detail);
     }
     const j = await res.json();
     const choice = j && j.choices && j.choices[0];
@@ -180,7 +228,7 @@ async function chatCompletions(messages, cfg, opts) {
     const clean = stripReasoning(String(out));
     if (!clean) throw new Error('openai: пустой ответ модели');
     return clean;
-  }), o.timeoutMs || 60000);
+  }), o.timeoutMs || 60000, o.signal);
 }
 
 async function translateOpenAI(text, from, to, opts) {

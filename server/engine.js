@@ -276,6 +276,21 @@ function detectRenpyGame(root) {
 // 9. NW.js / HTML: package.json (корень/www) или index.html
 // (MV/MZ и Ren'Py уже отсеяны приоритетом выше).
 // ------------------------------------------------------------
+function isWebview2ExeQuick(exe) {
+  try {
+    if (!exe) return false;
+    const st = fs.statSync(exe);
+    if (!st.isFile() || st.size < 1000) return false;
+    const len = Math.min(st.size, 14 * 1024 * 1024);
+    const fd = fs.openSync(exe, 'r');
+    let buf;
+    try { buf = Buffer.alloc(len); fs.readSync(fd, buf, 0, len, 0); }
+    finally { try { fs.closeSync(fd); } catch (e) { /* noop */ } }
+    const s = buf.toString('latin1').toLowerCase();
+    return s.indexOf('webview2') >= 0 || (s.indexOf('tauri') >= 0 && (s.indexOf('wry') >= 0 || s.indexOf('tao') >= 0));
+  } catch (e) { return false; }
+}
+
 function detectNwGame(root, names) {
   const markers = [];
   const hasRootPkg = isFile(path.join(root, 'package.json'));
@@ -288,7 +303,15 @@ function detectNwGame(root, names) {
   if (hasWwwIdx) markers.push('www/index.html');
   if (!markers.length) return null;
   const strong = (hasRootPkg && hasRootIdx) || (hasWwwIdx && (hasWwwPkg || hasRootPkg));
-  return makeInfo(ENGINES.NW, null, markers, strong ? 'high' : 'medium');
+  const info = makeInfo(ENGINES.NW, null, markers, strong ? 'high' : 'medium');
+  // 0.91 (B5): без package.json/nw.dll это не полноценный NW.js, а веб-обёртка
+  // (Tauri/WebView2/Electron-папка): хук ставится в www/index.html, но Node-
+  // API недоступен — хуку нужен встроенный window.__OT_HOOK_CONFIG__.
+  try {
+    if (!strong && (hasWwwIdx || hasRootIdx)) info.runtime = 'webview-or-tauri';
+    else info.runtime = 'nwjs';
+  } catch (e) { /* noop */ }
+  return info;
 }
 
 // ------------------------------------------------------------
@@ -461,7 +484,12 @@ function detectEngineInfo(gameExe) {
     if (info) return info;
 
     info = detectNwGame(root, names);
-    if (info) return info;
+    if (info) {
+      // 0.91 (B5): Tauri/WebView2 exe — не полноценный NW.js: файловый хук
+      // не работает (ассеты встроены), движок помечается runtime=tauri-webview.
+      try { if (isWebview2ExeQuick(exeForLib)) info.runtime = 'tauri-webview'; } catch (eNw) { /* noop */ }
+      return info;
+    }
 
     info = detectGodotGame(root, names);
     if (info) return info;

@@ -75,7 +75,7 @@ assert.doesNotThrow(() => new vm.Script(nw, { filename: 'hooks/nw/ot_hook.js' })
   assert.ok(!/\.open\([^)]*,\s*false\s*\)/.test(ml), 'MV mapperLoad: без sync XHR');
   const hl = between(mv, 'function hello()', 'function wrapWhenReady()', 'MV hello');
   assert.ok(/bridgePostAsync\('\/api\/hook\/hello'/.test(hl), 'MV hello: async fetch');
-  assert.ok(/version:\s*'0\.90'/.test(hl), "MV hello: info.version = '0.90'");
+  assert.ok(/version:\s*'0\.91'/.test(hl), "MV hello: info.version = '0.91'");
 
   // Заголовки: X-OT-Hook/X-OT-Ts/X-OT-Nonce во всех запросах к мосту.
   assert.ok(/X-OT-Ts/.test(mv) && /X-OT-Nonce/.test(mv) && /X-OT-Hook/.test(mv), 'MV: X-OT-* заголовки');
@@ -118,8 +118,8 @@ assert.doesNotThrow(() => new vm.Script(nw, { filename: 'hooks/nw/ot_hook.js' })
   assert.ok(/obj\.send\(:refresh\)/.test(rgss), 'RGSS: refresh окна один раз');
   // hello: version 0.90 (payload + info), без ручных X-OT-Hook.
   const hello = rubyMethod(rgss, 'hello');
-  assert.ok(/'version' => '0\.90'/.test(hello), "RGSS hello: version '0.90' в payload");
-  assert.ok(/'version' => '0\.90' \}/.test(hello), "RGSS hello: info.version = '0.90'");
+  assert.ok(/'version' => '0\.91'/.test(hello), "RGSS hello: version '0.91' в payload");
+  assert.ok(/'version' => '0\.91' \}/.test(hello), "RGSS hello: info.version = '0.91'");
   assert.ok(/hook_headers\(/.test(hello), 'RGSS hello: hook_headers');
   assert.ok(/hook_headers\(/.test(rubyMethod(rgss, 'mapper_load')), 'RGSS mapper_load: hook_headers');
   assert.ok(/hook_headers\(/.test(between(rgss, 'def self.overlay_worker_loop', 'def self.overlay_worker_start', 'RGSS overlay worker')),
@@ -163,8 +163,8 @@ assert.doesNotThrow(() => new vm.Script(nw, { filename: 'hooks/nw/ot_hook.js' })
   assert.ok(/def ot_install_menu/.test(rpy) && /ot_translate_menu_items/.test(rpy), "Ren'Py: обёртка меню сохранена");
   // hello version 0.90.
   const hello = between(rpy, '    def ot_selftest():', '    def ot_install():', "Ren'Py selftest");
-  assert.ok(/"version": "0\.90"/.test(hello), "Ren'Py hello: version '0.90'");
-  assert.ok(/"exe": OT_GAME_EXE, "version": "0\.90", "info": info/.test(hello), "Ren'Py hello: version в payload");
+  assert.ok(/"version": "0\.91"/.test(hello), "Ren'Py hello: version '0.91'");
+  assert.ok(/"exe": OT_GAME_EXE, "version": "0\.91", "info": info/.test(hello), "Ren'Py hello: version в payload");
   assert.ok(!/\bf"/.test(rpy), "Ren'Py: без f-строк (Py2.7)");
 }
 
@@ -182,9 +182,9 @@ assert.doesNotThrow(() => new vm.Script(nw, { filename: 'hooks/nw/ot_hook.js' })
   const auto = between(nw, '// Автозапуск моста при прямом запуске', '// : шрифт и масштаб', 'NW автозапуск');
   assert.ok(!/execFileSync\s*\(/.test(auto), 'NW: старт моста без execFileSync');
   assert.ok(/setTimeout\(function \(\) \{/.test(auto), 'NW: отложенный старт моста');
-  assert.ok(/\/api\/hook\/ping\?version=0\.90/.test(auto), 'NW: ping с version=0.90');
+  assert.ok(/\/api\/hook\/ping\?version=0\.91/.test(auto), 'NW: ping с version=0.91');
   const start = between(nw, 'function start() {', 'if (document.readyState', 'NW start');
-  assert.ok(/version:\s*'0\.90'/.test(start), "NW hello: version '0.90'");
+  assert.ok(/version:\s*'0\.91'/.test(start), "NW hello: version '0.91'");
   assert.ok(/nwHookHeaders\(/.test(start), 'NW hello: nwHookHeaders');
 }
 

@@ -30,11 +30,13 @@ function keyFor(exe) {
   return crypto.createHash('sha1').update(normExe(exe)).digest('hex');
 }
 
-const MAX_STRINGS = 20000;     // потолок строк на игру (как в файле состояния)
-const MAX_STRING_LEN = 2000;   // длиннее — не строка диалога, пропускаем
+const MAX_STRINGS = 200000;    // абсолютный потолок (дефолтный лимит — 20000)
+const DEFAULT_MAX_STRINGS = 20000;
+const MAX_STRING_LEN = 2000;   // длиннее — не строка диалога, пропускаем (считаем)
 const SAVE_EVERY_MS = 1200;    // как часто сохранять прогресс на диск
 const DEFAULT_CONCURRENCY = 4;
 const MAX_ERRORS_IN_ROW = 25;  // движок недоступен / лимит — не долбить дальше
+const EXIT_GRACE_MS = 5000;    // 0.91 (B6): пауза после закрытия игры до stop()
 
 class AutoTranslate {
   // deps: {
@@ -52,6 +54,7 @@ class AutoTranslate {
     this.dir = this.deps.dir;
     this.jobs = new Map();   // normExe -> {active, st, cancelled}
     this._ensured = false;
+    this._exitTimers = new Map(); // normExe -> таймер остановки после выхода игры
   }
 
   _ensureDir() {
@@ -88,20 +91,28 @@ class AutoTranslate {
     const k = normExe(exe);
     const rt = this.jobs.get(k);
     const st = rt ? rt.st : this.readState(exe);
-    if (!st) return { ok: true, exists: false, active: false, completed: false, total: 0, done: 0, errors: 0, percent: 0 };
+    if (!st) return { ok: true, exists: false, active: false, completed: false, total: 0, done: 0, processed: 0, errors: 0, percent: 0 };
     const total = Math.max(0, Number(st.total) || 0);
-    const done = Math.max(0, Math.min(total, Number(rt ? rt.done : st.done) || 0));
+    // 0.91 (B6): done — только успешные переводы; processed — все попытки
+    // (включая ошибки). Раньше done включал ошибки и percent=100 при
+    // completed:false выглядел как «завершено».
+    const done = Math.max(0, Math.min(total, Number(rt ? rt.ok : (st.done != null ? st.done : 0)) || 0));
+    const processed = Math.max(0, Math.min(total, Number(rt ? rt.processed : (st.processed != null ? st.processed : done)) || 0));
+    const errors = Math.max(0, Number(rt ? rt.errors : st.errors) || 0);
+    let note = String(st.note || '');
+    if (errors > 0 && !note) note = 'ошибок: ' + errors;
     return {
       ok: true, exists: true,
       active: !!(rt && rt.active),
       engine: String(st.engine || ''),
       from: String(st.from || ''), to: String(st.to || ''),
-      total: total, done: done, errors: Math.max(0, Number(rt ? rt.errors : st.errors) || 0),
+      total: total, done: done, processed: processed, errors: errors,
       percent: total ? Math.round((done * 100) / total) : (st.completed ? 100 : 0),
       completed: !!st.completed,
+      capped: st.capped || null,
       updatedAt: Number(st.updatedAt) || 0,
       startedAt: Number(st.startedAt) || 0,
-      note: String(st.note || '')
+      note: note
     };
   }
 
@@ -112,13 +123,69 @@ class AutoTranslate {
     const rt = this.jobs.get(k);
     if (!rt || !rt.active) return { ok: true, stopped: false };
     rt.cancelled = true;
+    // 0.91 (B6): прерываем запросы в полёте (fetch AbortSignal), а не
+    // просто ждём, пока воркеры доработают до конца строки.
+    try { if (rt.abort) rt.abort.abort(); } catch (e) { /* noop */ }
     try {
       rt.st.updatedAt = Date.now();
-      rt.st.done = rt.done;
-      rt.st.errors = rt.errors;
+      rt.st.done = Math.min(Number(rt.st.total) || 0, rt.ok || 0);
+      rt.st.processed = Math.min(Number(rt.st.total) || 0, rt.processed || 0);
+      rt.st.errors = rt.errors || 0;
+      rt.st.completed = false;
+      if (!rt.st.note || rt.st.note === 'ошибок: ' + rt.errors) rt.st.note = 'остановлено';
       this.writeState(exe, rt.st);
     } catch (e) { /* noop */ }
     return { ok: true, stopped: true };
+  }
+
+  // 0.91 (B6): игра закрылась — остановить её фоновый автоперевод.
+  // Небольшая задержка (deps.exitGraceMs, дефолт 5 с) даёт дописать кэш и
+  // завершиться уже начатым ответам; новые строки не берутся сразу (stop
+  // в таймере). Повторный запуск игры отменяет таймер (start()).
+  onGameExit(exe) {
+    const k = normExe(exe);
+    if (!k) return { ok: true, stopped: false };
+    const rt = this.jobs.get(k);
+    if (!rt || !rt.active) return { ok: true, stopped: false };
+    if (this._exitTimers.has(k)) return { ok: true, scheduled: true, graceMs: this._exitGraceMs() };
+    const grace = this._exitGraceMs();
+    if (grace <= 0) return this.stop(exe);
+    const t = setTimeout(() => {
+      try { this._exitTimers.delete(k); this.stop(exe); } catch (e) { /* noop */ }
+    }, grace);
+    if (t.unref) t.unref();
+    this._exitTimers.set(k, t);
+    return { ok: true, scheduled: true, graceMs: grace };
+  }
+
+  _exitGraceMs() {
+    const v = this.deps.exitGraceMs;
+    if (v === undefined || v === null) return EXIT_GRACE_MS;
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 ? n : EXIT_GRACE_MS;
+  }
+
+  // 0.91 (P-4): остановить все активные задачи (при закрытии сервера).
+  stopAll() {
+    let n = 0;
+    for (const [k, rt] of this.jobs) {
+      if (!rt || !rt.active) continue;
+      try {
+        rt.cancelled = true;
+        if (rt.abort) rt.abort.abort();
+        rt.st.updatedAt = Date.now();
+        rt.st.done = Math.min(Number(rt.st.total) || 0, rt.ok || 0);
+        rt.st.processed = Math.min(Number(rt.st.total) || 0, rt.processed || 0);
+        rt.st.errors = rt.errors || 0;
+        rt.st.completed = false;
+        rt.st.note = rt.st.note || 'остановлено (сервер закрыт)';
+        this.writeState(rt.st.exe || k, rt.st);
+        n++;
+      } catch (e) { /* noop */ }
+    }
+    for (const t of this._exitTimers.values()) { try { clearTimeout(t); } catch (e) { /* noop */ } }
+    this._exitTimers.clear();
+    return { ok: true, stopped: n };
   }
 
   // Запуск/продолжение автоперевода. НИКОГДА не бросает; возвращает
@@ -127,6 +194,8 @@ class AutoTranslate {
     try {
       if (!exe) return { ok: false, error: 'нужен exe' };
       const k = normExe(exe);
+      const extTimer = this._exitTimers.get(k);
+      if (extTimer) { try { clearTimeout(extTimer); } catch (e) { /* noop */ } this._exitTimers.delete(k); }
       const cur = this.jobs.get(k);
       if (cur && cur.active && !cur.cancelled) return { ok: true, running: true, total: cur.st.total, done: cur.done };
       if (typeof this.deps.isBusy === 'function') {
@@ -180,19 +249,69 @@ class AutoTranslate {
         }
       }
       // Нормализуем строки (защита от битого файла/гигантских значений).
-      strings = strings.map(x => String(x == null ? '' : x)).filter(s => s && s.length <= MAX_STRING_LEN).slice(0, MAX_STRINGS);
-      if (!strings.length) return { ok: true, complete: true, engine: engine, total: 0 };
+      // 0.91 (B6): лимит настраиваемый (deps.maxStrings, дефолт 20000,
+      // максимум MAX_STRINGS), а отброшенное видно в capped/note — раньше
+      // хвост и длинные строки исчезали молча, и 100% означало не всё.
+      const maxStr = Math.max(1, Math.min(MAX_STRINGS, Number(this.deps.maxStrings) || DEFAULT_MAX_STRINGS));
+      const extractedCount = strings.length;
+      const norm = [];
+      let droppedLong = 0;
+      for (const raw of strings) {
+        const s = String(raw == null ? '' : raw);
+        if (!s) continue;
+        if (s.length > MAX_STRING_LEN) { droppedLong++; continue; }
+        if (norm.length >= maxStr) break;
+        norm.push(s);
+      }
+      const capped = {
+        extracted: extractedCount, kept: norm.length,
+        droppedLong: droppedLong, droppedTotal: Math.max(0, extractedCount - norm.length),
+        limit: maxStr
+      };
+      strings = norm;
+      const capNote = capped.droppedTotal > 0
+        ? ('лимит: ' + capped.kept + ' из ' + capped.extracted + (capped.droppedLong ? ' (длинных: ' + capped.droppedLong + ')' : ''))
+        : '';
+      if (!strings.length) {
+        const stEmpty = {
+          v: 1, exe: exe, engine: engine, from: from, to: to,
+          total: 0, done: 0, processed: 0, errors: 0, completed: true, strings: [],
+          capped: capped, startedAt: Date.now(), updatedAt: Date.now(),
+          note: capNote || ('строки не найдены' + (capped.extracted ? ' (отфильтровано: ' + capped.extracted + ')' : ''))
+        };
+        this.writeState(exe, stEmpty);
+        return { ok: true, complete: true, engine: engine, total: 0, capped: capped };
+      }
       if (!resumed || !st) {
         st = {
           v: 1, exe: exe, engine: engine, from: from, to: to,
-          total: strings.length, done: 0, errors: 0, completed: false,
-          strings: strings, startedAt: 0, updatedAt: Date.now(), note: ''
+          total: strings.length, done: 0, processed: 0, errors: 0, completed: false,
+          strings: strings, capped: capped, startedAt: 0, updatedAt: Date.now(), note: capNote
         };
+      } else {
+        // Продолжение: старый state мог не знать про processed/capped.
+        st.capped = capped;
+        st.processed = Number(st.processed) || 0;
+        if (capNote) st.note = capNote;
       }
-
-      const job = { active: true, cancelled: false, st: st, done: 0, errors: 0 };
+      // 0.91 (B6): при продолжении уже переведённые строки (кэш) сразу
+      // считаются готовыми — done не обнуляется и в движок они не уходят.
+      const preCached = new Set();
+      if (resumed && typeof this.deps.hasCached === 'function') {
+        for (const s of strings) {
+          try { if (this.deps.hasCached(exe, s, from, to)) preCached.add(s); } catch (e) { /* noop */ }
+        }
+      }
+      const cachedInitial = preCached.size;
+      const job = {
+        active: true, cancelled: false, st: st,
+        ok: cachedInitial, processed: cachedInitial, errors: 0,
+        abort: new AbortController()
+      };
       job.st.strings = strings;
       job.st.total = strings.length;
+      job.st.done = cachedInitial;
+      job.st.processed = cachedInitial;
       job.st.startedAt = job.st.startedAt || Date.now();
       job.st.updatedAt = Date.now();
       job.st.completed = false;
@@ -200,6 +319,7 @@ class AutoTranslate {
       this.writeState(exe, job.st);
 
       const conc = Math.max(1, Math.min(8, Number(this.deps.concurrency) || DEFAULT_CONCURRENCY));
+      const work = cachedInitial ? strings.filter(s => !preCached.has(s)) : strings;
       let idx = 0;
       let lastSave = Date.now();
       const self = this;
@@ -212,53 +332,87 @@ class AutoTranslate {
         const now = Date.now();
         if (!force && now - lastSave < SAVE_EVERY_MS) return;
         lastSave = now;
-        job.st.done = job.done * 1; // done ниже обновляется по факту
-        job.st.done = Math.min(strings.length, job.done);
+        job.st.done = Math.min(strings.length, job.ok);
+        job.st.processed = Math.min(strings.length, job.processed);
         job.st.errors = job.errors;
         job.st.updatedAt = now;
         persist();
       };
+      const useBatch = typeof self.deps.translateBatch === 'function' &&
+        (typeof self.deps.useBatch !== 'function' || !!self.deps.useBatch());
       const worker = async () => {
-        while (idx < strings.length && !job.cancelled) {
-          const s = strings[idx++];
+        while (idx < work.length && !job.cancelled) {
+          const s = work[idx++];
+          if (job.cancelled) break;
           try {
-            const r = await self.deps.translateForGame(s, from, to, exe, null);
+            const r = await self.deps.translateForGame(s, from, to, exe, null, { signal: job.abort.signal });
             if (!r || r.error) { job.errors++; errorsInRow++; }
-            else errorsInRow = 0;
-          } catch (e) { job.errors++; errorsInRow++; }
-          if (errorsInRow >= MAX_ERRORS_IN_ROW) { engineDown = true; job.cancelled = true; }
-          job.done++;
+            else { job.ok++; errorsInRow = 0; }
+            job.processed++;
+          } catch (e) {
+            if (e && e.name === 'AbortError') break; // stop(): не ошибка движка
+            job.errors++; errorsInRow++;
+            job.processed++;
+          }
+          if (errorsInRow >= MAX_ERRORS_IN_ROW) {
+            engineDown = true; job.cancelled = true;
+            try { job.abort.abort(); } catch (e2) { /* noop */ }
+          }
           saveProgress(false);
+        }
+      };
+      // 0.91 (F2-09): пакетный путь (google translate_a/t) — 25 строк за
+      // запрос вместо 25 запросов; ошибка/отмена фиксируются по строкам.
+      const batchWorker = async () => {
+        const CH = 25;
+        while (idx < work.length && !job.cancelled) {
+          const chunk = work.slice(idx, idx + CH);
+          idx += chunk.length;
+          let arr = null;
+          try {
+            arr = await self.deps.translateBatch(chunk, from, to, exe);
+          } catch (e) {
+            if (e && e.name === 'AbortError') break;
+            arr = null;
+          }
+          for (let j = 0; j < chunk.length; j++) {
+            const r = arr && arr[j];
+            if (!r || r.error || r.translated == null) { job.errors++; errorsInRow++; }
+            else { job.ok++; errorsInRow = 0; }
+            job.processed++;
+            if (errorsInRow >= MAX_ERRORS_IN_ROW) { engineDown = true; job.cancelled = true; break; }
+          }
+          saveProgress(false);
+          if (errorsInRow >= MAX_ERRORS_IN_ROW) break;
         }
       };
       (async () => {
         try {
-          await Promise.all(Array.from({ length: Math.min(conc, strings.length) }, worker));
+          if (useBatch) await batchWorker();
+          else await Promise.all(Array.from({ length: Math.min(conc, Math.max(1, work.length)) }, worker));
           job.active = false;
-          job.st.done = Math.min(strings.length, job.done);
+          job.st.done = Math.min(strings.length, job.ok);
+          job.st.processed = Math.min(strings.length, job.processed);
           job.st.errors = job.errors;
           job.st.updatedAt = Date.now();
           if (job.cancelled) {
-            // остановлено вручную/перезапуском: строки остаются — продолжим.
+            // остановлено вручную/перезапуском/закрытием игры: строки остаются.
             job.st.completed = false;
-            job.st.note = engineDown ? 'движок перевода не отвечает' : 'остановлено';
-            persist();
-          } else if (job.errors > 0 && job.done < strings.length) {
-            job.st.completed = false;
-            job.st.note = 'остановлено';
+            job.st.note = engineDown ? 'движок перевода не отвечает' : (capNote || 'остановлено');
+            if (engineDown && capNote) job.st.note = 'движок перевода не отвечает; ' + capNote;
             persist();
           } else if (job.errors > 0) {
-            // Все строки пройдены, но часть не перевелась (движок недоступен):
-            // completed:false + список строк — при следующем запуске
-            // переведённое возьмётся из кэша, оставшееся попробуем снова.
+            // Не все строки перевелись (движок недоступен): completed:false
+            // + список строк — при следующем запуске остаток доберём.
             job.st.completed = false;
-            job.st.note = 'ошибок: ' + job.errors;
+            job.st.note = 'ошибок: ' + job.errors + (capNote ? '; ' + capNote : '');
             persist();
           } else {
             job.st.completed = true;
             job.st.done = strings.length;
+            job.st.processed = strings.length;
             job.st.errors = 0;
-            job.st.note = '';
+            job.st.note = capNote;
             delete job.st.strings;
             persist();
           }
@@ -273,11 +427,11 @@ class AutoTranslate {
           if (j && j === job) j.active = false;
         }
       })();
-      return { ok: true, started: true, engine: engine, total: strings.length, from: from, to: to, resumed: resumed };
+      return { ok: true, started: true, engine: engine, total: strings.length, from: from, to: to, resumed: resumed, capped: capped };
     } catch (e) {
       return { ok: false, error: String(e && e.message || e) };
     }
   }
 }
 
-module.exports = { AutoTranslate, normExe, keyFor, MAX_STRINGS };
+module.exports = { AutoTranslate, normExe, keyFor, MAX_STRINGS, DEFAULT_MAX_STRINGS, MAX_STRING_LEN };

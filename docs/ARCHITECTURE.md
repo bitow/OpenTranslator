@@ -47,3 +47,63 @@ accidental actions, not against a local process running as the same user.
 
 All user state lives in `data/`, which is ignored by git. Known limitations and 0.91 tasks
 are tracked in `docs/TODO-090.md`.
+
+## Glossary API (0.91)
+
+Glossary terms are applied as post-processing on translated text (cache stores the raw
+engine output). API records (documented as of 0.91 — B11):
+
+| Request | Body | Meaning |
+|---|---|---|
+| `GET /api/glossary?gameExe=` | — | `{global, game, merged}`; without `gameExe` only `global` |
+| `POST /api/glossary` | `{gameExe?, term, replacement}` | add/update a term; `term` is trimmed, empty `term` or empty `replacement` → `400` (use `/remove` to delete) |
+| `POST /api/glossary/remove` | `{gameExe?, term}` | delete a term: `{ok}` |
+| `POST /api/glossary/batch` | `{gameExe, find, replace}` | replace `find` with `replace` in cached translations (`dst`) of the game; `{changed}` |
+| `GET /api/glossary/export?gameExe=` | — | `{version, scope, terms}` document |
+| `POST /api/glossary/import` | `{confirm:true, gameExe?, terms?|data?}` | import document (`{термин: замена}` or `{version,scope,terms}`); empty keys ignored |
+
+`gameExe` selects a per-game file (`<sha1(exe)>.json`); game terms override global ones
+when merged. `replacement` is the replacement string for `term` (word-boundary aware
+`apply`); it is required to be non-empty on `POST /api/glossary`.
+
+## Game covers storage (0.91, B7)
+
+`GET /api/library` no longer returns base64 covers: bytes live in `data/covers/<id>.<ext>`
+(MIME sniffed: png/jpg/webp/gif; ≤2.5 MiB), record fields are `coverFile` and `coverRev`,
+and the API projection adds `coverUrl`. Old `GET /api/cover?id=…` still works as a
+compatible alias; the new endpoint is `GET /api/library/cover/<id>` (`?meta=1` returns JSON
+without bytes, `ETag`/`If-None-Match` supported). Migration from the old `library.json`
+runs at startup: `library.json.otbak` backup, extraction, stub filtering (icons/1×1/thin
+banners), record-id verification and rollback on mismatch. `POST /api/library/cover` and
+`POST /api/library/cover-url` still accept the old request bodies and store files.
+
+## Archive text decoding (0.91, B8)
+
+`/api/fm/archive/read` decodes text automatically: strict UTF-8, then Shift-JIS, EUC-JP,
+GB18030 (with CJK/kana heuristic); `?encoding=` forces a decoder. Binary entries stay
+`binary:true, text:null`; `?mode=base64` returns original bytes. `.pak` files are classified
+by signature: UE Pak footer magic `0x5A6F12E1` (`'ue'`), Chromium DataPack header v5
+`05 00 00 00 01 00 00 00` / locale paths (`'chromium'`, hidden from `archives` and answered
+`unsupported` on explicit open), otherwise `'unknown'` (corrupt on open, hidden from list).
+
+## Classic RGSS scripts compatibility (0.91, B1)
+
+`server/rgssscripts.js` reads `Data/Scripts.rxdata` (RGSS1) / `Data/Scripts.rvdata` (RGSS2)
+as Ruby Marshal 4.8 (`[id, name, zlib(code)]` entries), unpacks each script, rewrites Ruby
+1.8 grammar that Ruby 3.1 rejects (`Foo.new (a, b)` → `Foo.new(a, b)`, `rand (x)`, `def x= (v)`,
+the same inside `eval("...")` strings, and `for name in self.class.constants` → `constants`),
+and writes a side-by-side copy `Data/Scripts.ot.<ext>`; the original file is never changed.
+`server/launch.js` points `OtGame.ini` (`Scripts=`) at the copy when present. The transform is
+idempotent (rebuilds only when the source is newer), and tested by `tests/rgss2-scripts-091.test.js`.
+
+## Translation scheduler (0.91, B6/F2-07)
+
+`server/sched.js` (`Scheduler`) limits simultaneous translation work: engine key (default 8,
+`translateMaxConcurrent`) and per-game key (default 4, `translateMaxPerGame`); priority is
+live(0) > autotr(1) > batch(2), FIFO within a priority. `translateForGame` runs the provider
+call through `trSched.run(limits, fn, {signal, prio})`; `AbortSignal` cancels queued jobs
+(AbortError, job never runs) and rejects an active job immediately while its slot is released
+only when `fn` settles. The TRS buffer keeps a reverse index `dst→src`: a string already
+emitted as a translation is returned as pass-through (`cached: true, passthrough: true`)
+without calling the provider, preventing `[RU] [RU] …` chains. Autotr uses the google batch
+path (`translateBatchForGame`, 25 strings per request) when the engine is google.

@@ -472,12 +472,20 @@ function createSecurity(opts) {
     }
     if (prev) nonces.delete(nonce); // истёк — перезапишем
 
-    // Лимит кэша: вытесняем самый старый принятый nonce (он ближе всех к
-    // истечению). Компромисс ради живучести; при 10000 записей и TTL 120 с
-    // вытеснение возможно только под флудом.
+    // 0.91/T-SEC4: вытеснение только истёкшей записи с минимальным exp;
+    // если все живые — fail-closed (cache_full), чтобы вытесненный живой
+    // nonce нельзя было принять повторно (replay).
     if (nonces.size >= maxNonces) {
-      const first = nonces.keys().next().value;
-      if (first !== undefined) nonces.delete(first);
+      let minKey = null;
+      let minExp = Infinity;
+      for (const [k, rec] of nonces) {
+        if (rec && rec.exp < minExp) { minExp = rec.exp; minKey = k; }
+      }
+      if (minKey === null || minExp > t) {
+        if (autoEvents) event({ kind: 'replay', exe: exeS, route: '', status: 403, msg: 'cache_full' });
+        return { ok: false, reason: 'cache_full' };
+      }
+      nonces.delete(minKey);
     }
     nonces.set(nonce, { exe: exeS, exp: t + ttlMs });
     return { ok: true, reason: 'ok' };
@@ -588,6 +596,9 @@ function createSecurity(opts) {
       version: '',
       verified: false,
       legacy: true,
+      ready: false,
+      readyAt: 0,
+      readyInfo: null,
       lastSeen: now(),
       requests: 0,
       rejected: 0
@@ -621,8 +632,47 @@ function createSecurity(opts) {
     const rej = read('rejected');
     if (rej === true) rec.rejected += 1;
     else if (typeof rej === 'number' && Number.isFinite(rej) && rej > 0) rec.rejected += Math.floor(rej);
+    // 0.91: готовность игры (после загрузки скриптов/сцены), отдельно от
+    // verified (подлинность хука). ready=false сбрасывает прошлый маркер
+    // (например, при новом запуске игры).
+    const ready = read('ready');
+    if (typeof ready === 'boolean') {
+      rec.ready = ready;
+      if (ready) {
+        rec.readyAt = now();
+        const info = read('readyInfo');
+        if (info && typeof info === 'object' && !Array.isArray(info)) {
+          try {
+            const clean = {};
+            const allow = ['stage', 'engine', 'labels', 'rversion', 'scene', 'version', 'via', 'patch'];
+            for (const k of allow) {
+              if (typeof info[k] === 'string' || typeof info[k] === 'number' || typeof info[k] === 'boolean') {
+                clean[k] = String(info[k]).slice(0, 500);
+              }
+            }
+            rec.readyInfo = clean;
+          } catch (e) { rec.readyInfo = null; }
+        }
+      } else {
+        rec.readyAt = 0;
+        rec.readyInfo = null;
+      }
+    }
     rec.requests += 1;
     rec.lastSeen = now();
+    return Object.assign({}, rec);
+  }
+
+  // 0.91: сбросить готовность перед новым запуском игры (старый процесс
+  // мог завершиться; ready=false до нового сигнала /api/hook/ready).
+  function resetReady(exe) {
+    const exeS = toStr(exe, 1024);
+    if (!exeS) return null;
+    const rec = hooks.get(exeS) || hooks.get(toStr(exe, 1024));
+    if (!rec) return null;
+    rec.ready = false;
+    rec.readyAt = 0;
+    rec.readyInfo = null;
     return Object.assign({}, rec);
   }
 
@@ -647,6 +697,9 @@ function createSecurity(opts) {
         version: h.version,
         verified: !!h.verified,
         legacy: !!h.legacy,
+        ready: !!h.ready,
+        readyAt: h.readyAt || 0,
+        readyInfo: h.readyInfo || null,
         lastSeen: h.lastSeen,
         requests: h.requests,
         rejected: h.rejected
@@ -693,6 +746,7 @@ function createSecurity(opts) {
     stats,
     noteHook,
     noteReject,
+    resetReady,
     hooks: listHooks,
     legacy: legacyList,
     limits: DEFAULT_LIMITS

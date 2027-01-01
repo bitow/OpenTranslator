@@ -2,6 +2,29 @@
 
 [Русская версия](CHANGELOG.ru.md)
 
+## 0.91
+
+Release date: 2 January 2027. Full release report: [docs/REPORT-091.md](docs/REPORT-091.md); engine matrix: [docs/COMPATIBILITY-091.md](docs/COMPATIBILITY-091.md); test protocol: [docs/TEST-REPORT-091.md](docs/TEST-REPORT-091.md).
+
+### Fixed
+
+- **RGSS1/RGSS2 startup** — Win32API compatibility shim (`OtWin32Compat`: RGSSGetRTPPath / RGSSGetPathWithRTP and legacy `Win32API.new` signatures) and Ruby version compatibility for classic scripts (`RUBY_VERSION == '1.8.1'`, `Hangup`, `Object#type/#id`, taint stubs, `String#each`), fixing the `Failed loading RGSS104E.dll` dialog and `Spriteset_Map#create_weather` NameError. For RGSS2 (VX) scripts written in Ruby 1.8 grammar (`Rect.new (0, 0, 0, 0)`, `rand (x)`, `def foo= (x)`, eval strings, `self.class.constants`) `server/rgssscripts.js` rewrites `Data/Scripts.rvdata` into `Data/Scripts.ot.rvdata` (Marshal 4.8, original untouched) and `OtGame.ini` points to it; RGSS2 games with Ruby 1.8 grammar now boot with verified+ready, inspector and eval.
+- **Hook readiness is separate from verification** — `/api/hook/ready` is sent only after the game main loop actually runs (Graphics.frameCount / frame_count grows for MV/MZ and RGSS); a script error or modal dialog no longer yields `ready:true`.
+- **Double translation in MV/MZ and RGSS** — hooks remember emitted translations (`trOutputs` / `TR_OUTPUTS`) so already translated strings (e.g. `[RU] New Game`) are never sent to the translator again; the server keeps a reverse `dst→src` index in the TRS buffer and returns known translations as pass-through without calling the engine; cache is no longer filled with prefix chains.
+- **MZ live-state** — legacy MTool hook with synchronous XHR is disabled in `index.html` automatically (with original backup), removing main-thread stalls: `/api/mv/eval` and `cheat/state` respond in ~0.3 s under a modal state.
+- **Automatic translation lifecycle (B6)** — game exit (`onExit` from `launchGame`) stops the background job (5 s grace); `stop()` aborts in-flight requests via AbortSignal; progress separates `done` (successful) from `processed`/`errors`; resume starts from cached strings; cap and dropped long strings are reported (`capped`, `note`), limit configurable (`autoTranslateMaxStrings`, default 20000, up to 200000); 429/Retry-After is honored with backoff. Translation requests go through a scheduler (`server/sched.js`): engine limit 8, per-game limit 4, priority live(0) > autotr(1) > batch(2), FIFO within priority; autotr uses the google batch path (25 strings per request) when available.
+- **Library performance (B7)** — covers moved from base64 in `library.json` to `data/covers/<id>.<ext>` with `coverFile`/`coverRev` and `coverUrl`; lazy `<img loading="lazy">` only when a cover exists; bulk migration with `.otbak` backup, stub filtering (icons / 1×1 / thin banners) and rollback; `/api/library/cover/<id>` with ETag/304 and `?meta=1`.
+- **File manager (B8)** — Chromium/Electron DataPack `.pak` files (locales, resources) are detected by signature and hidden from the archive list / answered `unsupported`; UE paks are detected by footer magic; XP3 text is decoded as UTF-8 / Shift-JIS / EUC-JP / GB18030 (or forced via `?encoding=`), binary entries stay raw, original bytes preserved (`mode=base64`).
+- **NW.js / WebView2 (B5)** — installer embeds `window.__OT_HOOK_CONFIG__` (bridge, hook token, exe) into `index.html`; the NW hook works without Node (`require('process')` absent), covering Tauri/WebView2 shells; engine info marks `runtime: tauri-webview` vs `nwjs`.
+- **Glossary API (B11)** — `term` is trimmed; empty `replacement` returns `400` (`/remove` deletes); contract documented in `docs/ARCHITECTURE.md`.
+- **Unity IL2CPP diagnostics (B4)** — launch warnings explain the long first Cpp2IL/Il2CppAssemblies initialization (20–120 s) instead of treating it as a hook failure.
+
+### Changed
+
+- Hooks and server report version `0.91`; 0.90 security token/replay protocol is unchanged.
+- Tests: 113 suites green; added `autotr-lifecycle-091`, `fixes-091`, `fixes2-091`, `rgss2-scripts-091`, `sched-091`; updated cover/library tests for file storage.
+- Release package `OpenTranslator-0.91.zip` (1498 files) prepared; `tools/check-release.js --ver=0.91` passed; tests from the unpacked package: 113 passed, 0 failed.
+
 ## 0.90
 
 Release date: 1 January 2027. Full release report: [docs/REPORT-090.md](docs/REPORT-090.md); engine matrix: [docs/COMPATIBILITY-090.md](docs/COMPATIBILITY-090.md); test protocol: [docs/TEST-REPORT-090.md](docs/TEST-REPORT-090.md).

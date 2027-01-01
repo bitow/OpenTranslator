@@ -101,12 +101,16 @@ app.server.on('listening', async () => {
     assert.strictEqual(r.code, 200);
     assert.deepStrictEqual(r.json.global, {});
 
-    // Добавляем глобальный термин
-    r = await req(port, 'POST', '/api/glossary', { term: 'テスト', replacement: 'тест' });
+    // Добавляем глобальный термин (0.91: term триммится, пустая замена -> 400)
+    r = await req(port, 'POST', '/api/glossary', { term: '  テスト  ', replacement: 'тест' });
     assert.strictEqual(r.code, 200);
     assert.strictEqual(r.json.ok, true);
+    r = await req(port, 'POST', '/api/glossary', { term: 'x', replacement: '' });
+    assert.strictEqual(r.code, 400, '0.91: пустая замена — 400');
+    r = await req(port, 'POST', '/api/glossary', { term: 'x' });
+    assert.strictEqual(r.code, 400, '0.91: без replacement — 400');
     r = await req(port, 'GET', '/api/glossary');
-    assert.deepStrictEqual(r.json.global, { テスト: 'тест' });
+    assert.deepStrictEqual(r.json.global, { テスト: 'тест' }, '0.91: term сохранён без пробелов');
 
     // Авто-применение: перевод проходит через mock («[RUS]…»), глоссарий
     // заменяет «テスト» → «тест» в RESULTATE (кэш хранит сырой вывод).

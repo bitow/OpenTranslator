@@ -11,12 +11,17 @@
 // или file://, мост шлёт Access-Control-Allow-Origin: *).
 // ============================================================
 (function () {
+  // 0.91: конфиг может быть встроен установщиком в index.html
+  // (window.__OT_HOOK_CONFIG__) — работает и в окружениях без Node
+  // (Tauri/WebView2, Electron с contextIsolation, обычный браузер).
+  var OT_INJ = (typeof window !== 'undefined' && window.__OT_HOOK_CONFIG__ && typeof window.__OT_HOOK_CONFIG__ === 'object') ? window.__OT_HOOK_CONFIG__ : null;
   // Мост: env OT_BRIDGE (ставит launch.js — сервер может жить на
   // другом порту), иначе дефолт оригинала 37883.
   var BRIDGE = 'http://127.0.0.1:37883';
+  if (OT_INJ && OT_INJ.bridge && /^http:\/\/127\.0\.0\.1:\d+$/.test(String(OT_INJ.bridge))) BRIDGE = String(OT_INJ.bridge);
   try { var _mb = require('process').env.OT_BRIDGE; if (_mb) BRIDGE = _mb; } catch (e) { /* нет env */ }
-  var GAME_EXE = '';
-  try { GAME_EXE = (require('process').env.OT_GAME_EXE) || ''; } catch (e) { GAME_EXE = ''; }
+  var GAME_EXE = (OT_INJ && OT_INJ.gameExe) ? String(OT_INJ.gameExe) : '';
+  try { if (!GAME_EXE) GAME_EXE = (require('process').env.OT_GAME_EXE) || ''; } catch (e) { /* нет env */ }
   // Прямой запуск без лаунчера: OT_GAME_EXE нет — в NW.js exe игры это
   // process.execPath (нужен как ключ кэша и для per-game настроек).
   if (!GAME_EXE) { try { var _otEp2 = require('process').execPath || ''; if (/\.exe$/i.test(_otEp2)) GAME_EXE = _otEp2; } catch (e) { /* noop */ } }
@@ -24,8 +29,8 @@
   // во всех запросах к мосту. NW.js-страница имеет доступ к env через
   // require('process').env, поэтому в отличие от старого предположения
   // «NW.js-хук токен не умеет» — умеет; пусто (старый запуск) — не шлём.
-  var OT_HOOK_TOKEN = '';
-  try { OT_HOOK_TOKEN = String(require('process').env.OT_HOOK_TOKEN || ''); } catch (e) { OT_HOOK_TOKEN = ''; }
+  var OT_HOOK_TOKEN = (OT_INJ && OT_INJ.hookToken) ? String(OT_INJ.hookToken) : '';
+  try { if (!OT_HOOK_TOKEN) OT_HOOK_TOKEN = String(require('process').env.OT_HOOK_TOKEN || ''); } catch (e) { /* нет env */ }
   // 0.87-фикс (аудит): прямой запуск без env — адрес моста и токен из
   // ot_hook_config.json (пишет установщик): иначе при нестандартном порте хук
   // стучался в 37883, а после верификации хука сервер отвечал 403.
@@ -101,7 +106,7 @@
             timer = setTimeout(function () { try { ctrl.abort(); } catch (eA) { /* noop */ } finish(false); }, 1200);
           } catch (eAc) { ctrl = null; timer = null; }
         }
-        var p = fetch(BRIDGE + '/api/hook/ping?version=0.90', opts);
+        var p = fetch(BRIDGE + '/api/hook/ping?version=0.91', opts);
         if (!p || typeof p.then !== 'function') { finish(false); return; }
         p.then(function (r) { return r && typeof r.text === 'function' ? r.text() : 'ok'; })
           .then(function (t) { finish(/ok/.test(String(t || ''))); })
@@ -575,7 +580,7 @@
       var hp = fetch(BRIDGE + '/api/hook/hello', {
         method: 'POST',
         headers: nwHookHeaders({ 'Content-Type': 'text/plain' }),
-        body: JSON.stringify({ exe: GAME_EXE, version: '0.90', info: { stage: 'boot', via: 'nw-dom-hook', href: location.href, version: '0.90' } })
+        body: JSON.stringify({ exe: GAME_EXE, version: '0.91', info: { stage: 'boot', via: 'nw-dom-hook', href: location.href, version: '0.91' } })
       });
       if (hp && typeof hp.catch === 'function') hp.catch(function () { /* мост недоступен */ });
     } catch (e) { /* молчим */ }

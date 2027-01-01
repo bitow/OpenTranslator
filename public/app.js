@@ -1045,13 +1045,10 @@ function renderLibraryList() {
     const tr = document.createElement('tr');
     tr.dataset.gameId = g.id; // клик по строке выбирает игру
     tr.innerHTML =
-      // : обложка (thumbnail <img loading="lazy">). GET /api/cover
-      // отдаёт record.cover (data URL/путь) или авто-подстановит cover.*
-      // из папки игры; onerror — прочерк-заглушка.
+      // 0.91 (B7): обложка — только если она есть (coverUrl из проекции
+      // /api/library). Нет обложки — пустая ячейка без <img> и без 404.
       '<td class="cover-cell">' +
-        '<img class="cover-thumb" loading="lazy" src="/api/cover?id=' + encodeURIComponent(g.id) + '" alt="" ' +
-          'onload="this.nextElementSibling.hidden=true" onerror="this.nextElementSibling.hidden=false;this.remove()">' +
-        '<span class="cover-ph" hidden>—</span>' +
+        (g.coverUrl ? '<img class="cover-thumb" loading="lazy" decoding="async" src="' + esc(g.coverUrl) + '" alt="">' : '') +
         '<button class="btn small" data-coverup="' + esc(g.id) + '" title="Загрузить обложку (jpg/png)">📷</button>' +
       '</td>' +
       '<td>' + esc(g.name) + '</td>' +
@@ -1238,9 +1235,7 @@ try { const lv = localStorage.getItem('ot.libView'); if (lv === 'cards' || lv ==
 function libCardHtml(g) {
   return '<div class="lib-card" data-game-id="' + esc(g.id) + '">' +
     '<div class="lib-card-cover">' +
-      '<img class="cover-thumb" loading="lazy" src="/api/cover?id=' + encodeURIComponent(g.id) + '" alt="" ' +
-        'onload="this.nextElementSibling.hidden=true" onerror="this.nextElementSibling.hidden=false;this.remove()">' +
-      '<span class="cover-ph" hidden>—</span>' +
+      (g.coverUrl ? '<img class="cover-thumb" loading="lazy" decoding="async" src="' + esc(g.coverUrl) + '" alt="">' : '') +
     '</div>' +
     '<div class="lib-card-name">' + esc(g.name || '') + '</div>' +
     '<div class="lib-card-path hint">' + esc(g.exe || '') + '</div>' +
@@ -1343,7 +1338,11 @@ function openGameModal(g) {
   const msg = $('#gmCoverMsg'); if (msg) msg.textContent = '';
   const res = $('#gmCoverResults'); if (res) res.innerHTML = '';
   const img = $('#gmCover');
-  if (img) img.src = '/api/cover?id=' + encodeURIComponent(g.id) + '&t=' + Date.now();
+  if (img) {
+    const bust = 't=' + Date.now();
+    img.src = g.coverUrl ? g.coverUrl + (g.coverUrl.indexOf('?') >= 0 ? '&' : '?') + bust
+      : '/api/cover?id=' + encodeURIComponent(g.id) + '&' + bust;
+  }
   gmMsg('');
   m.hidden = false;
 }
@@ -1394,13 +1393,13 @@ $('#gmCoverFile').addEventListener('change', async ev => {
   if (!f || !gmCoverId) return;
   try {
     const b64 = await fileToBase64(f);
-    await api('/api/library/cover', {
+    const upRes = await api('/api/library/cover', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ id: gmCoverId, cover: 'data:' + (f.type || 'image/png') + ';base64,' + b64 })
     });
     $('#gmCoverMsg').textContent = 'Обложка сохранена.';
     const img = $('#gmCover');
-    if (img) img.src = '/api/cover?id=' + encodeURIComponent(gmCoverId) + '&t=' + Date.now();
+    if (img) img.src = (upRes && upRes.coverUrl ? upRes.coverUrl + '&' : '/api/cover?id=' + encodeURIComponent(gmCoverId) + '&') + 't=' + Date.now();
     loadLibrary();
   } catch (e) { $('#gmCoverMsg').textContent = 'Ошибка: ' + e.message; }
 });
@@ -1430,13 +1429,13 @@ async function gmCoverSearch() {
       b.addEventListener('click', async () => {
         try {
           msg.textContent = 'Скачиваю…';
-          await api('/api/library/cover-url', {
+          const cr = await api('/api/library/cover-url', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ id: gid, url: it.img })
           });
           msg.textContent = 'Обложка: ' + it.name;
           const img2 = $('#gmCover');
-          if (img2) img2.src = '/api/cover?id=' + encodeURIComponent(gid) + '&t=' + Date.now();
+          if (img2) img2.src = (cr && cr.coverUrl ? cr.coverUrl + '&' : '/api/cover?id=' + encodeURIComponent(gid) + '&') + 't=' + Date.now();
           res.innerHTML = '';
           loadLibrary();
         } catch (e) { msg.textContent = 'Ошибка: ' + e.message; }
@@ -4765,13 +4764,17 @@ async function dropAddByPath(exePath, name) {
   }
 }
 
-// Обложка новая: поллим /api/cover (до ~20 с) и обновляем список.
+// Обложка новая: поллим метаданные (без чтения байтов) до ~18 с и обновляем
+// список при появлении обложки (0.91/B7 — вместо скачивания /api/cover).
 async function refreshCoverSoon(id) {
   for (let i = 0; i < 12; i++) {
     await new Promise(res => setTimeout(res, 1500));
     try {
-      const r = await fetch('/api/cover?id=' + encodeURIComponent(id), { cache: 'no-store' });
-      if (r.ok) { loadLibrary(); return; }
+      const r = await fetch('/api/library/cover/' + encodeURIComponent(id) + '?meta=1', { cache: 'no-store' });
+      if (r.ok) {
+        const j = await r.json();
+        if (j && j.hasCover) { loadLibrary(); return; }
+      }
     } catch (e) { /* сервер не отвечает — повторим */ }
   }
 }

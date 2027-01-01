@@ -6,7 +6,8 @@ Please report vulnerabilities through GitHub **private vulnerability reporting**
 
 | Version | Supported |
 |---|---|
-| 0.90 | Yes (current) |
+| 0.91 | Yes (current) |
+| 0.90 | No (historical release) |
 | 0.89 and older | No (historical releases) |
 
 ## Sensitive local data
@@ -21,4 +22,4 @@ The application keeps state in the `data/` folder next to it:
 ## Scope notes
 
 - The local HTTP API is bound to `127.0.0.1` and has no user login; `confirm:true` is a safety confirmation, not authentication. Do not expose the port beyond loopback.
-- Protection mechanisms, threat model and known limitations are documented in [docs/SECURITY-REPORT-090.md](docs/SECURITY-REPORT-090.md).
+- Protection mechanisms, threat model and known limitations are documented in [docs/SECURITY-REPORT-091.md](docs/SECURITY-REPORT-091.md) (0.91) and [docs/SECURITY-REPORT-090.md](docs/SECURITY-REPORT-090.md) (0.90, background).

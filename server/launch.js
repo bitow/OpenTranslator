@@ -19,7 +19,7 @@ const fontsLib = require('./fonts');
 // ============================================================
 // 0.90: безопасные бэкапы хуков, манифест установки, откат.
 // ============================================================
-const HOOK_VERSION = '0.90';
+const HOOK_VERSION = '0.91';
 const HOOK_MANIFEST_FILE = 'ot_hook_manifest.json';
 const BACKUP_META_VER = 1;
 
@@ -195,6 +195,29 @@ function moveBackupWithMeta(from, to) {
 //   append-rotated  — первый .otbak неизменяем (P1-4), изменённый оригинал
 //                     сохраняется в .otbak.<ts> (Unity Managed DLL).
 // Если оригинал не изменился (sha256/mtime) — существующий бэкап не трогаем.
+// 0.91 (T-SEC8c): retention ротаций хуков — оставляем 5 последних.
+function pruneHookRotations(bakPath, keep) {
+  try {
+    const dir = path.dirname(bakPath);
+    const base = path.basename(bakPath) + '.';
+    const ents = fs.readdirSync(dir);
+    const rot = [];
+    for (const n of ents) {
+      if (!n.startsWith(base)) continue;
+      if (n === path.basename(bakPath) || n.endsWith('.otmeta.json')) continue;
+      if (!/^\d{4}-\d{2}-\d{2}T/.test(n.slice(base.length))) continue; // только .otbak.<ISO>
+      try {
+        const st = fs.statSync(path.join(dir, n));
+        rot.push({ n: n, mtime: st.mtimeMs });
+      } catch (e) { /* noop */ }
+    }
+    rot.sort((a, b) => b.mtime - a.mtime);
+    for (const r of rot.slice(keep || 5)) {
+      try { fs.unlinkSync(path.join(dir, r.n)); } catch (e) { /* noop */ }
+      try { fs.unlinkSync(path.join(dir, r.n + '.otmeta.json')); } catch (e) { /* noop */ }
+    }
+  } catch (e) { /* noop */ }
+}
 function createHookBackup(filePath, opts) {
   const o = opts || {};
   const op = o.op || 'hook';
@@ -230,12 +253,14 @@ function createHookBackup(filePath, opts) {
         const rot = uniqueRotatedName(bak);
         atomicWriteFile(rot, buf);
         writeBackupMeta(rot, { size, sha256: sha, mtime, t: Date.now(), op });
+        pruneHookRotations(bak, 5);
         return { ok: true, created: false, unchanged: false, rotated: true, rotatedTo: rot, backup: bak, size, sha256: sha, primarySha256: bakSha };
       }
       const rot = uniqueRotatedName(bak);
       moveBackupWithMeta(bak, rot);
       atomicWriteFile(bak, buf);
       writeBackupMeta(bak, { size, sha256: sha, mtime, t: Date.now(), op });
+      pruneHookRotations(bak, 5);
       return { ok: true, created: false, unchanged: false, rotated: true, rotatedTo: rot, backup: bak, size, sha256: sha };
     }
     atomicWriteFile(bak, buf);
@@ -244,6 +269,24 @@ function createHookBackup(filePath, opts) {
   } catch (e) {
     return { ok: false, error: String(e && e.message || e) };
   }
+}
+
+// 0.91: отключить в index.html подключение legacy-хука MTool (js/mtool_hook.js).
+// MTool-хук ходит в свой мост синхронными XHR (open(..., false)); при другом
+// порте/остановленном MTool сервере каждый такой запрос блокирует главный
+// поток игры на секунды — live-команды OT (читы/инспектор) и перевод
+// перестают успевать, хотя hook OT «verified». Скрипт-файл не удаляем —
+// только комментируем тег (оригинал index.html сохраняется в .otbak).
+function disableLegacyMtoolHtml(html) {
+  let out = String(html == null ? '' : html);
+  let changed = false;
+  const re = /[ \t]*<script\b[^>]*\bsrc\s*=\s*["'][^"']*mtool_hook\.js[^"']*["'][^>]*>\s*<\/script>[ \t]*\r?\n?/gi;
+  if (re.test(out)) {
+    re.lastIndex = 0;
+    out = out.replace(re, '    <!-- OpenTranslator 0.91: legacy MTool hook disabled (sync XHR blocks game loop) -->\n');
+    changed = true;
+  }
+  return { html: out, changed: changed };
 }
 
 // Установить хук RPG Maker MV/MZ: скопировать hooks/mv/ot_hook.js
@@ -272,12 +315,18 @@ function installMvHook(gameExe, otDir) {
   writeHookConfig(path.join(webDir, 'js'), otDir, gameExe);
   const idxPath = path.join(webDir, 'index.html');
   let html = fs.readFileSync(idxPath, 'utf8');
+  let changed = false;
+  const hadHook = html.includes('ot_hook.js');
+  // 0.91: сначала отключаем legacy MTool-хук (синхронные XHR к чужому мосту
+  // вешают главный поток игры: live-читы/инспектор перестают отвечать).
+  {
+    const mt = disableLegacyMtoolHtml(html);
+    if (mt.changed) { html = mt.html; changed = true; }
+  }
   if (!html.includes('ot_hook.js')) {
     // Тега хука нет — это чистый файл игры (в т.ч. после обновления):
     // бэкап обновляем с ротацией старого (index.html.otbak.<ts>), иначе
     // удаление вернуло бы старую версию, а прежний оригинал потерялся бы.
-    const bres = createHookBackup(idxPath, { op: 'mv-index', mode: 'rotate-primary' });
-    recordBackupResult(gameExe, bres, engine);
     const lines = html.split('\n');
     const out = [];
     const HOOK_TAG = '    <script type="text/javascript" src="js/ot_hook.js"></script>';
@@ -296,7 +345,17 @@ function installMvHook(gameExe, otDir) {
       }
     }
     if (!inserted) out.push('    <script type="text/javascript" src="js/ot_hook.js"></script>');
-    fs.writeFileSync(idxPath, out.join('\n'), 'utf8');
+    html = out.join('\n');
+    changed = true;
+  }
+  if (changed) {
+    // Бэкап оригинала — ДО записи. Если хук уже стоял, не ротируем прежний
+    // .otbak (это оригинал игры) — иначе откат вернул бы файл с хуком OT.
+    if (!hadHook || !fs.existsSync(idxPath + '.otbak')) {
+      const bres = createHookBackup(idxPath, { op: 'mv-index', mode: 'rotate-primary' });
+      recordBackupResult(gameExe, bres, engine);
+    }
+    fs.writeFileSync(idxPath, html, 'utf8');
   }
   manifestAddFile(gameExe, hookDst, 'hook', engine);
   manifestAddFile(gameExe, path.join(webDir, 'js', 'ot_hook_config.json'), 'config', engine);
@@ -540,7 +599,23 @@ function installRgssHook(gameExe, otDir) {
     3: { scripts: 'Data/Scripts.rvdata2', lib: 'System/RGSS301.dll' }
   };
   const iv = INI_BY_VER[rgssVer] || INI_BY_VER[3];
-  const iniBody = '[Game]\r\nTitle=Ot\r\nScripts=' + iv.scripts + '\r\nRTP=\r\nLibrary=' + iv.lib + '\r\n';
+  // 0.91 (B1-VX): Ruby 1.8-грамматика `Foo.new (a, b)` в классических
+  // Scripts.rxdata/rvdata не парсится Ruby 3.1 mkxp-z. Пишем исправленную
+  // копию Data/Scripts.ot.<ext> и подставляем её в OtGame.ini (оригинал цел).
+  let scriptsRel = iv.scripts;
+  try {
+    if (rgssVer === 1 || rgssVer === 2) {
+      const rgs = require('./rgssscripts').prepareClassicScripts(gameRoot, rgssVer);
+      if (rgs && rgs.rel) scriptsRel = rgs.rel;
+      if (rgs && rgs.patched) console.log('[rgss] скрипты игры: исправлено замен ' + (rgs.stats ? rgs.stats.replacements : '?') + ' (Ruby 1.8 -> 3.1), ' + rgs.rel);
+      // 0.91: копию скриптов вносим в манифест — RemoveOpenTranslator удалит
+      // её вместе с хуком (оригинальный Scripts.<ext> не изменялся).
+      if (rgs && rgs.dst && fs.existsSync(rgs.dst)) {
+        try { manifestAddFile(gameExe, rgs.dst, 'created', 'rgss'); } catch (eMan) { /* noop */ }
+      }
+    }
+  } catch (eScr) { /* исправление скриптов — опция, оригинал не трогаем */ }
+  const iniBody = '[Game]\r\nTitle=Ot\r\nScripts=' + scriptsRel + '\r\nRTP=\r\nLibrary=' + iv.lib + '\r\n';
   fs.writeFileSync(iniPath, iniBody, 'utf8');
   fs.writeFileSync(mkxpCfgPath, JSON.stringify(cfgObj, null, 1), 'utf8');
   // mkxp-z читает конфиг из каталога своего exe (не cwd): пишем мерженый
@@ -591,6 +666,26 @@ function findMkxp(otDir) {
 // Детект: index.html в корне игры или в www/; не MV/MZ (нет js/rpg_objects.js,
 // rmmz_objects.js, rmmz_core.js), не Ren'Py (нет renpy/ и game/*.rpy).
 // package.json НЕ требуется — хук покрывает и html5/electron-сборки.
+// 0.91 (B5): определить Tauri/WebView2-приложение по строкам в exe
+// (WebView2Loader / tauri+webview). Нужно, чтобы не ставить бесполезный
+// HTML-хук в www/index.html (Tauri читает встроенные ассеты, не файлы).
+function isTauriWebviewExe(exe) {
+  try {
+    const p = String(exe || '');
+    if (!p || !fs.existsSync(p)) return false;
+    const st = fs.statSync(p);
+    if (!st.isFile() || st.size < 1000) return false;
+    const len = Math.min(st.size, 14 * 1024 * 1024);
+    const fd = fs.openSync(p, 'r');
+    let buf;
+    try { buf = Buffer.alloc(len); fs.readSync(fd, buf, 0, len, 0); }
+    finally { try { fs.closeSync(fd); } catch (e) { /* noop */ } }
+    const s = buf.toString('latin1').toLowerCase();
+    if (s.indexOf('webview2') >= 0) return true;
+    return s.indexOf('tauri') >= 0 && (s.indexOf('wry') >= 0 || s.indexOf('tao') >= 0 || s.indexOf('webview') >= 0);
+  } catch (e) { return false; }
+}
+
 function installNwHook(gameExe, otDir) {
   const gameRoot = path.dirname(gameExe);
   let webDir = null;
@@ -606,30 +701,80 @@ function installNwHook(gameExe, otDir) {
     break;
   }
   if (!webDir) return null;
+  // 0.91 (B5): Tauri/WebView2-приложения встраивают веб-ассеты в exe и не
+  // читают изменённый www/index.html — файловый HTML-хук
+  // для них не работает. Не трогаем файлы игры и честно не ставим хук;
+  // launch-ответ покажет предупреждение (см. index.js).
+  if (isTauriWebviewExe(gameExe)) return null;
   const src = path.join(otDir, 'hooks', 'nw', 'ot_hook.js');
   if (!fs.existsSync(src)) return null;
   const dst = path.join(webDir, 'ot_hook.js');
   fs.copyFileSync(src, dst);
-  writeHookConfig(webDir, otDir, gameExe);
+  const wc = writeHookConfig(webDir, otDir, gameExe);
+  // 0.91: дублируем адрес/токен/exe прямо в index.html (window.__OT_HOOK_CONFIG__).
+  // В Tauri/WebView2 и Electron без Node у хука нет require('process')/fs,
+  // поэтому без встроенного конфига он стучался в 37883 без токена.
+  let InjLine = '';
+  try {
+    const injCfg = JSON.stringify({
+      bridge: wc.bridge || '', hookToken: wc.hookToken || '',
+      gameExe: wc.gameExe || gameExe, version: HOOK_VERSION
+    }).replace(/</g, '\\u003c');
+    InjLine = '    <script type="text/javascript">window.__OT_HOOK_CONFIG__=' + injCfg + ';</script>';
+  } catch (eInj) { InjLine = ''; }
   const idxPath = path.join(webDir, 'index.html');
   let html = fs.readFileSync(idxPath, 'utf8');
+  let changed = false;
+  const hadHook = html.includes('ot_hook.js');
+  {
+    const mt = disableLegacyMtoolHtml(html);
+    if (mt.changed) { html = mt.html; changed = true; }
+  }
+  // встроенный конфиг: обновляем существующий или вставим перед ot_hook.js
+  if (InjLine) {
+    const reInj = /[ \t]*<script\b[^>]*>\s*window\.__OT_HOOK_CONFIG__\s*=[\s\S]*?<\/script>[ \t]*\r?\n?/;
+    if (reInj.test(html)) {
+      const next = html.replace(reInj, InjLine + '\n');
+      if (next !== html) { html = next; changed = true; }
+    }
+  }
   if (!html.includes('ot_hook.js')) {
-    // Тега хука нет — это чистый файл игры (в т.ч. после обновления):
-    // бэкап обновляем с ротацией старого index.html.otbak.<ts>.
-    const bres = createHookBackup(idxPath, { op: 'nw-index', mode: 'rotate-primary' });
-    recordBackupResult(gameExe, bres, 'nw');
     const lines = html.split('\n');
     const out = [];
     let inserted = false;
     for (const ln of lines) {
       out.push(ln);
       if (!inserted && /^<body[^>]*>\s*$/i.test(ln.trim())) {
+        if (InjLine && !html.includes('__OT_HOOK_CONFIG__')) out.push(InjLine);
         out.push('    <script type="text/javascript" src="ot_hook.js"></script>');
         inserted = true;
       }
     }
-    if (!inserted) out.push('    <script type="text/javascript" src="ot_hook.js"></script>');
-    fs.writeFileSync(idxPath, out.join('\n'), 'utf8');
+    if (!inserted) {
+      if (InjLine) out.push(InjLine);
+      out.push('    <script type="text/javascript" src="ot_hook.js"></script>');
+    }
+    html = out.join('\n');
+    changed = true;
+  } else if (InjLine && !html.includes('__OT_HOOK_CONFIG__')) {
+    // хук уже стоял (0.90) — вставляем конфиг строкой выше тега хука
+    const lines = html.split('\n');
+    const out = [];
+    let done = false;
+    for (const ln of lines) {
+      if (!done && /src\s*=\s*["'][^"']*ot_hook\.js/.test(ln)) { out.push(InjLine); done = true; }
+      out.push(ln);
+    }
+    html = out.join('\n');
+    changed = true;
+  }
+  if (changed) {
+    // Бэкап оригинала — ДО записи (ротация старого index.html.otbak.<ts>).
+    if (!hadHook || !fs.existsSync(idxPath + '.otbak')) {
+      const bres = createHookBackup(idxPath, { op: 'nw-index', mode: 'rotate-primary' });
+      recordBackupResult(gameExe, bres, 'nw');
+    }
+    fs.writeFileSync(idxPath, html, 'utf8');
   }
   manifestAddFile(gameExe, dst, 'hook', 'nw');
   manifestAddFile(gameExe, path.join(webDir, 'ot_hook_config.json'), 'config', 'nw');
@@ -1363,7 +1508,8 @@ function ensureManifestOnLaunch(gameExe) {
   } catch (e) { return null; }
 }
 
-function launchGame(exe, args, cwdOpt, gameExeOverride, extraEnv) {
+function launchGame(exe, args, cwdOpt, gameExeOverride, extraEnv, opts) {
+  const launchOpts = opts || {};
   // UE5: рантайм-перевод через UE4SS. Ставим вендор-дерево
   // (dwmapi.dll + ue4ss/ + Lua-мод OtHook) в каталог shipping-exe и
   // прокидываем env OT_UE4SS_DIR (каталог file-IPC) в процесс игры.
@@ -1412,7 +1558,18 @@ function launchGame(exe, args, cwdOpt, gameExeOverride, extraEnv) {
     env: Object.assign({}, process.env, { OT_GAME_EXE: gameExeOverride || exe, OT_NODE_EXE: process.execPath, OT_MAPPER: '1' }, nwFontEnvAdd, ue4ssEnvAdd, extraEnv || {})
   });
   // Асинхронный сбой спавна (ENOENT и т.п.) не должен ронять сервер.
-  child.on('error', () => {});
+  // 0.91 (B6): onExit(info) — ровно один раз при завершении процесса игры
+  // (в т.ч. при ошибке спавна), чтобы сервер остановил фоновый автоперевод.
+  let exitNotified = false;
+  const notifyExit = (info) => {
+    if (exitNotified) return;
+    exitNotified = true;
+    if (typeof launchOpts.onExit === 'function') {
+      try { launchOpts.onExit(info); } catch (e) { /* обработчик не должен ронять */ }
+    }
+  };
+  child.on('error', (err) => { notifyExit({ pid: child.pid || 0, code: null, signal: null, error: String(err && err.message || err), exe: ueGameExe }); });
+  child.on('exit', (code, signal) => { notifyExit({ pid: child.pid || 0, code: code, signal: signal, exe: ueGameExe }); });
   child.unref();
   // Мост-вотчер UE4SS: читает to_bridge.txt (TR/HELLO от Lua-мода),
   // переводит через собственный /api/game/translate и пишет RES в to_game.txt.
@@ -2442,4 +2599,4 @@ function installIl2CppHook(gameExe, otDir) {
   }, info);
 }
 
-module.exports = { writeHookConfig, setBridgePort, hookRuntimeInfo, hookManifest, removeHooks, rgssRtpPaths, uninstallTool, generateBat, launchGame, parseArgs, postLaunch, portOpen, installRenpyHook, installMvHook, installNwHook, installRgssHook, installUnityHook, installIl2CppHook, installWolfHook: wolfLib.installWolfHook, installKrkrHook, installAllHooks, resolveLaunchTarget, godotMainPackArgs, godotInplaceSeam, mainPackSupported, uePatchArgs, ue4ssArgs, ue4ssEnv, findMkxp, backupSaves, importTrsDocForGame };
+module.exports = { writeHookConfig, setBridgePort, hookRuntimeInfo, hookManifest, removeHooks, rgssRtpPaths, uninstallTool, generateBat, launchGame, parseArgs, postLaunch, portOpen, disableLegacyMtoolHtml, installRenpyHook, installMvHook, installNwHook, installRgssHook, installUnityHook, installIl2CppHook, installWolfHook: wolfLib.installWolfHook, installKrkrHook, installAllHooks, resolveLaunchTarget, godotMainPackArgs, godotInplaceSeam, mainPackSupported, uePatchArgs, ue4ssArgs, ue4ssEnv, findMkxp, backupSaves, importTrsDocForGame, isTauriWebviewExe };

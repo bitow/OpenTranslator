@@ -210,18 +210,28 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mto-sec090-'));
   assert.ok(evs.some((e) => e.status === 403 && e.msg === 'stale_ts'), 'запись об устаревшем ts');
   assert.ok(evs.some((e) => e.status === 403 && e.msg === 'exe_mismatch'), 'запись о чужом exe');
 
-  // лимит кэша nonce и очистка истёкших
+  // лимит кэша nonce и очистка истёкших (0.91/T-SEC4: fail-closed, а не
+  // вытеснение живого nonce по FIFO)
   let tn = 500000;
   const lim = createSecurity({ now: () => tn, maxNonces: 5 });
+  let accepted = 0, full = 0;
   for (let i = 0; i < 20; i++) {
     const n = 'nonce-' + String(i).padStart(6, '0');
-    assert.strictEqual(lim.checkReplay('C:\\g.exe', n, tn).ok, true, 'nonce #' + i);
+    const rr = lim.checkReplay('C:\\g.exe', n, tn);
+    if (rr.ok) accepted++;
+    else if (rr.reason === 'cache_full') full++;
   }
+  assert.strictEqual(accepted, 5, 'принято ровно maxNonces');
+  assert.strictEqual(full, 15, 'остальные отклонены cache_full (без вытеснения живых)');
   assert.strictEqual(lim.stats().nonces, 5, 'кэш nonce ограничен maxNonces');
-  assert.strictEqual(lim.checkReplay('C:\\g.exe', 'fresh-nonce-001', tn).ok, true, 'новый nonce принимается');
+  assert.strictEqual(lim.checkReplay('C:\\g.exe', 'nonce-000000', tn).reason, 'replay', 'принятый nonce не вытеснен и не принят повторно');
+  const fresh = lim.checkReplay('C:\\g.exe', 'fresh-nonce-001', tn);
+  assert.strictEqual(fresh.ok, false, 'новый nonce при полном кэше — fail-closed');
+  assert.strictEqual(fresh.reason, 'cache_full');
   assert.ok(lim.stats().nonces <= 5);
   tn += 200000; // > TTL по умолчанию (120 с)
   assert.strictEqual(lim.stats().nonces, 0, 'истёкшие nonce вычищены');
+  assert.strictEqual(lim.checkReplay('C:\\g.exe', 'fresh-nonce-001', tn).ok, true, 'после очистки новый nonce принят');
 }
 
 // ================= 4. issuePlan / consumePlan =================

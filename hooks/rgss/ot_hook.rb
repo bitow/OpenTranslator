@@ -37,6 +37,181 @@ begin
 rescue LoadError
 end
 
+# ============================================================
+# 0.91: совместимость RGSS1/2 с mkxp-z — Win32API-заглушка для
+# RGSS-библиотек (RGSS104E.dll / RGSS202E.dll / RGSS301.dll).
+#
+# Некоторые игры (например, скрипт «Audio Extra (fixed)» в RPG Maker XP)
+# во время загрузки делают:
+#   lib = строка Library из Game.ini  # "RGSS104E.dll"
+#   Win32API.new(lib, 'RGSSGetRTPPath', 'L', 'L')
+#   Win32API.new(lib, 'RGSSGetPathWithRTP', 'L', 'P')
+# mkxp-z не загружает нативные RGSS-библиотеки (это независимый плеер),
+# поэтому Win32API.new падает с RuntimeError «Failed loading RGSS104E.dll»,
+# и игра останавливается на диалоге ошибки, хотя хук уже отправлен.
+# Заглушка возвращает безопасные значения: путь RTP не найден (0), путь
+# с RTP — пустая строка. Пути RTP mkxp-z берёт из mkxp.json (RTP),
+# которые installRgssHook прописывает сам.
+# ============================================================
+module OtWin32Compat
+  RGSS_DLL_RE = /\ARGSS(?:104|202|301)[A-Za-z]?\.dll\z/i
+  class Dummy
+    def initialize(func, ret)
+      @func = func.to_s
+      @ret = ret.to_s
+    end
+    def call(*_args)
+      case @func
+      when 'RGSSGetRTPPath' then 0
+      when 'RGSSGetPathWithRTP' then ''
+      when 'RGSSGetRTPFolder' then ''
+      else
+        @ret.strip.downcase == 'p' ? '' : 0
+      end
+    end
+  end
+  def self.install
+    return true if @installed
+    return false unless Object.const_defined?(:Win32API, false)
+    klass = Object.const_get(:Win32API)
+    return true unless klass.respond_to?(:new)
+    orig = klass.method(:new)
+    klass.define_singleton_method(:new) do |dll, func, *rest|
+      if dll.to_s =~ OtWin32Compat::RGSS_DLL_RE
+        OtWin32Compat::Dummy.new(func, rest.last)
+      else
+        orig.call(dll, func, *rest)
+      end
+    end
+    @installed = true
+    begin
+      File.open(File.join(Dir.pwd, 'ot_hook_boot.txt'), 'a') { |f| f.puts("#{Time.now.to_f} win32api: RGSS DLL shim installed") }
+    rescue StandardError
+    end
+    true
+  rescue StandardError => e
+    begin
+      File.open(File.join(Dir.pwd, 'ot_hook_boot.txt'), 'a') { |f| f.puts("#{Time.now.to_f} win32api shim error: #{e.class}: #{e.message}") }
+    rescue StandardError
+    end
+    false
+  end
+end
+OtWin32Compat.install
+# Win32API может появиться позже (некоторые сборки mkxp-z создают класс
+# после preload) — короткий фоновый поток добьёт установку до старта Main.
+unless defined?(OtWin32Compat) && OtWin32Compat.instance_variable_get(:@installed)
+  begin
+    Thread.new do
+      20.times do
+        break if OtWin32Compat.install
+        sleep 0.05
+      end
+    end
+  rescue StandardError
+  end
+end
+
+# ============================================================
+# 0.91: совместимость со старыми играми, определяющими движок по
+# RUBY_VERSION. Классические скрипты (Zeus Lights & Shadows и др.) пишут:
+#   RPG_VERSION = RUBY_VERSION == '1.8.1' ? (defined?(Hangup) ? :xp : :vx) : :vxace
+# Под mkxp-z Ruby 3.1.3 это всегда :vxace → XP-игра идёт по VX Ace-ветке
+# (alias create_weather → NameError у Spriteset_Map).
+# Не подменяем константу целиком (сломались бы проверки >= '1.9'):
+# делаем строку-наследник, у которой == / =~ считают себя «1.8.1» только
+# для RGSS1/2 (XP/VX). to_s/сравнения остаются 3.1.3.
+# ============================================================
+module OtRubyCompat
+  def self.detect_rgss_version
+    return 3 if File.exist?(File.join('Data', 'Scripts.rvdata2'))
+    return 2 if File.exist?(File.join('Data', 'Scripts.rvdata'))
+    return 1 if File.exist?(File.join('Data', 'Scripts.rxdata'))
+    0
+  rescue StandardError
+    0
+  end
+
+  def self.classic?
+    @classic == true
+  end
+
+  def self.install(ver)
+    return unless ver == 1 || ver == 2
+    return if @installed
+    cur = Object.const_get(:RUBY_VERSION) rescue nil
+    return unless cur.is_a?(String)
+    klass = Class.new(String) do
+      def ==(other)
+        return true if other.to_s == '1.8.1' && OtRubyCompat.classic?
+        super
+      end
+      alias eql? ==
+      def =~(re)
+        return 0 if re.to_s =~ /1\.8/ && OtRubyCompat.classic?
+        super
+      end
+    end
+    @classic = true
+    @installed = true
+    Object.send(:remove_const, :RUBY_VERSION)
+    Object.const_set(:RUBY_VERSION, klass.new(cur))
+    # Скрипты различают XP/VX через defined?(Hangup) при Ruby 1.8.1:
+    #   RUBY_VERSION == '1.8.1' ? (defined?(Hangup) ? :xp : :vx) : :vxace
+    # В mkxp-z для RGSS1 класс Hangup не определён до загрузки скриптов —
+    # добавляем заглушку, иначе XP-игра выбирает VX-ветку.
+    if ver == 1 && !Object.const_defined?(:Hangup, false)
+      Object.const_set(:Hangup, Class.new(Exception))
+    end
+    # 0.91: RGSS1/2-скрипты написаны под Ruby 1.8.1, где у Object были
+    # алиасы type/id и taint-семейство; в Ruby 3.1 их нет. Известный пример:
+    # Caterpillar (XP) вызывает `@move_list[i].type` на nil — в 1.8.1 это
+    # NilClass, в 3.1 NoMethodError. Возвращаем совместимые алиасы только для
+    # классических движков (RGSS1/RGSS2).
+    begin
+      Object.class_eval do
+        unless method_defined?(:type)
+          def type
+            self.class
+          end
+        end
+        unless method_defined?(:id)
+          def id
+            object_id
+          end
+        end
+        unless method_defined?(:taint)
+          def taint; self; end
+          def untaint; self; end
+          def tainted?; false; end
+          def trust; self; end
+          def untrust; self; end
+          def untrusted?; false; end
+        end
+      end
+      # Ruby 1.8 String#each итерировал по строкам (1.9+ удалён).
+      String.class_eval do
+        unless method_defined?(:each)
+          def each(&blk)
+            return to_enum(:each_line) unless block_given?
+            each_line(&blk)
+          end
+        end
+      end
+    rescue StandardError
+    end
+    begin
+      File.open(File.join(Dir.pwd, 'ot_hook_boot.txt'), 'a') { |f| f.puts("#{Time.now.to_f} ruby-compat: RUBY_VERSION reports 1.8.1 (rgss#{ver}, real #{cur})") }
+    rescue StandardError
+    end
+  rescue StandardError
+  end
+end
+begin
+  OtRubyCompat.install(OtRubyCompat.detect_rgss_version)
+rescue StandardError
+end
+
 module OpenTranslatorBridge
   # 0.87-фикс (аудит): прямой запуск без env — bridge и токен из
   # ot_hook_config.json (_OtScripts, пишет installRgssHook): иначе при
@@ -94,6 +269,26 @@ module OpenTranslatorBridge
   # 0.87: кэп кэша хука (R-04) — FIFO-вытеснение старых ключей.
   CACHE_MAX = 10000
   CACHE_KEYS = []
+  # 0.91 (B2): реестр уже выданных переводов — готовый перевод (например,
+  # подставленный в список команд/окно) не должен уходить в переводчик снова,
+  # иначе [RU] New Game → [RU] [RU] New Game (RGSS-хук, как MV/MZ).
+  TR_OUTPUTS = {}
+  TR_OUT_KEYS = []
+  TR_OUT_MAX = 20000
+  def self.tr_output_add(src, dst)
+    return if dst.nil? || dst.empty? || dst == src
+    s = dst.to_s
+    return if TR_OUTPUTS.key?(s)
+    TR_OUTPUTS[s] = src
+    TR_OUT_KEYS << s
+    while TR_OUT_KEYS.size > TR_OUT_MAX
+      old = TR_OUT_KEYS.shift
+      TR_OUTPUTS.delete(old) if old
+    end
+  end
+  def self.tr_output?(text)
+    !text.nil? && TR_OUTPUTS.key?(text.to_s)
+  end
   def self.cache_set(key, val)
     unless CACHE.key?(key)
       CACHE_KEYS << key
@@ -102,6 +297,7 @@ module OpenTranslatorBridge
         CACHE.delete(old) if old
       end
     end
+    self.tr_output_add(key, val)
     CACHE[key] = val
   end
   LAST_TEXT = ['']   # последняя переведённая строка (для copy-line маппера)
@@ -149,6 +345,7 @@ module OpenTranslatorBridge
   def self.enqueue_translate(text, prio)
     return false if text.nil? || text.empty?
     return false if CACHE[text]
+    return false if tr_output?(text)
     queued = false
     tr_locked do
       unless INFLIGHT[text] || TR_QUEUED[text]
@@ -237,6 +434,8 @@ module OpenTranslatorBridge
 
   def self.translate(text)
     return text if text.nil? || text.empty?
+    # 0.91 (B2): это уже выданный перевод — возвращаем как есть.
+    return text if tr_output?(text)
     cached = CACHE[text]
     if cached
       overlay_push(cached)
@@ -343,8 +542,8 @@ module OpenTranslatorBridge
       req = Net::HTTP::Post.new(uri.request_uri, hook_headers({ 'Content-Type' => 'application/json' }))
       req.body = JSON.generate({
         'exe' => GAME_EXE,
-        'version' => '0.90',
-        'info' => { 'stage' => 'boot', 'via' => 'rgss-ruby-hook', 'rversion' => RUBY_VERSION, 'version' => '0.90' }
+        'version' => '0.91',
+        'info' => { 'stage' => 'boot', 'via' => 'rgss-ruby-hook', 'rversion' => RUBY_VERSION, 'version' => '0.91' }
       })
       res = http.request(req)
       @hello_sent = true if res && res.code.to_s == '200'
@@ -355,6 +554,75 @@ module OpenTranslatorBridge
 
   def self.hello_sent?()
     @hello_sent ? true : false
+  end
+
+  # 0.91: сигнал «игра действительно готова» (скрипты загрузились, классы
+  # Game_Message/Window_Message найдены и пропатчены). Отдельно от hello:
+  # hello уходит из preload ещё до загрузки скриптов игры, поэтому для XP/VX
+  # с ошибкой скрипта он есть, а готовности нет.
+  def self.ready(labels)
+    return true if @ready_sent
+    begin
+      uri = URI.parse(BRIDGE + '/api/hook/ready')
+      http = Net::HTTP.new(uri.host, uri.port)
+      http.open_timeout = 1
+      http.read_timeout = 2
+      req = Net::HTTP::Post.new(uri.request_uri, hook_headers({ 'Content-Type' => 'application/json' }))
+      req.body = JSON.generate({
+        'exe' => GAME_EXE,
+        'version' => '0.91',
+        'engine' => 'rgss',
+        'info' => { 'stage' => 'patched', 'labels' => labels.to_s[0, 500], 'rversion' => RUBY_VERSION, 'version' => '0.91' }
+      })
+      res = http.request(req)
+      @ready_sent = true if res && res.code.to_s == '200'
+    rescue StandardError => e
+      OpenTranslatorBridge.log('ready error: ' + e.message)
+    end
+    @ready_sent ? true : false
+  end
+
+  def self.ready_sent?()
+    @ready_sent ? true : false
+  end
+
+  # 0.91: ready отправляется не в момент патча классов, а когда главный цикл
+  # игры реально пошёл (Graphics.frame_count растёт). Так ошибка скрипта или
+  # модалка на загрузке не даёт ложного ready=true.
+  def self.start_ready_watch(labels)
+    return true if @ready_watch_started
+    @ready_watch_started = true
+    Thread.new do
+      begin
+        f0 = nil
+        300.times do
+          if Object.const_defined?(:Graphics, false)
+            g = Object.const_get(:Graphics)
+            if g.respond_to?(:frame_count)
+              fc = g.frame_count.to_i
+              # 0.91: главный цикл игры идёт только когда задан $scene
+              # (диалог ошибки скрипта рисуется mkxp-z, но $scene остаётся nil).
+              sc = begin
+                (defined?($scene) && $scene) ? $scene : nil
+              rescue Exception
+                nil
+              end
+              if sc.nil?
+                f0 = nil
+              elsif f0.nil?
+                f0 = fc
+              elsif fc > f0
+                ready(labels)
+                break
+              end
+            end
+          end
+          sleep 0.2
+        end
+      rescue StandardError
+      end
+    end
+    true
   end
 
   # : последняя переведённая строка в оверлей-«плашку».
@@ -1209,6 +1477,7 @@ module OpenTranslatorPatch
     # Обычно hello уже отправлен при загрузке хука (см. выше); повторяем
     # только если та попытка не удалась (мост ещё не поднялся и т.п.).
     OpenTranslatorBridge.hello() unless OpenTranslatorBridge.hello_sent?
+    OpenTranslatorBridge.start_ready_watch(label)
     begin
       probe = OpenTranslatorBridge.translate('こんにちは')
       OpenTranslatorBridge.log('probe=' + probe.to_s)

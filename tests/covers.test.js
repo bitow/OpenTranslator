@@ -95,11 +95,32 @@ app.server.on('listening', async () => {
     const up = await req(port, 'POST', '/api/library/cover', { id, cover: PNG_DATA_URL });
     assert.strictEqual(up.code, 200);
     assert.strictEqual(up.json.ok, true);
-    // record содержит cover (round-trip через файл)
+    // 0.91 (B7): base64 в library.json не пишется — байты в data/covers/<id>.<ext>,
+    // в записи только coverFile/coverRev
     const lib2 = JSON.parse(fs.readFileSync(path.join(tmp, 'library.json'), 'utf8'));
-    assert.strictEqual(lib2.find(g => g.id === id).cover, PNG_DATA_URL, 'cover в library.json');
+    const rec2 = lib2.find(g => g.id === id);
+    assert.strictEqual(rec2.cover, undefined, 'base64 не хранится в library.json');
+    assert.ok(new RegExp('^' + id + '\\.png$').test(rec2.coverFile), 'coverFile в library.json');
+    assert.ok(fs.existsSync(path.join(tmp, 'covers', rec2.coverFile)), 'файл обложки создан');
+    assert.ok(fs.readFileSync(path.join(tmp, 'covers', rec2.coverFile)).equals(PNG), 'байты файла обложки');
+    assert.ok(up.json.coverUrl && up.json.coverUrl.indexOf('/api/library/cover/' + id) === 0, 'coverUrl в ответе upload');
 
-    // display: GET /api/cover отдаёт те же байты + MIME
+    // 0.91: проекция /api/library без cover, с coverUrl
+    const listR = await req(port, 'GET', '/api/library');
+    const lrec = (listR.json || []).find(g => g.id === id);
+    assert.ok(lrec && lrec.cover === undefined, 'проекция library без cover');
+    assert.ok(lrec.coverUrl && lrec.coverUrl.indexOf('/api/library/cover/' + id) === 0, 'coverUrl в проекции');
+    // новый endpoint: байты + ETag/304 + meta
+    const newImg = await req(port, 'GET', '/api/library/cover/' + id);
+    assert.strictEqual(newImg.code, 200, 'GET /api/library/cover/:id');
+    assert.ok(newImg.body.equals(PNG), 'новый endpoint отдаёт те же байты');
+    assert.strictEqual(newImg.headers['x-content-type-options'], 'nosniff');
+    assert.ok(newImg.headers.etag, 'ETag у обложки');
+    const meta = await req(port, 'GET', '/api/library/cover/' + id + '?meta=1');
+    assert.strictEqual(meta.code, 200);
+    assert.strictEqual(meta.json.hasCover, true, 'meta hasCover');
+
+    // display: GET /api/cover (совместимый алиас) отдаёт те же байты + MIME
     const img = await req(port, 'GET', '/api/cover?id=' + id);
     assert.strictEqual(img.code, 200);
     assert.strictEqual(img.headers['content-type'], 'image/png');
@@ -124,8 +145,10 @@ app.server.on('listening', async () => {
     assert.ok(/\$\('#coverFile'\)\.addEventListener\('change'/.test(js), 'app.js: нет change-хендлера #coverFile');
     assert.ok(/fileToBase64\(f\)/.test(js) && /\/api\/library\/cover/.test(js), 'app.js: upload не шлёт base64 на /api/library/cover');
 
-    // display: lazy-миниатюра в таблице Библиотеки
-    assert.ok(/<img class="cover-thumb" loading="lazy" src="\/api\/cover\?id=/.test(js), 'app.js: нет lazy <img src=/api/cover>');
+    // display: lazy-миниатюра в таблице Библиотеки (0.91/B7 — coverUrl из проекции)
+    assert.ok(/g\.coverUrl \? '<img class="cover-thumb" loading="lazy"/.test(js), 'app.js: нет lazy <img> по coverUrl');
+    assert.ok(/\/api\/library\/cover\//.test(js), 'app.js: нет обращения к /api/library/cover/');
+    assert.ok(/meta=1/.test(js), 'app.js: нет поллинга ?meta=1');
     assert.ok(/<th>Обложка<\/th>/.test(html), 'index.html: нет колонки «Обложка»');
 
     // BGM-карточка: <audio>, плейлист, контролы

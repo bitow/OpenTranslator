@@ -96,13 +96,13 @@ function req(port, method, p, body) {
     assert.strictEqual(r.json.translated, 'Перевод Google');
     assert.strictEqual(calls.length, 0, 'кэш не ходит в сеть');
 
-    // 3. google 429 (4xx) — без повтора, сразу fallback на openai.
+    // 3. google 429 — 0.91/B6: повтор с паузой (Retry-After/backoff), затем fallback.
     r = await req(port, 'POST', '/api/config', { engine: 'google', fallbackEngine: 'openai' });
     calls.length = 0; googleMode = '429'; openaiMode = 'ok';
     r = await req(port, 'POST', '/api/game/translate', { text: 'Другая строка', gameExe: 'D:/Games/FbTest/Game.exe', from: 'ru', to: 'en' });
     assert.strictEqual(r.json.translated, 'Перевод OpenAI');
     assert.strictEqual(r.json.engine, 'openai');
-    assert.strictEqual(calls.filter(u => u.indexOf('translate.googleapis.com') >= 0).length, 1, '4xx не повторяется');
+    assert.strictEqual(calls.filter(u => u.indexOf('translate.googleapis.com') >= 0).length, 2, '0.91: 429 повторяется (пауза+повтор)');
     assert.strictEqual(calls.filter(u => u.indexOf('/chat/completions') >= 0).length, 1, 'резервный вызван один раз');
 
     // 4. Оба недоступны -> оригинал и ошибка (кэш не портится).

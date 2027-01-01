@@ -115,7 +115,8 @@ app.server.on('listening', async () => {
     // 4) cover-url: скачивание и сохранение в запись; чужие хосты/схемы отсекаются
     r = await req(port, '/api/library/cover-url', 'POST', { id: g.id, url: 'https://cdn.cloudflare.steamstatic.com/steam/apps/1/header.jpg' });
     assert.strictEqual(r.code, 200);
-    assert.ok(String(app.library.get(g.id).cover).indexOf('data:image/png;base64,') === 0, 'обложка сохранена data URL');
+    assert.ok(String(app.library.get(g.id).coverFile || '').indexOf(g.id + '.') === 0, 'обложка сохранена в data/covers/<id>.<ext> (0.91/B7)');
+    assert.ok(app.library.get(g.id).cover === undefined, 'base64 не в записи библиотеки');
     r = await req(port, '/api/library/cover-url', 'POST', { id: g.id, url: 'https://evil.example/x.jpg' });
     assert.strictEqual(r.code, 400, 'чужой хост -> 400');
     r = await req(port, '/api/library/cover-url', 'POST', { id: g.id, url: 'http://cdn.cloudflare.steamstatic.com/x.jpg' });

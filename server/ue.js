@@ -824,5 +824,7 @@ module.exports = {
   scanUnrealLibrary,
   entryHeaderSize,
   readFString,
+  readFooter,
+  TAIL_WINDOW,
   ueError
 };

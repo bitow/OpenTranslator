@@ -43,6 +43,27 @@
   // 0.87: кэп кэша хука (M-07) — FIFO-вытеснение старых ключей.
   var CACHE_MAX = 5000;
   var cacheKeys = [];
+  // 0.91 (B2): множество уже выданных переводов. Нужно, чтобы готовый
+  // перевод (например, имя пункта меню, подставленное Window_Command
+  // .addCommand) не уходил в переводчик повторно: иначе New Game →
+  // «[RU] New Game» → Bitmap.drawText видит незнакомую строку и получает
+  // «[RU] [RU] New Game», кэш наполняется цепочками переводов.
+  var trOutputs = {};
+  var TR_OUT_MAX = 20000;
+  var trOutKeys = [];
+  function trOutputSet(src, dst) {
+    if (typeof dst !== 'string' || !dst || dst === src) return;
+    if (Object.prototype.hasOwnProperty.call(trOutputs, dst)) return;
+    trOutputs[dst] = src;
+    trOutKeys.push(dst);
+    while (trOutKeys.length > TR_OUT_MAX) {
+      var oldO = trOutKeys.shift();
+      if (oldO !== undefined) delete trOutputs[oldO];
+    }
+  }
+  function trOutputGet(text) {
+    return (typeof text === 'string' && text && Object.prototype.hasOwnProperty.call(trOutputs, text)) ? trOutputs[text] : '';
+  }
   function cacheSet(key, val) {
     if (!Object.prototype.hasOwnProperty.call(cache, key)) {
       cacheKeys.push(key);
@@ -52,6 +73,7 @@
       }
     }
     cache[key] = val;
+    trOutputSet(key, val);
   }
 
   // ============================================================
@@ -90,7 +112,7 @@
   // Beacons: fire-and-forget async fetch — диагностика без node-интеграции.
   function beacon(obj) {
     try {
-      if (obj && obj.info && typeof obj.info === 'object' && !obj.info.version) obj.info.version = '0.90';
+      if (obj && obj.info && typeof obj.info === 'object' && !obj.info.version) obj.info.version = '0.91';
       fetch(BRIDGE + '/api/hook/hello', {
         method: 'POST',
         headers: hookHeaders({ 'Content-Type': 'text/plain' }),
@@ -842,9 +864,39 @@
   }
   var evalGuardLogged = false;
   var cmdBusy = false;
+  // 0.91: сигнал готовности игры для сервера (/api/hook/ready) — уходит, когда
+  // движок уже создал игровые объекты и активную сцену. Отличает настоящий
+  // запуск от preload-hello (например, при ошибке скриптов/модалке).
+  var OTH_READY_SENT = false;
+  var othReadyFc0 = null;
+  var othReadyT0 = 0;
+  function otSendReady() {
+    if (OTH_READY_SENT) return;
+    try {
+      if (!(window.$gameVariables || window.$gameParty || window.$gamePlayer)) return;
+      if (!window.SceneManager || !SceneManager._scene) return;
+      // 0.91: готовность — только когда реально идёт главный цикл (frameCount
+      // растёт), а не просто созданы объекты (модалка/ошибка скрипта).
+      var fcNow = (window.Graphics && typeof Graphics.frameCount === 'number') ? Graphics.frameCount : -1;
+      if (fcNow < 0) return;
+      if (othReadyFc0 === null) { othReadyFc0 = fcNow; othReadyT0 = Date.now(); return; }
+      if (fcNow <= othReadyFc0) return;
+      OTH_READY_SENT = true;
+      var eng = 'mv';
+      try { if (window.Utils && Utils.RPGMAKER_NAME) eng = String(Utils.RPGMAKER_NAME).toLowerCase(); } catch (eEn) { /* noop */ }
+      var scn = '';
+      try { scn = (SceneManager._scene.constructor && SceneManager._scene.constructor.name) || ''; } catch (eSc) { /* noop */ }
+      bridgePostAsync('/api/hook/ready', {
+        exe: GAME_EXE, version: '0.91', engine: eng,
+        info: { stage: 'scene', scene: scn, engine: eng, version: '0.91', via: 'mv-hook' }
+      }, true);
+      try { bootLog('ready: scene ' + scn + ' engine ' + eng); } catch (eBg) { /* noop */ }
+    } catch (e) { /* noop */ }
+  }
   // 0.90: асинхронный опрос очереди eval-моста (без sync XHR). В окружениях
   // без рабочего fetch — легаси-путь на асинхронном XMLHttpRequest.
   function commandTick() {
+    try { otSendReady(); } catch (eR) { /* noop */ }
     // Объекты игры ($gameVariables и пр.) появляются после Scene_Boot —
     // на ранних экранах их может не быть. Не блокируем опрос: пусть команда
     // попадёт в очередь и вернёт честную ошибку выполнения (клиент увидит
@@ -1010,6 +1062,7 @@
   function trEnqueue(text, prio) {
     if (!text || typeof text !== 'string') return;
     if (cache[text] !== undefined) return;
+    if (trOutputGet(text)) return; // 0.91 (B2): это уже готовый перевод — не переводим повторно
     if (pendingTr[text] || trQueued[text]) return;
     if (failUntilActive(text)) return;
     trQueued[text] = true;
@@ -1031,6 +1084,9 @@
   // текущую строку (mapperRerender / refreshMessageWindow).
   function translate(text) {
     if (!text) return text;
+    // 0.91 (B2): строка — уже выданный перевод (например, из addCommand) —
+    // возвращаем как есть, без повторного запроса к переводчику.
+    if (trOutputGet(text)) return text;
     // 0.90: поколение показа — запоминаем, в какой «реплике» запрошен текст.
     overlayGen++;
     if (typeof text === 'string') overlayReqGen[text] = overlayGen;
@@ -1048,6 +1104,7 @@
   // Синхронного XHR здесь больше нет — игровой поток не блокируется (F-02).
   function syncTranslate(text) {
     if (!text || typeof text !== 'string') return text;
+    if (trOutputGet(text)) return text; // 0.91 (B2): готовый перевод не переводим снова
     var c = cache[text];
     if (c !== undefined) return c === text ? text : c;
     if (!uiWant(text)) return text;
@@ -1649,7 +1706,7 @@
     // Пробный перевод сквозь тот же канал — доказательство, что мост из
     // страницы игры работает end-to-end (0.90: без sync XHR).
     var probeResult = translate('こんにちは');
-    var info = { title: document.title, node: hasNode, href: location.href, probe: probeResult, locale: window.__otLocale || '', version: '0.90' };
+    var info = { title: document.title, node: hasNode, href: location.href, probe: probeResult, locale: window.__otLocale || '', version: '0.91' };
     // : отметка фона в hello-маркере (live-доказательство слоёв).
     if (bgActive()) info.bg = (window.__otBg && window.__otBg.layers) ? 'layers:' + window.__otBg.layers : 'on';
     bridgePostAsync('/api/hook/hello', { exe: GAME_EXE, info: info }, true, function () { helloBusy = false; });
@@ -1759,6 +1816,7 @@
   function uiWant(text) { return uiWantImpl(text); }
   function uiWantImpl(text) {
     if (typeof text !== 'string') return false;
+    if (trOutputGet(text)) return false; // 0.91 (B2): уже переведённая строка
     var v = text;
     if (!v || v.length < 2 || v.length > 400) return false;
     if (/[\u0400-\u04ff]/.test(v)) return false;
@@ -1769,6 +1827,7 @@
     return hasCJK || hasLatin;
   }
   function scheduleUiTranslate(text, cb) {
+    if (trOutputGet(text)) { return; }
     if (!uiWant(text)) return;
     if (cache[text]) { try { cb(cache[text]); } catch (e) { } return; }
     if (uiPending[text]) { uiPending[text].push(cb); return; }
@@ -1934,6 +1993,7 @@
     var ESC = String.fromCharCode(27);
     function trLine(ln) {
       if (!ln) return ln;
+      if (trOutputGet(ln)) return ln; // 0.91 (B2)
       if (cache[ln] !== undefined) return cache[ln] === ln ? ln : cache[ln];
       var sd = syncTranslate(ln);
       return (sd && sd !== ln) ? sd : ln;
@@ -1941,9 +2001,11 @@
     WB.prototype.drawTextEx = function (text, x, y, maxWidth) {
       try {
         if (mapperOn && typeof text === 'string' && text) {
-          // строки с управляющими кодами (\C[..], \n и т.п.) не трогаем — разметку
-          // разбирает движок; переводим только «чистый» текст (и построчно).
-          if (text.indexOf(ESC) === -1) {
+          // 0.91 (B2): если это уже готовый перевод целиком — не дробим и
+          // не переводим повторно (строки с \n иначе могли уйти в перевод).
+          if (trOutputGet(text)) {
+            // оставляем text без изменений
+          } else if (text.indexOf(ESC) === -1) {
             if (text.indexOf('\n') >= 0) {
               text = text.split('\n').map(trLine).join('\n');
             } else {

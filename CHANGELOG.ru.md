@@ -2,6 +2,29 @@
 
 [English version](CHANGELOG.md)
 
+## 0.91
+
+Дата подготовки: 2 января 2027. Полный отчёт: [docs/REPORT-091.md](docs/REPORT-091.md); матрица движков: [docs/COMPATIBILITY-091.md](docs/COMPATIBILITY-091.md); протокол тестирования: [docs/TEST-REPORT-091.md](docs/TEST-REPORT-091.md).
+
+### Исправлено
+
+- **Запуск RGSS1/RGSS2** — шим Win32API (`OtWin32Compat`: RGSSGetRTPPath / RGSSGetPathWithRTP и старые сигнатуры `Win32API.new`) и совместимость версии Ruby для классических скриптов (`RUBY_VERSION == '1.8.1'`, `Hangup`, `Object#type/#id`, taint-заглушки, `String#each`): устранён диалог `Failed loading RGSS104E.dll` и NameError `Spriteset_Map#create_weather`. Для скриптов RGSS2 (VX) на грамматике Ruby 1.8 (`Rect.new (0, 0, 0, 0)`, `rand (x)`, `def foo= (x)`, eval-строки, `self.class.constants`) `server/rgssscripts.js` переписывает `Data/Scripts.rvdata` в `Data/Scripts.ot.rvdata` (Marshal 4.8, оригинал не изменяется), а `OtGame.ini` указывает на копию; RGSS2-игры с грамматикой Ruby 1.8 теперь запускаются с verified+ready, инспектором и eval.
+- **Готовность хука отделена от проверки** — `/api/hook/ready` отправляется только после реального запуска главного цикла игры (растёт Graphics.frameCount / frame_count для MV/MZ и RGSS); ошибка скрипта или модальное окно больше не дают `ready:true`.
+- **Двойной перевод в MV/MZ и RGSS** — хуки помнят выданные переводы (`trOutputs` / `TR_OUTPUTS`), поэтому готовая строка (`[RU] New Game`) не уходит в переводчик повторно; сервер держит обратный индекс `dst→src` в буфере TRS и отдаёт известный перевод как pass-through без вызова движка; кэш не заполняется цепочками префиксов.
+- **Live-state MZ** — legacy MTool-хук с синхронными XHR автоматически отключается в `index.html` (оригинал бэкапится), главный поток не блокируется: `/api/mv/eval` и `cheat/state` отвечают за ~0.3 с под модальным окном.
+- **Жизненный цикл автоперевода (B6)** — закрытие игры (`onExit` из `launchGame`) останавливает фоновую задачу (пауза 5 с); `stop()` прерывает запросы в полёте через AbortSignal; прогресс разделяет `done` (успешные) и `processed`/`errors`; продолжение учитывает кэш-хиты; обрезка и длинные строки видны (`capped`, `note`), лимит настраивается (`autoTranslateMaxStrings`, по умолчанию 20000, до 200000); 429/Retry-After учитываются с паузой. Запросы перевода идут через планировщик (`server/sched.js`): лимит движка 8, лимит на игру 4, приоритет live(0) > autotr(1) > batch(2), FIFO внутри приоритета; автоперевод использует пакетный путь google (25 строк за запрос), когда доступен.
+- **Производительность библиотеки (B7)** — обложки перенесены из base64 в `library.json` в `data/covers/<id>.<ext>` с полями `coverFile`/`coverRev` и `coverUrl`; `<img loading="lazy">` только при наличии обложки; миграция с бэкапом `.otbak`, отсевом заглушек (иконки / 1×1 / тонкие полосы) и откатом; `/api/library/cover/<id>` с ETag/304 и `?meta=1`.
+- **Файловый менеджер (B8)** — служебные `.pak` Chromium/Electron (locales, resources) определяются по сигнатуре и скрываются из списка архивов / получают `unsupported`; UE-паки определяются по футеру; текст XP3 декодируется как UTF-8 / Shift-JIS / EUC-JP / GB18030 (или принудительно через `?encoding=`), бинарные записи остаются сырыми, исходные байты сохраняются (`mode=base64`).
+- **NW.js / WebView2 (B5)** — установщик встраивает `window.__OT_HOOK_CONFIG__` (bridge, токен хука, exe) в `index.html`; NW-хук работает без Node (нет `require('process')`), что покрывает Tauri/WebView2-оболочки; детектор движка помечает `runtime: tauri-webview` vs `nwjs`.
+- **Глоссарий (B11)** — `term` триммится; пустая замена возвращает `400` (удаление — `/remove`); контракт описан в `docs/ARCHITECTURE.md`.
+- **Диагностика Unity IL2CPP (B4)** — предупреждение при запуске объясняет долгую первую инициализацию Cpp2IL/Il2CppAssemblies (20–120 с), а не считается ошибкой хука.
+
+### Изменено
+
+- Хуки и сервер сообщают версию `0.91`; протокол токена/реплея 0.90 не изменён.
+- Тесты: 113 наборов зелёные; добавлены `autotr-lifecycle-091`, `fixes-091`, `fixes2-091`, `rgss2-scripts-091`, `sched-091`; тесты обложек/библиотеки обновлены под файловое хранение.
+- Релизный пакет `OpenTranslator-0.91.zip` (1498 файлов) подготовлен; `tools/check-release.js --ver=0.91` пройден; тесты из распакованного пакета: 113 passed, 0 failed.
+
 ## 0.90
 
 Дата релиза: 1 января 2027. Полный отчёт: [docs/REPORT-090.md](docs/REPORT-090.md); матрица движков: [docs/COMPATIBILITY-090.md](docs/COMPATIBILITY-090.md); протокол тестирования: [docs/TEST-REPORT-090.md](docs/TEST-REPORT-090.md).
