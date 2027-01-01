@@ -10,8 +10,8 @@ const path = require('path');
 const vm = require('vm');
 
 const root = path.join(__dirname, '..');
-const app = fs.readFileSync(path.join(root, 'public/app.js'), 'utf8');
-const css = fs.readFileSync(path.join(root, 'public/style.css'), 'utf8');
+const app = fs.readFileSync(path.join(root, 'public/app.js'), 'utf8').replace(/\r\n/g, '\n');
+const css = fs.readFileSync(path.join(root, 'public/style.css'), 'utf8').replace(/\r\n/g, '\n');
 
 // ---------- helper: вырезать функцию по имени (баланс скобок) ----------
 function extractFn(src, name) {
@@ -127,7 +127,7 @@ function loadFn(name, ctx) {
   assert.ok(/if \(S\.exe !== exe\) return;/.test(app), 'F-05: guard смены игры');
   assert.ok(/ccBatchRun\(slice, \(x\) => ccAct\(actName, \{ id: Number\(x\.id\), v: x\.v \}, \{ silent: true, exe: exe \}\), \{ exe: exe \}\)/.test(app),
     'F-13: ccLocksLoad идёт пачками через ccBatchRun');
-  assert.ok(/async function ccEvAct\(act, args, id\) \{\s*\n\s*\/\/ 0\.90 \(F-05\).*\n\s*const exe = S\.exe;/.test(app), 'F-05: ccEvAct фиксирует exe');
+  assert.ok(/async function ccEvAct\(act, args, id\) \{\s*\r?\n\s*\/\/ 0\.90 \(F-05\)[^\r\n]*\r?\n\s*const exe = S\.exe;/.test(app), 'F-05: ccEvAct фиксирует exe');
   assert.ok(/const exe = S\.exe;\s*\n\s*const seq = \(S\.doc\.findAllSeq =/.test(app), 'F-05: ccDocFindAll фиксирует exe/seq');
   assert.ok(/if \(S\.exe !== exe \|\| seq !== S\.doc\.findAllSeq\) return;/.test(app), 'F-05: ccDocFindAll прерывается при смене игры');
 }
@@ -283,7 +283,7 @@ function loadFn(name, ctx) {
 
 // ---------- i18n: 10 новых ключей 0.90 — есть в словаре, без кириллицы в 4 языках ----------
 {
-  const i18n = fs.readFileSync(path.join(root, 'public/i18n.js'), 'utf8');
+  const i18n = fs.readFileSync(path.join(root, 'public/i18n.js'), 'utf8').replace(/\r\n/g, '\n');
   const dm = i18n.match(/var DICT = (\{[^\n]*\});/);
   assert.ok(dm, 'i18n.js: не найден блок var DICT = {...};');
   const dict = JSON.parse(dm[1]);

@@ -8,11 +8,11 @@ const path = require('path');
 const vm = require('vm');
 const root = path.join(__dirname, '..');
 const pub = path.join(root, 'public');
-const i18nSrc = fs.readFileSync(path.join(pub, 'i18n.js'), 'utf8');
-const appjs = fs.readFileSync(path.join(pub, 'app.js'), 'utf8');
-const insp = fs.readFileSync(path.join(pub, 'inspector.js'), 'utf8');
-const launchSrc = fs.readFileSync(path.join(root, 'server', 'launch.js'), 'utf8');
-const idxSrc = fs.readFileSync(path.join(root, 'server', 'index.js'), 'utf8');
+const i18nSrc = fs.readFileSync(path.join(pub, 'i18n.js'), 'utf8').replace(/\r\n/g, '\n');
+const appjs = fs.readFileSync(path.join(pub, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
+const insp = fs.readFileSync(path.join(pub, 'inspector.js'), 'utf8').replace(/\r\n/g, '\n');
+const launchSrc = fs.readFileSync(path.join(root, 'server', 'launch.js'), 'utf8').replace(/\r\n/g, '\n');
+const idxSrc = fs.readFileSync(path.join(root, 'server', 'index.js'), 'utf8').replace(/\r\n/g, '\n');
 
 const sb = { window: {}, document: { readyState: 'loading', addEventListener() {}, documentElement: {}, getElementById() { return null; } }, console };
 vm.createContext(sb);
@@ -23,7 +23,7 @@ const CYR = /[А-Яа-яЁё]/;
 // 1) I18N.cmd и таблица шаблонов
 assert.strictEqual(typeof I.cmd, 'function', 'i18n: нет I18N.cmd');
 {
-  const m = /var CMD_TABLE = (\[.*?\]);\n/.exec(i18nSrc);
+  const m = /var CMD_TABLE = (\[.*?\]);\r?\n/.exec(i18nSrc);
   assert.ok(m, 'i18n: нет CMD_TABLE');
   const T = JSON.parse(m[1]);
   assert.ok(T.length >= 300, 'CMD_TABLE: строк ' + T.length + ' (ожидается >= 300)');

@@ -7,13 +7,13 @@ const os = require('os');
 const path = require('path');
 const batch = require('../server/batch');
 const pub = path.join(__dirname, '..', 'public');
-const appjs = fs.readFileSync(path.join(pub, 'app.js'), 'utf8');
-const insp = fs.readFileSync(path.join(pub, 'inspector.js'), 'utf8');
-const hook = fs.readFileSync(path.join(__dirname, '..', 'hooks', 'mv', 'ot_hook.js'), 'utf8');
+const appjs = fs.readFileSync(path.join(pub, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
+const insp = fs.readFileSync(path.join(pub, 'inspector.js'), 'utf8').replace(/\r\n/g, '\n');
+const hook = fs.readFileSync(path.join(__dirname, '..', 'hooks', 'mv', 'ot_hook.js'), 'utf8').replace(/\r\n/g, '\n');
 
 // 1) Списки игр в селектах обновляются при каждом обновлении библиотеки.
 assert.ok(/function refreshGamePickers\(\)/.test(appjs), 'app.js: нет refreshGamePickers');
-assert.ok(/libAllGames = games;\n  refreshGamePickers\(\);/.test(appjs), 'app.js: loadLibrary не зовёт refreshGamePickers');
+assert.ok(/libAllGames = games;\r?\n  refreshGamePickers\(\);/.test(appjs), 'app.js: loadLibrary не зовёт refreshGamePickers');
 {
   const i = appjs.indexOf('function refreshGamePickers');
   const j = appjs.indexOf('async function loadLibrary');
@@ -26,7 +26,7 @@ assert.ok(/function fillBgmGames\(\)/.test(appjs), 'app.js: нет fillBgmGames'
 assert.ok(/\nfillBgmGames\(\);/.test(appjs), 'app.js: fillBgmGames не вызывается при старте');
 
 // 2) Инспектор: иконки в списке + отсутствие перерисовки/мигания.
-assert.ok(/el\.innerHTML = h;\n    \/\/ 0\.89 QA: иконки строк[\s\S]{0,160}applyCardAssets\(el\);/.test(insp), 'inspector.js: renderList не применяет иконки');
+assert.ok(/el\.innerHTML = h;\r?\n    \/\/ 0\.89 QA: иконки строк[\s\S]{0,160}applyCardAssets\(el\);/.test(insp), 'inspector.js: renderList не применяет иконки');
 assert.ok(/card\.__otiHtml !== html/.test(insp), 'inspector.js: renderCard не сравнивает разметку');
 assert.ok(/const silent = !!\(opts && opts\.silent\)/.test(insp), 'inspector.js: loadEntity не читает silent');
 assert.ok(/if \(!silent\) renderCard\(\);/.test(insp), 'inspector.js: silent-загрузка рисует «Загрузка…»');
