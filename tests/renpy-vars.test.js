@@ -134,23 +134,23 @@ app.server.on('listening', async () => {
     assert.strictEqual((await req(port, 'GET', '/api/renpy/vars')).code, 400, 'без gameExe — 400');
 
     // валидация на HTTP-уровне
-    const badExe = await req(port, 'POST', '/api/renpy/vars/set', { name: 'money', value: '1' });
+    const badExe = await req(port, 'POST', '/api/renpy/vars/set', { confirm: true,  name: 'money', value: '1' });
     assert.strictEqual(badExe.code, 400);
-    const badName = await req(port, 'POST', '/api/renpy/vars/set', { gameExe: exe, name: '__x', value: '1' });
+    const badName = await req(port, 'POST', '/api/renpy/vars/set', { confirm: true,  gameExe: exe, name: '__x', value: '1' });
     assert.strictEqual(badName.code, 400);
-    const badName2 = await req(port, 'POST', '/api/renpy/vars/set', { gameExe: exe, name: '1abc', value: '1' });
+    const badName2 = await req(port, 'POST', '/api/renpy/vars/set', { confirm: true,  gameExe: exe, name: '1abc', value: '1' });
     assert.strictEqual(badName2.code, 400);
     const badGet = await req(port, 'POST', '/api/renpy/vars/get', { gameExe: exe, name: 'a-b' });
     assert.strictEqual(badGet.code, 400);
 
     // ставим команды в очередь: set, inc, dec, get
-    const s1 = await req(port, 'POST', '/api/renpy/vars/set', { gameExe: exe, name: 'money', value: '9999' });
+    const s1 = await req(port, 'POST', '/api/renpy/vars/set', { confirm: true,  gameExe: exe, name: 'money', value: '9999' });
     assert.strictEqual(s1.code, 200);
     assert.strictEqual(s1.json.ok, true);
     assert.ok(s1.json.id, 'id команды выдан');
-    const s2 = await req(port, 'POST', '/api/renpy/vars/set', { gameExe: exe, name: 'hp', delta: -1 });
+    const s2 = await req(port, 'POST', '/api/renpy/vars/set', { confirm: true,  gameExe: exe, name: 'hp', delta: -1 });
     assert.strictEqual(s2.json.command.op, 'dec');
-    const s3 = await req(port, 'POST', '/api/renpy/vars/set', { gameExe: exe, name: 'hp', delta: 2 });
+    const s3 = await req(port, 'POST', '/api/renpy/vars/set', { confirm: true,  gameExe: exe, name: 'hp', delta: 2 });
     assert.strictEqual(s3.json.command.op, 'inc');
     const g1 = await req(port, 'POST', '/api/renpy/vars/get', { gameExe: exe, name: 'money' });
     assert.strictEqual(g1.json.command.op, 'get');
@@ -200,7 +200,7 @@ app.server.on('listening', async () => {
     assert.ok(v1.json.pending === 0, 'очередь пуста');
 
     // ошибка выполнения (set несуществующей переменной для inc) -> ok:false
-    const s4 = await req(port, 'POST', '/api/renpy/vars/set', { gameExe: exe, name: 'ghost', delta: 1 });
+    const s4 = await req(port, 'POST', '/api/renpy/vars/set', { confirm: true,  gameExe: exe, name: 'ghost', delta: 1 });
     const cErr = (await req(port, 'GET', '/api/renpy/commands' + q)).json.commands[0];
     assert.strictEqual(cErr.id, s4.json.id);
     const rErr = await req(port, 'POST', '/api/renpy/commands/result', { id: cErr.id, ok: false, error: 'NameError: ghost' });

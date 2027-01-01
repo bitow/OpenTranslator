@@ -2,7 +2,7 @@
 
 Local, open-source game translator for Windows. It launches a game with a small hook, translates dialogue and menus on the fly, and caches the result per game.
 
-Version **0.89** — see [CHANGELOG.md](CHANGELOG.md).
+Version **0.90** — see [CHANGELOG.md](CHANGELOG.md).
 
 [Русская версия](README.ru.md)
 
@@ -11,11 +11,13 @@ Version **0.89** — see [CHANGELOG.md](CHANGELOG.md).
 ## Features
 
 - Game library with covers, search, sorting and drag & drop of `.exe` files
+- Hardened bridge: per-game token, replay protection (nonce/timestamp), rate limiting, server-side confirmation and one-time activation plans for dangerous operations, event journal and hook diagnostics
+- Dependency graph of game objects (interactive SVG), "Why is it unavailable?" map analysis with activation plans, JSON editor for complex variables, safe event preview
 - Live translation through the free Google endpoint or any OpenAI-compatible server (LM Studio, Ollama, DeepSeek, …); optional fallback provider with retries
 - Per-game translation cache, dictionary editor, glossary, import/export
 - Batch translation of many games with queue cancel and clear
 - Live cheats and variable editor for RPG Maker MV/MZ (a subset for RGSS; a separate variable editor for Ren'Py), with change history, full state snapshots, snapshot-vs-game diff and restore; user presets, favorites
-- MCenter game object inspector: characters (parameters, skills, states, equipment), skills, states, items, maps and events with pages, graphics, condition analysis (switch, variable, self switch, item, actor, gold, level, skill, state), related-object graph, safe condition activation with a snapshot and re-check, preview and in-game event run; full support for RPG Maker MV/MZ, partial for RGSS, honest limitations for Ren'Py and NW.js
+- MCenter game object inspector: characters (parameters with base/equipment/state/buff breakdown, skills, states, equipment, traits, immunities, learn conditions), skills, states, items, maps and events with pages, graphics, condition analysis (switch, variable, self switch, item, actor, gold, level, skill, state), interactive dependency graph, "Why is it unavailable?" verdicts, safe condition activation with a planId, snapshot and re-check, preview and in-game event run; full support for RPG Maker MV/MZ, partial for RGSS, honest limitations for Ren'Py and NW.js
 - Automatic background translation of all game text on launch (interrupted tasks resume on the next launch)
 - Variable names found by the cheat tools are shown in the interface language (built-in offline dictionary for ru/en/ja/zh/hi + optional machine translation); original names, IDs and values are never changed; manual overrides, export/import
 - Game file manager with automatic backups (copy, restore from `.otbak` and trash), font override, overlay, key/gamepad mapper with conflict detection and per-game profiles

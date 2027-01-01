@@ -43,6 +43,7 @@ function makeMvAdapter(engineName) {
     supportedConditionTypes: ['switch', 'variable', 'self_switch', 'item', 'actor', 'gold', 'skill', 'state', 'level'],
     notes: [
       'MV/MZ: статические данные читаются из data/ (или www/data/) JSON; живое состояние — из снимка игры и read-only запросов inspectCode.',
+      'inspectCode в игре поддерживает только виды actor и mapLive; детали навыков/состояний/событий берутся из статики и снимка (без ложных предупреждений и лишних запросов).',
       'Предпросмотр не исполняет скрипты (355/655 помечаются «скрипт — не исполняется») и не влияет на игру.',
       'Активация условий и запуск события — только штатными act-действиями движка, с подтверждением, снимком и перепроверкой.',
       engine === 'mz'
@@ -234,11 +235,6 @@ function makeMvAdapter(engineName) {
     const mid = snapMapId(ctx);
     if (!mid) return null;
     const r = await runInspect(ctx, 'mapLive', { mapId: mid });
-    if (r.ok && r.result) return r.result;
-    return null;
-  }
-  async function loadEventInspect(ctx, mapId, eventId) {
-    const r = await runInspect(ctx, 'event', { mapId: posInt(mapId), eventId: posInt(eventId) });
     if (r.ok && r.result) return r.result;
     return null;
   }
@@ -476,6 +472,7 @@ function makeMvAdapter(engineName) {
       engine: engine, id: id, ctx: ctx,
       actorData: actorData, snapActor: snapA, inspect: ins, terms: terms,
       classId: classId,
+      classData: statItem(ctx, 'classes', classId) || null,
       className: className(ctx, classId),
       classLearnings: learnings,
       skillsList: skillsList,
@@ -530,6 +527,63 @@ function makeMvAdapter(engineName) {
       }));
     }
     return out;
+  }
+  // Иммунитеты (trait 14 — сопротивление состоянию) из статических traits.
+  function immunitiesList(traits, ctx, origin, originId, originName) {
+    const out = [];
+    for (const t of arr(traits)) {
+      if (!isObj(t) || Number(t.code) !== 14) continue;
+      const sid = posInt(t.dataId);
+      const stName = sid ? (statItem(ctx, 'states', sid) || {}).name : '';
+      out.push(entityLib.pruneEmpty({
+        kind: 'state', code: 14, stateId: sid || null, dataId: t.dataId,
+        stateName: stName ? String(stName) : null,
+        text: entityLib.traitText(14, t.dataId, t.value),
+        origin: origin || '', originId: originId === undefined ? null : originId,
+        originName: originName ? String(originName) : ''
+      }));
+    }
+    return out;
+  }
+  // originalData: ключевые поля статики без тяжёлых массивов.
+  const SKILL_SCALARS = ['id', 'name', 'description', 'iconIndex', 'mpCost', 'tpCost', 'stypeId',
+    'scope', 'occasion', 'hitType', 'successRate', 'repeats', 'speed', 'tpGain', 'animationId'];
+  const STATE_SCALARS = ['id', 'name', 'description', 'iconIndex', 'restriction', 'priority',
+    'minTurns', 'maxTurns', 'autoRemovalTiming', 'removeAtBattleEnd', 'removeByDamage',
+    'removeByWalking', 'chanceByDamage', 'stepsToRemove', 'motion'];
+  const ITEM_SCALARS = ['id', 'name', 'description', 'iconIndex', 'price', 'consumable',
+    'scope', 'occasion', 'hitType', 'successRate', 'repeats', 'speed', 'tpGain', 'animationId',
+    'itypeId'];
+  const WEAPON_SCALARS = ['id', 'name', 'description', 'iconIndex', 'price', 'wtypeId', 'etypeId',
+    'animationId'];
+  const ARMOR_SCALARS = ['id', 'name', 'description', 'iconIndex', 'price', 'etypeId', 'atypeId',
+    'animationId'];
+  const CLASS_SCALARS = ['id', 'name'];
+  const CE_SCALARS = ['id', 'name', 'trigger', 'switchId'];
+  function originalOfSkill(d) {
+    return entityLib.pickOriginal(d, SKILL_SCALARS, [], {
+      effectCount: arr(d && d.effects).length,
+      traitCount: arr(d && d.traits).length
+    });
+  }
+  function originalOfState(d) {
+    return entityLib.pickOriginal(d, STATE_SCALARS, [], {
+      effectCount: arr(d && d.effects).length,
+      traitCount: arr(d && d.traits).length
+    });
+  }
+  function originalOfItem(type, d) {
+    const scalars = type === 'weapon' ? WEAPON_SCALARS : (type === 'armor' ? ARMOR_SCALARS : ITEM_SCALARS);
+    return entityLib.pickOriginal(d, scalars, ['params'], {
+      effectCount: arr(d && d.effects).length,
+      traitCount: arr(d && d.traits).length
+    });
+  }
+  function originalOfClass(d) {
+    return entityLib.pickOriginal(d, CLASS_SCALARS, ['expParams'], {
+      learningCount: arr(d && d.learnings).length,
+      traitCount: arr(d && d.traits).length
+    });
   }
 
   function skillLearnersFromStatics(ctx, skillId) {
@@ -612,48 +666,56 @@ function makeMvAdapter(engineName) {
     return out;
   }
 
-  function snapshotActorsWithSkill(ctx, skillId) {
+  function snapshotActorsWithSkillInfo(ctx, skillId) {
     const out = [];
     const snap = snapshotOf(ctx);
     if (!snap || !Array.isArray(snap.actors)) return out;
     const skillsList = statArr(ctx, 'skills');
+    const findByName = (name) => {
+      if (!skillsList) return 0;
+      for (const s of skillsList) if (s && String(s.name) === name) return posInt(s.id);
+      return 0;
+    };
     for (const a of snap.actors) {
       if (!a || !Array.isArray(a.skills)) continue;
       const aid = posInt(a.id);
       if (!aid) continue;
-      let has = false;
+      let best = '';
       for (const ref of a.skills) {
-        if (typeof ref === 'number' || (typeof ref === 'string' && /^\d+$/.test(ref))) {
-          if (posInt(ref) === skillId) { has = true; break; }
+        if (typeof ref === 'number') {
+          if (posInt(ref) === skillId) { best = 'exact'; break; }
         } else if (typeof ref === 'string') {
-          if (skillsList) {
-            for (const s of skillsList) if (s && String(s.name) === ref && posInt(s.id) === skillId) { has = true; break; }
+          if (/^\d+$/.test(ref)) {
+            if (posInt(ref) === skillId) { best = 'exact'; break; }
+          } else if (findByName(ref) === skillId) {
+            // Сопоставление по имени — эвристика (certainty:'assumed').
+            best = 'assumed';
           }
-          if (has) break;
         } else if (isObj(ref)) {
-          if (posInt(ref.id) === skillId) { has = true; break; }
-          if (ref.name && skillsList) {
-            for (const s of skillsList) if (s && String(s.name) === String(ref.name) && posInt(s.id) === skillId) { has = true; break; }
+          const rid = posInt(ref.id !== undefined ? ref.id : ref.skillId);
+          if (rid) {
+            if (rid === skillId) { best = 'exact'; break; }
+          } else if (ref.name && findByName(String(ref.name)) === skillId) {
+            best = 'assumed';
           }
-          if (has) break;
         }
       }
-      if (has) out.push(aid);
+      if (best) out.push({ actorId: aid, certainty: best });
     }
     return out;
+  }
+  function snapshotActorsWithSkill(ctx, skillId) {
+    return snapshotActorsWithSkillInfo(ctx, skillId).map(x => x.actorId);
   }
 
   async function skillEntity(ctx, id) {
     const data = statItem(ctx, 'skills', id);
-    const insRes = await runInspect(ctx, 'skill', { id: id });
-    const ins = insRes.ok ? insRes.result : null;
-    if (!data && !ins) return null;
-    const base = data || ins;
+    if (!data) return null;
+    const base = data;
     const terms = termsOf(ctx);
     const warnings = [];
-    if (!insRes.ok && insRes.code) warnings.push('inspectCode(skill) не дал данных: ' + insRes.error);
     const nm = entityLib.locName(ctx, base.name, 'Навык #' + id, base.description || '');
-    const stn = str((ins && ins.stypeName) || stypeName(terms, base.stypeId));
+    const stn = str(stypeName(terms, base.stypeId));
 
     const parameters = [];
     const basicKeys = ['mpCost', 'tpCost', 'stypeId', 'scope', 'occasion', 'hitType', 'successRate', 'repeats', 'speed', 'tpGain'];
@@ -661,41 +723,26 @@ function makeMvAdapter(engineName) {
       if (base[k] !== undefined) parameters.push(entityLib.param(k, k, base[k], 'basic'));
     }
     if (stn) parameters.push(entityLib.param('stypeName', 'stypeName', stn, 'basic'));
-    parameters.push.apply(parameters, damageParams(base.damage && isObj(base.damage) ? base.damage : (ins && ins.damage)));
+    parameters.push.apply(parameters, damageParams(base.damage && isObj(base.damage) ? base.damage : null));
 
     const effects = effectsList(base.effects);
     const traits = traitsList(base.traits);
     const children = {};
     if (effects.length) children.effects = effects;
     if (traits.length) children.traits = traits;
-    let learners = skillLearnersFromStatics(ctx, id);
-    if (!learners.length && ins && Array.isArray(ins.learners)) {
-      for (const l of ins.learners) {
-        if (!l) continue;
-        const ci = posInt(l.classId);
-        if (!ci) continue;
-        const cn = entityLib.locName(ctx, l.className || className(ctx, ci), 'Класс #' + ci);
-        learners.push(entityLib.childSummary('class', ci, Object.assign({}, cn, {
-          classId: ci, level: intOrNull(l.level), via: 'learning',
-          subtitle: l.level !== null && l.level !== undefined ? ('уровень ' + l.level) : ''
-        })));
-      }
-    }
+    // inspectCode('skill') в игре не поддерживается — учащиеся только из статики.
+    const learners = skillLearnersFromStatics(ctx, id);
     if (learners.length) children.learners = learners;
+    const imm = immunitiesList(base.traits, ctx, 'skill', id, base.name);
+    if (imm.length) children.immunities = imm;
 
     const conditions = skillRequirementConditions(ctx, id);
 
-    // Текущее состояние: кто знает навык (по инспекции или снимку).
-    let learnedBy = [];
+    // Текущее состояние: кто знает навык (по снимку — живые данные игры).
+    const learnedBy = snapshotActorsWithSkill(ctx, id);
+    warnings.push('learnedBy рассчитан по снимку (навыки актёров без inspectCode)');
     let usableBy = null;
-    if (ins && Array.isArray(ins.learnedBy)) {
-      learnedBy = ins.learnedBy.map(posInt).filter(Boolean);
-    } else {
-      learnedBy = snapshotActorsWithSkill(ctx, id);
-      if (!insRes.ok) warnings.push('learnedBy рассчитан по снимку (навыки актёров без inspectCode)');
-    }
-    if (ins && Array.isArray(ins.usableBy)) usableBy = ins.usableBy.map(posInt).filter(Boolean);
-    else if (learnedBy.length) {
+    if (learnedBy.length) {
       usableBy = learnedBy.slice();
       warnings.push('usableBy определён по наличию навыка (без проверки условий применения)');
     }
@@ -718,10 +765,15 @@ function makeMvAdapter(engineName) {
         { act: 'skill.forget', label: 'Забыть навык у персонажа', argsTemplate: { id: 0, skillId: id }, supported: true }
       ],
       source: {
-        static: data ? 'game' : '',
-        live: ins ? 'game' : '',
-        calculated: conditions.length > 0
+        static: 'game',
+        live: '',
+        calculated: conditions.length > 0,
+        fields: {
+          name: 'game', description: 'game', parameters: 'game', children: 'game',
+          conditions: 'calculated', currentState: 'game', originalData: 'game'
+        }
       },
+      originalData: originalOfSkill(base),
       supported: true,
       warnings: warnings
     });
@@ -749,12 +801,9 @@ function makeMvAdapter(engineName) {
 
   async function stateEntity(ctx, id) {
     const data = statItem(ctx, 'states', id);
-    const insRes = await runInspect(ctx, 'state', { id: id });
-    const ins = insRes.ok ? insRes.result : null;
-    if (!data && !ins) return null;
-    const base = data || ins;
+    if (!data) return null;
+    const base = data;
     const warnings = [];
-    if (!insRes.ok && insRes.code) warnings.push('inspectCode(state) не дал данных: ' + insRes.error);
     const nm = entityLib.locName(ctx, base.name, 'Состояние #' + id, base.description || '');
 
     const parameters = [];
@@ -768,6 +817,8 @@ function makeMvAdapter(engineName) {
     const traits = traitsList(base.traits || base.features);
     const children = {};
     if (traits.length) children.traits = traits;
+    const imm = immunitiesList(base.traits || base.features, ctx, 'state', id, base.name);
+    if (imm.length) children.immunities = imm;
     const addSkills = statEntitiesWithEffect(ctx, 'skills', 21, id);
     const addItems = statEntitiesWithEffect(ctx, 'items', 21, id)
       .concat(statEntitiesWithEffect(ctx, 'weapons', 21, id))
@@ -781,31 +832,19 @@ function makeMvAdapter(engineName) {
     if (remSkills.length) children.removingSkills = remSkills;
     if (remItems.length) children.removingItems = remItems;
 
-    let activeOn = null;
-    if (ins && Array.isArray(ins.activeOn)) {
-      activeOn = [];
-      for (const a of ins.activeOn) {
-        if (!a) continue;
-        const aid = posInt(a.actorId !== undefined ? a.actorId : a.id);
+    // inspectCode('state') в игре не поддерживается — активность по снимку.
+    const activeOn = [];
+    const snap = snapshotOf(ctx);
+    if (snap && Array.isArray(snap.actors)) {
+      for (const a of snap.actors) {
+        if (!a || !Array.isArray(a.states)) continue;
+        const aid = posInt(a.id);
         if (!aid) continue;
-        const entry = { actorId: aid };
-        if (a.turns !== undefined && a.turns !== null) entry.turns = intOrNull(a.turns);
-        activeOn.push(entry);
+        const has = a.states.some(s => posInt(s && typeof s === 'object' ? s.id : s) === id);
+        if (has) activeOn.push({ actorId: aid });
       }
-    } else {
-      activeOn = [];
-      const snap = snapshotOf(ctx);
-      if (snap && Array.isArray(snap.actors)) {
-        for (const a of snap.actors) {
-          if (!a || !Array.isArray(a.states)) continue;
-          const aid = posInt(a.id);
-          if (!aid) continue;
-          const has = a.states.some(s => posInt(s && typeof s === 'object' ? s.id : s) === id);
-          if (has) activeOn.push({ actorId: aid });
-        }
-      }
-      if (!insRes.ok && activeOn.length) warnings.push('activeOn рассчитано по снимку (ходы состояний неизвестны)');
     }
+    if (activeOn.length) warnings.push('activeOn рассчитано по снимку (ходы состояний неизвестны)');
     const currentState = { activeOn: activeOn };
 
     return entityLib.makeEntity({
@@ -823,7 +862,14 @@ function makeMvAdapter(engineName) {
         { act: 'state.add', label: 'Наложить состояние на персонажа', argsTemplate: { id: 0, stateId: id }, supported: true },
         { act: 'state.remove', label: 'Снять состояние с персонажа', argsTemplate: { id: 0, stateId: id }, supported: true }
       ],
-      source: { static: data ? 'game' : '', live: ins ? 'game' : '', calculated: false },
+      source: {
+        static: 'game', live: '', calculated: false,
+        fields: {
+          name: 'game', description: 'game', parameters: 'game', children: 'game',
+          currentState: 'game', originalData: 'game'
+        }
+      },
+      originalData: originalOfState(base),
       supported: true,
       warnings: warnings
     });
@@ -859,6 +905,8 @@ function makeMvAdapter(engineName) {
     if (effects.length) children.effects = effects;
     const traits = traitsList(data.traits);
     if (traits.length) children.traits = traits;
+    const imm = immunitiesList(data.traits, ctx, type, id, data.name);
+    if (imm.length) children.immunities = imm;
     return entityLib.makeEntity({
       id: id, type: type, engine: engine,
       originalName: nm.originalName, localizedName: nm.localizedName,
@@ -873,7 +921,14 @@ function makeMvAdapter(engineName) {
       availableActions: [
         { act: 'item.set', label: 'Установить количество', argsTemplate: { kind: type, id: id, n: 1 }, supported: true }
       ],
-      source: { static: 'game', live: sn ? 'game' : '', calculated: false },
+      source: {
+        static: 'game', live: sn ? 'game' : '', calculated: false,
+        fields: {
+          name: 'game', description: 'game', parameters: 'game', children: 'game',
+          currentState: sn ? 'game' : 'unknown', originalData: 'game'
+        }
+      },
+      originalData: originalOfItem(type, data),
       supported: true,
       warnings: []
     });
@@ -897,6 +952,8 @@ function makeMvAdapter(engineName) {
     if (learnings.length) children.learnings = learnings;
     const traits = traitsList(data.traits);
     if (traits.length) children.traits = traits;
+    const imm = immunitiesList(data.traits, ctx, 'class', id, data.name);
+    if (imm.length) children.immunities = imm;
     const currentState = {};
     const snap = snapshotOf(ctx);
     if (snap && Array.isArray(snap.actors)) {
@@ -912,7 +969,14 @@ function makeMvAdapter(engineName) {
       conditions: [], unlockRequirements: [],
       currentState: currentState,
       availableActions: [],
-      source: { static: 'game', live: currentState.actors ? 'game' : '', calculated: false },
+      source: {
+        static: 'game', live: currentState.actors ? 'game' : '', calculated: false,
+        fields: {
+          name: 'game', parameters: 'game', children: 'game',
+          currentState: currentState.actors ? 'game' : 'unknown', originalData: 'game'
+        }
+      },
+      originalData: originalOfClass(data),
       supported: true, warnings: []
     });
   }
@@ -960,7 +1024,17 @@ function makeMvAdapter(engineName) {
       availableActions: [
         { act: 'common.run', label: 'Запустить общее событие', argsTemplate: { id: id }, supported: true }
       ],
-      source: { static: 'game', live: conditions.length ? 'game' : '', calculated: false },
+      source: {
+        static: 'game', live: conditions.length ? 'game' : '', calculated: false,
+        fields: {
+          name: 'game', parameters: 'game', children: 'game',
+          conditions: conditions.length ? 'calculated' : 'unknown',
+          currentState: 'game', originalData: 'game'
+        }
+      },
+      originalData: entityLib.pickOriginal(data, CE_SCALARS, [], {
+        commandCount: arr(data.list).length
+      }),
       supported: true, warnings: []
     });
   }
@@ -998,7 +1072,15 @@ function makeMvAdapter(engineName) {
       conditions: [], unlockRequirements: [],
       currentState: currentState,
       availableActions: [act],
-      source: { static: list[id] ? 'game' : '', live: sn ? 'game' : '', calculated: false },
+      source: {
+        static: list[id] ? 'game' : '', live: sn ? 'game' : '', calculated: false,
+        fields: {
+          name: (list[id] || (sn && sn.name)) ? 'game' : 'unknown',
+          currentState: sn ? 'game' : 'unknown',
+          originalData: list[id] ? 'game' : 'unknown'
+        }
+      },
+      originalData: entityLib.pickOriginal({ id: id, name: orig }, ['id', 'name'], []),
       supported: true,
       warnings: []
     });
@@ -1110,26 +1192,30 @@ function makeMvAdapter(engineName) {
       source: {
         static: (mi || mapData) ? 'game' : '',
         live: isCurrent && (snap || mapLive) ? 'game' : '',
-        calculated: false
+        calculated: false,
+        fields: {
+          name: (mi && mi.name) ? 'game' : 'unknown',
+          parameters: mapData ? 'game' : 'unknown',
+          children: mapData ? 'game' : 'unknown',
+          currentState: isCurrent ? 'game' : 'unknown',
+          originalData: (mi || mapData) ? 'game' : 'unknown'
+        }
       },
+      originalData: entityLib.pickOriginal(Object.assign({}, mapData || {}, mi || {}, {
+        id: id,
+        name: origName
+      }), ['id', 'name', 'width', 'height', 'tilesetId', 'order', 'parentId'], [], {
+        eventCount: mapData ? arr(mapData.events).length : undefined
+      }),
       supported: supported,
       warnings: warnings
     });
   }
 
   // ------------------------------------------------------------
-  // Сущности: событие.
+  // Событие (live-координаты/страница — только из mapLive и снимка;
+  // inspectCode('event') в игре не поддерживается).
   // ------------------------------------------------------------
-  function normalizeLiveEvent(ei) {
-    if (!isObj(ei)) return null;
-    return {
-      pageIndex: intOrNull(ei.pageIndex !== undefined ? ei.pageIndex : ei.page),
-      erased: ei.erased === undefined ? null : !!ei.erased,
-      x: numOrNull(ei.x), y: numOrNull(ei.y),
-      direction: numOrNull(ei.direction)
-    };
-  }
-
   async function eventEntity(ctx, params) {
     const p = params || {};
     const mapId = posInt(p.mapId);
@@ -1171,11 +1257,6 @@ function makeMvAdapter(engineName) {
       mapLive = await loadMapLive(ctx);
       if (mapLive) idx = conditionsLib.mapLiveIndex(mapLive);
       if (idx && idx.events.get(eventId)) liveEv = idx.events.get(eventId);
-      if (!liveEv) {
-        const ei = await loadEventInspect(ctx, mapId, eventId);
-        const ne = normalizeLiveEvent(ei);
-        if (ne) liveEv = ne;
-      }
     }
     const live = liveOf(ctx, { mapLive: mapLive });
     return entityLib.buildEventEntity({
@@ -1339,7 +1420,6 @@ function makeMvAdapter(engineName) {
         pages.push(sum);
       }
       let liveEv = isCurrent ? (idx ? idx.events.get(eventId) || null : null) : null;
-      if (isCurrent && !liveEv) liveEv = normalizeLiveEvent(await loadEventInspect(ctx, mapId, eventId));
       if (isCurrent) {
         const mlEv = idx ? idx.events.get(eventId) : null;
         if (mlEv && mlEv.pageIndex !== null && mlEv.pageIndex !== undefined && mlEv.pageIndex >= 0) {
@@ -1561,13 +1641,15 @@ function makeMvAdapter(engineName) {
           graph.edge(cInfo.key, rootKey, 'teaches', 'exact', label);
         }
       }
-      // Актёры, знающие навык (по снимку).
+      // Актёры, знающие навык (по снимку). Совпадение по имени — assumed.
       if (snap && Array.isArray(snap.actors)) {
-        for (const aid of snapshotActorsWithSkill(ctx, id)) {
-          const aInfo = info('actor', aid);
+        for (const hit of snapshotActorsWithSkillInfo(ctx, id)) {
+          const aInfo = info('actor', hit.actorId);
           if (!aInfo) continue;
           graph.node(aInfo.key, aInfo);
-          graph.edge(aInfo.key, rootKey, 'uses_skill', 'exact', 'знает навык');
+          const cert = hit.certainty === 'assumed' ? 'assumed' : 'exact';
+          graph.edge(aInfo.key, rootKey, 'uses_skill', cert,
+            cert === 'assumed' ? 'знает навык (сопоставление по имени)' : 'знает навык');
         }
       }
       return Object.assign({ ok: true }, graph.toJSON());
@@ -1651,24 +1733,41 @@ function makeMvAdapter(engineName) {
       graph.node(rootKey, { type: 'actor', id: id, name: dispName(ctx, (actorData && actorData.name) || (snapA && snapA.name) || '', 'Персонаж #' + id) });
       const classId = posInt((snapA && snapA.classId) || (actorData && actorData.classId));
       const classData = statItem(ctx, 'classes', classId);
-      const known = new Set();
+      const known = new Map(); // skillId -> 'exact' | 'assumed'
       if (snapA && Array.isArray(snapA.skills)) {
         const skillsList = statArr(ctx, 'skills');
+        const findByName = (name) => {
+          if (!skillsList) return 0;
+          for (const s of skillsList) if (s && String(s.name) === name) return posInt(s.id);
+          return 0;
+        };
         for (const ref of snapA.skills) {
           let sid = 0;
+          let cert = 'exact';
           if (typeof ref === 'number' || (typeof ref === 'string' && /^\d+$/.test(ref))) sid = posInt(ref);
-          else if (typeof ref === 'string' && skillsList) {
-            const f = skillsList.find(s => s && String(s.name) === ref);
-            if (f) sid = posInt(f.id);
-          } else if (isObj(ref)) sid = posInt(ref.id);
-          if (sid) known.add(sid);
+          else if (typeof ref === 'string') {
+            sid = findByName(ref);
+            // Совпадение имени в снимке — эвристика, не exact.
+            if (sid) cert = 'assumed';
+          } else if (isObj(ref)) {
+            if (ref.id !== undefined) sid = posInt(ref.id);
+            else if (ref.skillId !== undefined) sid = posInt(ref.skillId);
+            else if (ref.name) {
+              sid = findByName(String(ref.name));
+              if (sid) cert = 'assumed';
+            }
+          }
+          if (!sid) continue;
+          const prev = known.get(sid);
+          if (!prev || (prev === 'assumed' && cert === 'exact')) known.set(sid, cert);
         }
       }
-      for (const sid of known) {
+      for (const [sid, cert] of known) {
         const si = info('skill', sid);
         if (!si) continue;
         graph.node(si.key, si);
-        graph.edge(rootKey, si.key, 'uses_skill', 'exact', 'знает навык');
+        graph.edge(rootKey, si.key, 'uses_skill', cert === 'assumed' ? 'assumed' : 'exact',
+          cert === 'assumed' ? 'знает навык (сопоставление по имени)' : 'знает навык');
       }
       for (const l of learningsOfClass(classData)) {
         if (known.has(l.skillId)) continue;
@@ -1771,12 +1870,11 @@ function makeMvAdapter(engineName) {
       }
     }
     if (out.pageIndex === null) {
-      const ei = await loadEventInspect(ctx, mapId, eventId);
-      if (ei) {
-        if (ei.pageIndex !== undefined && ei.pageIndex !== null) out.pageIndex = intOrNull(ei.pageIndex);
-        if (out.erased === null && ei.erased !== undefined) out.erased = !!ei.erased;
-        if (out.x === null && ei.x !== undefined && ei.x !== null) out.x = numOrNull(ei.x);
-        if (out.y === null && ei.y !== undefined && ei.y !== null) out.y = numOrNull(ei.y);
+      // inspectCode('event') в игре не поддерживается — только mapLive и снимок.
+      const me0 = snapEvent(ctx, eventId);
+      if (me0) {
+        if (me0.pageIndex !== undefined && me0.pageIndex !== null) out.pageIndex = intOrNull(me0.pageIndex);
+        if (out.erased === null && me0.erased !== undefined) out.erased = !!me0.erased;
       }
     }
     const me = snapEvent(ctx, eventId);

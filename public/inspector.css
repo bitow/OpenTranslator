@@ -226,3 +226,97 @@ button.oti-link:hover { background: var(--border); }
   .oti-sprite.oti-anim { animation: none; }
   .oti-spin { animation-duration: 1.6s; }
 }
+
+/* ============================================================
+   0.90 — граф связей, «Почему недоступно?», JSON-редактор,
+   исходные данные, пагинация списка.
+   ============================================================ */
+.oti-list-more { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-1); flex-wrap: wrap; }
+.oti-graph-modes { display: flex; flex-wrap: wrap; gap: 4px; margin: var(--sp-1) 0; }
+.oti-graph-wrap { border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--card); padding: var(--sp-1); }
+.oti-graph-fallback { margin-top: var(--sp-2); }
+
+/* граф (public/graph.js) */
+.otg { display: flex; flex-direction: column; gap: var(--sp-1); }
+.otg-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px var(--sp-2); }
+.otg-toolbar .otg-q { flex: 1 1 140px; min-width: 100px; }
+.otg-ctl { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--mut); }
+.otg-stats { margin-left: auto; }
+.otg-filters { font-size: 12px; }
+.otg-filters > summary { cursor: pointer; font-size: 12px; color: var(--mut); }
+.otg-frow { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 3px 0; }
+.otg-flabel { color: var(--mut); font-size: 11px; }
+.otg-check { display: inline-flex; align-items: center; gap: 3px; font-size: 12px; }
+.otg-banner { color: var(--bad); }
+.otg-banner:empty { display: none; }
+.otg-stage { position: relative; height: 420px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--card2); overflow: hidden; }
+.otg-svg { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+.otg-svg:active { cursor: grabbing; }
+.otg-svg:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+.otg-overlay { position: absolute; top: 0; right: 0; bottom: 0; left: 0; display: flex; align-items: center; justify-content: center; gap: 6px; flex-wrap: wrap; color: var(--mut); font-size: 12px; }
+.otg-err { color: var(--bad); }
+.otg-arrow { fill: var(--mut); }
+.otg-edge { cursor: pointer; }
+.otg-edge-hit { stroke: transparent; stroke-width: 10; fill: none; }
+.otg-edge-line { stroke: var(--mut); stroke-width: 1.4; fill: none; }
+.otg-edge:hover .otg-edge-line { stroke: var(--acc); }
+.otg-edge.is-rel .otg-edge-line { stroke: var(--acc); stroke-width: 2; }
+.otg-edge.is-sel .otg-edge-line { stroke: var(--acc2); stroke-width: 2.6; }
+.otg-edge-label { fill: var(--mut); font-size: 9px; pointer-events: none; }
+.otg-node { cursor: pointer; }
+.otg-node-circle { fill: var(--card); stroke: var(--acc); stroke-width: 1.6; }
+.otg-t-skill .otg-node-circle { stroke: var(--ok); }
+.otg-t-state .otg-node-circle { stroke: var(--bad); }
+.otg-t-item .otg-node-circle,
+.otg-t-weapon .otg-node-circle,
+.otg-t-armor .otg-node-circle { stroke: var(--acc2); }
+.otg-t-map .otg-node-circle,
+.otg-t-event .otg-node-circle { stroke: var(--mut); }
+.otg-t-switch .otg-node-circle,
+.otg-t-variable .otg-node-circle { stroke: var(--acc2); stroke-dasharray: 3 2; }
+.otg-node:hover .otg-node-circle { stroke-width: 2.4; }
+.otg-node.is-root .otg-node-circle { fill: var(--acc-soft); stroke-width: 2.4; }
+.otg-node.is-related .otg-node-circle { stroke: var(--ok); stroke-width: 2; }
+.otg-node.is-sel .otg-node-circle { stroke: var(--acc2); stroke-width: 3; }
+.otg-node.is-match .otg-node-circle { stroke: var(--ok); stroke-width: 2.6; }
+.otg-node.is-dim { opacity: .35; }
+.otg-node-label { fill: var(--fg); font-size: 10px; pointer-events: none; }
+.otg-node-exp { fill: var(--ok); }
+.otg-details { border-top: 1px solid var(--border); padding-top: var(--sp-1); font-size: 12px; }
+.otg-dhead { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-bottom: 4px; }
+.otg-dname { font-size: 13px; overflow-wrap: anywhere; }
+.otg-dsub { font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--mut); margin: var(--sp-1) 0 2px; }
+.otg-dbtns { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; }
+.otg-relrow { padding: 5px 0; border-bottom: 1px solid var(--border); }
+.otg-relrow:last-child { border-bottom: none; }
+.otg-relhead { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.otg-arrowdir { color: var(--acc); font-weight: 700; }
+.otg-relname { overflow-wrap: anywhere; }
+.otg-rellabel, .otg-relreason, .otg-relvias { overflow-wrap: anywhere; }
+.otg-relbtns { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
+.oti-link-btn { background: transparent; border: none; padding: 0; font: inherit; color: var(--acc); cursor: pointer; text-decoration: underline; text-align: left; }
+.oti-link-btn:hover { color: var(--acc2); }
+
+/* «Почему недоступно?» */
+.oti-why-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: var(--sp-1); }
+.oti-why-sub { font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--mut); margin: var(--sp-1) 0 2px; }
+.oti-why-page { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: var(--sp-1); margin: var(--sp-1) 0; background: var(--card); }
+.oti-why-page.active { border-color: var(--acc); }
+.oti-why-pagehead { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; margin-bottom: 2px; }
+.oti-why-blocker, .oti-why-unknown { font-size: 12px; padding: 2px 0; overflow-wrap: anywhere; }
+.oti-why-planbox { margin-top: var(--sp-2); border-top: 1px solid var(--border); padding-top: var(--sp-1); }
+.oti-why-planerr { overflow-wrap: anywhere; }
+.oti-why-planitem { padding: 4px 0; border-bottom: 1px dashed var(--border); }
+.oti-why-planitem:last-child { border-bottom: none; }
+.oti-why-planlbl { font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
+.oti-why-result { margin-top: var(--sp-1); }
+.oti-why-mapbox { margin-top: var(--sp-2); border-top: 1px solid var(--border); padding-top: var(--sp-1); }
+.oti-whymap-item { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; width: 100%; text-align: left; font: inherit; font-size: 12px; color: var(--fg); background: transparent; border: 1px solid transparent; border-radius: var(--radius-sm); padding: 3px 4px; cursor: pointer; }
+.oti-whymap-item:hover { background: var(--border); }
+
+/* JSON-редактор переменных и исходные данные */
+.oti-json-edit { width: 100%; box-sizing: border-box; min-height: 160px; font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--fg); background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: var(--sp-1); }
+.oti-json { max-height: 300px; overflow: auto; margin: var(--sp-1) 0; padding: var(--sp-1); font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.oti-vj-meta { margin-bottom: var(--sp-1); }
+.oti-vj-result { margin: var(--sp-1) 0; font-size: 12px; overflow-wrap: anywhere; }
+.oti-vj-err, .oti-vj-diff { overflow-wrap: anywhere; }

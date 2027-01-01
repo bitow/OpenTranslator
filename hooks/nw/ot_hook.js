@@ -46,17 +46,32 @@
       if (!OT_HOOK_TOKEN && cfgC.hookToken) OT_HOOK_TOKEN = String(cfgC.hookToken);
     } catch (eCfg) { /* noop */ }
   })();
+  // 0.90: случайный hex ≥16 символов для X-OT-Nonce.
+  var NW_NONCE_SEQ = 0;
+  function nwNonce() {
+    try {
+      var crN = require('crypto');
+      if (crN && typeof crN.randomBytes === 'function') return crN.randomBytes(16).toString('hex');
+    } catch (eN) { /* нет node crypto */ }
+    var sN = '';
+    while (sN.length < 32) sN += Math.floor(Math.random() * 16).toString(16);
+    NW_NONCE_SEQ++;
+    return sN + ('00000000' + NW_NONCE_SEQ.toString(16)).slice(-8);
+  }
   function nwHookHeaders(base) {
     var h = base || {};
     if (OT_HOOK_TOKEN) h['X-OT-Hook'] = OT_HOOK_TOKEN;
+    h['X-OT-Ts'] = String(Date.now());
+    h['X-OT-Nonce'] = nwNonce();
     return h;
   }
 
   // ============================================================
   // Автозапуск моста при прямом запуске игры (ярлык/exe, без программы):
   // если 127.0.0.1:37883 не отвечает — поднимаем сервер OpenTranslator
-  // (ot_hook_config.json рядом с хуком: otDir + nodeExe) и ждём до 6 с
-  // (0.87: было 20 с).
+  // (ot_hook_config.json рядом с хуком: otDir + nodeExe).
+  // 0.90: НЕ блокируем страницу — отложенный setTimeout(0), ping через
+  // async fetch + AbortController 1.2 с, опрос до 6 с без execFileSync.
   // ============================================================
   (function () {
     var cpM, fsM, pathM;
@@ -64,43 +79,66 @@
     var envB = '';
     try { envB = require('process').env.OT_BRIDGE || ''; } catch (e2) { envB = ''; }
     if (envB) return; // через программу — сервер уже есть
-    var PING = 'const http=require("http");const u=new URL(process.argv[1]);' +
-      'const r=http.get({hostname:u.hostname,port:u.port,path:u.pathname,timeout:1200},res=>{let a="";res.on("data",c=>a+=c);' +
-      'res.on("end",()=>{process.stdout.write(/ok/.test(a)?"1":"0")})});r.on("error",()=>process.stdout.write("0"));' +
-      'r.on("timeout",()=>{try{r.destroy()}catch(e){}process.stdout.write("0")});';
     var gd = '';
     try { gd = GAME_EXE ? pathM.dirname(GAME_EXE) : ''; } catch (eG) { gd = ''; }
     if (!gd) { try { gd = require('process').cwd() || ''; } catch (eCwd) { gd = ''; } }
     function nwDbg(m) { try { if (gd) fsM.appendFileSync(pathM.join(gd, 'ot_hook_autostart.log'), m + '\n'); } catch (eD) { /* noop */ } }
-    nwDbg('enter: gd=' + gd + ' bridge=' + BRIDGE + ' execPath=' + (function(){ try { return require('process').execPath || ''; } catch (e) { return 'ERR ' + e; } })());
-    var cfg = null;
-    try {
-      var cands = [pathM.join(gd, 'ot_hook_config.json'), pathM.join(gd, 'www', 'ot_hook_config.json')];
-      for (var i = 0; i < cands.length; i++) { if (cands[i] && fsM.existsSync(cands[i])) { cfg = JSON.parse(fsM.readFileSync(cands[i], 'utf8')); break; } }
-    } catch (e3) { cfg = null; }
-    nwDbg('cfg=' + JSON.stringify(cfg));
-    var nodeBin = (cfg && cfg.nodeExe) || 'node';
-    function pingOnce() {
+    function asyncPing(cb) {
+      var done = false;
+      var ctrl = null, timer = null;
+      function finish(ok) {
+        if (done) return;
+        done = true;
+        if (timer !== null) { try { clearTimeout(timer); } catch (eT) { timer = null; } }
+        try { cb(!!ok); } catch (eCb) { /* noop */ }
+      }
       try {
-        var out = cpM.execFileSync(nodeBin, ['-e', PING, BRIDGE + '/api/hook/ping'], { encoding: 'utf8', timeout: 1500, windowsHide: true });
-        return String(out || '').trim() === '1';
-      } catch (e4) { nwDbg('ping err: ' + e4); return false; }
+        var opts = { method: 'GET', headers: nwHookHeaders() };
+        if (typeof AbortController === 'function') {
+          try {
+            ctrl = new AbortController();
+            opts.signal = ctrl.signal;
+            timer = setTimeout(function () { try { ctrl.abort(); } catch (eA) { /* noop */ } finish(false); }, 1200);
+          } catch (eAc) { ctrl = null; timer = null; }
+        }
+        var p = fetch(BRIDGE + '/api/hook/ping?version=0.90', opts);
+        if (!p || typeof p.then !== 'function') { finish(false); return; }
+        p.then(function (r) { return r && typeof r.text === 'function' ? r.text() : 'ok'; })
+          .then(function (t) { finish(/ok/.test(String(t || ''))); })
+          .catch(function () { finish(false); });
+      } catch (e) { finish(false); }
     }
-    if (pingOnce()) { nwDbg('bridge alive'); return; }
-    nwDbg('ping fail');
-    if (!cfg || !cfg.otDir) { nwDbg('no cfg — exit'); return; }
-    try {
-      var idx = pathM.join(cfg.otDir, 'server', 'index.js');
-      if (!fsM.existsSync(idx)) return;
-      var mm = /:(\d+)/.exec(BRIDGE); var ps = mm ? mm[1] : '37883';
-      var ch = cpM.spawn(nodeBin, [idx, '--port=' + ps, '--no-browser'], { cwd: cfg.otDir, detached: true, stdio: 'ignore', windowsHide: true });
-      ch.unref();
-    } catch (e5) { return; }
-    var t0 = Date.now();
-    while (Date.now() - t0 < 6000) {
-      if (pingOnce()) return;
-      try { cpM.execFileSync(nodeBin, ['-e', 'setTimeout(function(){},400)'], { timeout: 2000, windowsHide: true }); } catch (e6) { return; }
-    }
+    setTimeout(function () {
+      nwDbg('enter: gd=' + gd + ' bridge=' + BRIDGE);
+      var cfg = null;
+      try {
+        var cands = [pathM.join(gd, 'ot_hook_config.json'), pathM.join(gd, 'www', 'ot_hook_config.json')];
+        for (var i = 0; i < cands.length; i++) { if (cands[i] && fsM.existsSync(cands[i])) { cfg = JSON.parse(fsM.readFileSync(cands[i], 'utf8')); break; } }
+      } catch (e3) { cfg = null; }
+      nwDbg('cfg=' + JSON.stringify(cfg));
+      var nodeBin = (cfg && cfg.nodeExe) || 'node';
+      asyncPing(function (alive) {
+        if (alive) { nwDbg('bridge alive'); return; }
+        nwDbg('ping fail');
+        if (!cfg || !cfg.otDir) { nwDbg('no cfg — exit'); return; }
+        try {
+          var idx = pathM.join(cfg.otDir, 'server', 'index.js');
+          if (!fsM.existsSync(idx)) return;
+          var mm = /:(\d+)/.exec(BRIDGE); var ps = mm ? mm[1] : '37883';
+          var ch = cpM.spawn(nodeBin, [idx, '--port=' + ps, '--no-browser'], { cwd: cfg.otDir, detached: true, stdio: 'ignore', windowsHide: true });
+          ch.unref();
+        } catch (e5) { return; }
+        var t0 = Date.now();
+        function poll() {
+          if (Date.now() - t0 >= 6000) { nwDbg('autostart timeout 6000'); return; }
+          asyncPing(function (ok) {
+            if (ok) { nwDbg('bridge started'); return; }
+            setTimeout(poll, 400);
+          });
+        }
+        setTimeout(poll, 400);
+      });
+    }, 0);
   })();
 
   // ============================================================
@@ -306,7 +344,33 @@
 
   var CJK = /[\u3040-\u30ff\u4e00-\u9fff\u3400-\u4dbf]/;
   var cache = {};    // текст -> перевод (в памяти страницы)
-  var pending = {};  // текст -> promise (не дублируем запросы)
+  var pending = {};  // текст -> массив resolve (не дублируем запросы)
+  // 0.90: кэп кэша 5000 FIFO, пул fetch ≤ 4, негативный TTL 3 с.
+  var CACHE_MAX = 5000;
+  var cacheKeys = [];
+  var failUntil = {};
+  var FAIL_TTL = 3000;
+  var TR_POOL_MAX = 4;
+  var trQueue = [];
+  var trQueued = {};
+  var trActive = 0;
+  function cacheSet(key, val) {
+    if (!Object.prototype.hasOwnProperty.call(cache, key)) {
+      cacheKeys.push(key);
+      while (cacheKeys.length > CACHE_MAX) {
+        var old = cacheKeys.shift();
+        if (old !== undefined) delete cache[old];
+      }
+    }
+    cache[key] = val;
+  }
+  function nwFailActive(text) {
+    var t = failUntil[text];
+    if (!t) return false;
+    if (t > Date.now()) return true;
+    delete failUntil[text];
+    return false;
+  }
 
   // Атрибуты, видимые в UI (подсказки/кнопки/картинки). value — только у
   // input[type=button|submit|reset] (см. ниже), textarea — пользовательский
@@ -317,46 +381,99 @@
   function tr(text) {
     return new Promise(function (resolve) {
       if (cache[text] !== undefined) { resolve(cache[text]); return; }
-      if (pending[text]) { pending[text].then(resolve); return; }
-      // 0.87 (N-02): тайм-аут fetch ~15 с через AbortController (feature-detect;
-      // старый Chromium без AbortController — как раньше, без тайм-аута).
-      var ctrl = null;
-      var timer = null;
-      var opts = {
-        method: 'POST',
-        headers: nwHookHeaders({ 'Content-Type': 'text/plain' }),
-        body: JSON.stringify({ text: text, gameExe: GAME_EXE })
-      };
-      if (typeof AbortController === 'function') {
-        try {
-          ctrl = new AbortController();
-          opts.signal = ctrl.signal;
-          timer = setTimeout(function () {
-            try { ctrl.abort(); } catch (eA) { /* noop */ }
-            delete pending[text];
-          }, 15000);
-        } catch (eAc) { ctrl = null; timer = null; }
-      }
-      var clearTrTimer = function () {
-        if (timer !== null) {
-          try { if (typeof clearTimeout === 'function') clearTimeout(timer); } catch (eT) { /* noop */ }
-          timer = null;
-        }
-      };
-      var p = fetch(BRIDGE + '/api/game/translate', opts).then(function (r) { return r.json(); })
-        .then(function (j) {
-          clearTrTimer();
-          delete pending[text];
-          // : не кэшируем оригинал при сбое/ошибке движка — строка повторится
-          if (j && !j.error && j.translated) { cache[text] = j.translated; return j.translated; }
-          return text;
-        })
-        .catch(function () { clearTrTimer(); delete pending[text]; return text; });
-      pending[text] = p;
-      // ВАЖНО: первый вызов должен резолвиться сам — иначе promise виснет
-      // вечно (кэш при этом заполнится, и симптом — «непереведённый DOM»).
-      p.then(resolve);
+      if (pending[text]) { pending[text].push(resolve); return; }
+      if (nwFailActive(text)) { resolve(text); return; }
+      pending[text] = [resolve];
+      if (trQueued[text]) return;
+      // 0.90: пул ≤ 4–6 параллельных fetch (очередь trQueue), тайм-аут 15 с,
+      // ошибка → негативный TTL (не кэшируем оригинал навсегда).
+      trQueued[text] = true;
+      trQueue.push(text);
+      nwTrPump();
     });
+  }
+  function nwTrPump() {
+    while (trActive < TR_POOL_MAX && trQueue.length) {
+      var t = trQueue.shift();
+      if (!trQueued[t]) continue;
+      delete trQueued[t];
+      if (cache[t] !== undefined) { nwTrResolve(t, cache[t]); continue; }
+      nwTrStart(t);
+    }
+  }
+  function nwTrResolve(text, dst) {
+    var waiters = pending[text];
+    if (waiters) delete pending[text];
+    if (waiters) {
+      for (var i = 0; i < waiters.length; i++) { try { waiters[i](dst); } catch (eR) { /* noop */ } }
+    }
+  }
+  function nwTrStart(text) {
+    trActive++;
+    var finished = false;
+    var ctrl = null;
+    var timer = null;
+    // 0.87 (N-02): тайм-аут fetch ~15 с через AbortController (feature-detect;
+    // старый Chromium без AbortController — как раньше, без тайм-аута).
+    var clearTrTimer = function () {
+      if (timer !== null) {
+        try { if (typeof clearTimeout === 'function') clearTimeout(timer); } catch (eT) { /* noop */ }
+        timer = null;
+      }
+    };
+    var finish = function (dst, failed) {
+      if (finished) return;
+      finished = true;
+      clearTrTimer();
+      if (failed) {
+        failUntil[text] = Date.now() + FAIL_TTL;
+        var n = 0;
+        for (var k in failUntil) { if (++n > 1000) { failUntil = {}; break; } }
+      }
+      delete pending[text];
+      if (typeof dst === 'string') cacheSet(text, dst);
+      // резолвим всех ожидающих (delete pending[text] уже сделан выше)
+      var waiters = textWaiters[text];
+      delete textWaiters[text];
+      if (waiters) {
+        for (var i = 0; i < waiters.length; i++) { try { waiters[i](typeof dst === 'string' ? dst : text); } catch (eR) { /* noop */ } }
+      }
+      trActive--; if (trActive < 0) trActive = 0;
+      nwTrPump();
+    };
+    var textWaiters = {};
+    try {
+      var waiters = pending[text];
+      if (waiters) textWaiters[text] = waiters;
+    } catch (eW) { /* noop */ }
+    var opts = {
+      method: 'POST',
+      headers: nwHookHeaders({ 'Content-Type': 'text/plain' }),
+      body: JSON.stringify({ text: text, gameExe: GAME_EXE })
+    };
+    if (typeof AbortController === 'function') {
+      try {
+        ctrl = new AbortController();
+        opts.signal = ctrl.signal;
+      } catch (eAc) { ctrl = null; }
+    }
+    try {
+      timer = setTimeout(function () {
+        if (ctrl) { try { ctrl.abort(); } catch (eA) { /* noop */ } }
+        finish(null, true);
+      }, 15000);
+    } catch (eTm) { timer = null; }
+    try {
+      var p = fetch(BRIDGE + '/api/game/translate', opts);
+      if (!p || typeof p.then !== 'function') { finish(null, true); return; }
+      p.then(function (r) { return r.json(); })
+        .then(function (j) {
+          // : не кэшируем оригинал при сбое/ошибке движка — строка повторится
+          if (j && !j.error && j.translated) { finish(j.translated, false); return; }
+          finish(null, true);
+        })
+        .catch(function () { finish(null, true); });
+    } catch (e) { finish(null, true); }
   }
 
   // Текстовый узел: переводим и подменяем nodeValue. Guard от рекурсии —
@@ -455,11 +572,12 @@
   function start() {
     window.__otNwHookLoaded = true;
     try {
-      fetch(BRIDGE + '/api/hook/hello', {
+      var hp = fetch(BRIDGE + '/api/hook/hello', {
         method: 'POST',
         headers: nwHookHeaders({ 'Content-Type': 'text/plain' }),
-        body: JSON.stringify({ exe: GAME_EXE, info: { stage: 'boot', via: 'nw-dom-hook', href: location.href } })
+        body: JSON.stringify({ exe: GAME_EXE, version: '0.90', info: { stage: 'boot', via: 'nw-dom-hook', href: location.href, version: '0.90' } })
       });
+      if (hp && typeof hp.catch === 'function') hp.catch(function () { /* мост недоступен */ });
     } catch (e) { /* молчим */ }
     if (!document.body) { setTimeout(start, 200); return; }
     // Сначала размечаем иконочные элементы по исходному computed font-family,

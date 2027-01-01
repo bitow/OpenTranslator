@@ -40,6 +40,7 @@ init -100 python:
     import threading
     import time
     import io
+    import random as _ot_random
     # ВАЖНО: init python в Ren'Py исполняется в неймспейсе, где
     # имена могут перекрываться переменными игры (store) — в этой игре
     # `dict`/`list` внутри хука резолвятся НЕ во встроенные типы, и
@@ -109,10 +110,18 @@ init -100 python:
         return _c
 
     def ot_hook_headers(base=None):
-        """Заголовки к мосту с токеном X-OT-Hook (если launch передал токен)."""
+        """Заголовки к мосту: X-OT-Hook (токен), X-OT-Ts (epoch мс), X-OT-Nonce (0.90)."""
         h = _B.dict(base or {})
         if OT_HOOK_TOKEN:
             h["X-OT-Hook"] = OT_HOOK_TOKEN
+        try:
+            h["X-OT-Ts"] = str(int(time.time() * 1000))
+        except Exception:
+            h["X-OT-Ts"] = "0"
+        try:
+            h["X-OT-Nonce"] = "%032x" % _ot_random.getrandbits(128)
+        except Exception:
+            h["X-OT-Nonce"] = "0123456789abcdef0123456789abcdef"
         return h
     # Прямой запуск (ярлык, без лаунчера): env не задан, а sys.executable —
     # это интерпретатор. Берём exe игры из каталога запуска (basedir).
@@ -135,7 +144,15 @@ init -100 python:
     # (0.87: было 20 с). Через программу (OT_BRIDGE задан) не трогаем.
     def _ot_bridge_ping():
         try:
-            urlopen(OT_BRIDGE + "/api/hook/ping", timeout=1).read()
+            _req = Request(OT_BRIDGE + "/api/hook/ping", headers=ot_hook_headers())
+            _resp = urlopen(_req, timeout=1)
+            try:
+                _resp.read()
+            finally:
+                try:
+                    _resp.close()
+                except Exception:
+                    pass
             return True
         except Exception:
             return False
@@ -746,26 +763,33 @@ init -100 python:
     except Exception:
         pass
 
-    def ot_translate(text):
-        """Строка -> перевод через мост. При любой ошибке — оригинал."""
-        if not text:
-            return text
-        hit = _ot_cache.get(text)
-        if hit is not None:
-            return hit
-        # 0.87: неудачная строка не блокирует interaction повторно (cooldown).
-        if _ot_fail_until.get(text, 0) > time.time():
-            return text
+    # ============================================================
+    # 0.90: асинхронная очередь перевода (F-03/F-08).
+    # interaction-поток (ot_translate) читает ТОЛЬКО _ot_cache/_ot_fail_until;
+    # промах → очередь (list+Lock, dedupe _ot_inflight), 1 daemon-воркер:
+    # urlopen timeout=2 с, успех → _ot_cache_set + флаг refresh, ошибка →
+    # _ot_fail_until = now + 4 с. Подмена — config.replace_text (только
+    # чтение кэша) + renpy.restart_interaction() из periodic_callbacks
+    # (главный поток interaction), не из воркера. Py2.7-совместимо.
+    # ============================================================
+    _ot_tr_queue = []
+    _ot_tr_lock = threading.Lock()
+    _ot_tr_inflight = {}
+    _ot_tr_worker_thread = [None]
+    _ot_tr_need_restart = [False]
+    _ot_tr_restart_at = [0.0]
+    _OT_TR_TIMEOUT = 2
+
+    def _ot_translate_http(text):
+        """HTTP-перевод строки (только из фонового воркера). None — ошибка."""
         try:
             req = Request(
                 OT_BRIDGE + "/api/game/translate",
                 data=_json_mod.dumps({"text": text, "gameExe": OT_GAME_EXE}).encode("utf-8"),
                 headers=ot_hook_headers({"Content-Type": "application/json"}),
             )
-            # ВАЖНО: без `with` — на Py2.7 (эта игра!) urlopen-объект не
-            # поддерживает контекст-менеджер (addinfourl без __exit__).
-            # 0.87: timeout 10 -> 3 с (P-01), чтобы не морозить interaction.
-            resp = urlopen(req, timeout=3)
+            # ВАЖНО: без `with` — на Py2.7 urlopen-объект не контекст-менеджер.
+            resp = urlopen(req, timeout=2)
             try:
                 out = _json_mod.loads(resp.read().decode("utf-8"))
             finally:
@@ -773,20 +797,159 @@ init -100 python:
                     resp.close()
                 except Exception:
                     pass
-            dst = out.get("translated") or text
-            # : кэшируем только удачный ответ (403/ошибка/таймаут → строка
-            # повторится при следующей реплике, а не залипнет оригиналом).
-            if out.get("translated") and not out.get("error"):
-                _ot_cache_set(text, dst)
-                _ot_fail_until.pop(text, None)
-            else:
-                _ot_fail_until[text] = time.time() + _OT_FAIL_COOLDOWN
+            if not isinstance(out, _B.dict) or out.get("error"):
+                return None
+            dst = out.get("translated")
+            if dst and isinstance(dst, _ot_str_types) and dst:
+                return dst
+            return None
         except Exception:
-            dst = text
-            _ot_fail_until[text] = time.time() + _OT_FAIL_COOLDOWN
-            if len(_ot_fail_until) > 1000:
-                _ot_fail_until.clear()
-        return dst
+            return None
+
+    def _ot_translate_worker():
+        """Фоновый daemon-воркер: забирает строки из очереди, кэширует."""
+        while True:
+            text = None
+            try:
+                _ot_tr_lock.acquire()
+                try:
+                    if _ot_tr_queue:
+                        text = _ot_tr_queue.pop(0)
+                finally:
+                    _ot_tr_lock.release()
+            except Exception:
+                text = None
+            if not text:
+                try:
+                    time.sleep(0.05)
+                except Exception:
+                    pass
+                continue
+            dst = None
+            try:
+                dst = _ot_translate_http(text)
+            except Exception:
+                dst = None
+            try:
+                if dst:
+                    _ot_cache_set(text, dst)
+                    _ot_fail_until.pop(text, None)
+                    _ot_tr_need_restart[0] = True
+                else:
+                    _ot_fail_until[text] = time.time() + _OT_FAIL_COOLDOWN
+                    if len(_ot_fail_until) > 1000:
+                        _ot_fail_until.clear()
+            except Exception:
+                pass
+            try:
+                _ot_tr_lock.acquire()
+                try:
+                    _ot_tr_inflight.pop(text, None)
+                finally:
+                    _ot_tr_lock.release()
+            except Exception:
+                pass
+
+    def _ot_translate_worker_start():
+        """Поднять фоновый воркер один раз (daemon свойством — Py2.7)."""
+        try:
+            th = _ot_tr_worker_thread[0]
+            if th is not None:
+                alive = th.is_alive() if hasattr(th, "is_alive") else th.isAlive()
+                if alive:
+                    return th
+        except Exception:
+            pass
+        try:
+            th = threading.Thread(target=_ot_translate_worker)
+            th.daemon = True
+            th.start()
+            _ot_tr_worker_thread[0] = th
+            return th
+        except Exception:
+            return None
+
+    def _ot_translate_enqueue(text):
+        """Поставить строку в фоновую очередь (dedupe по _ot_tr_inflight)."""
+        if not text:
+            return False
+        try:
+            _ot_tr_lock.acquire()
+            try:
+                if text in _ot_tr_inflight:
+                    return False
+                _ot_tr_inflight[text] = True
+                _ot_tr_queue.append(text)
+            finally:
+                _ot_tr_lock.release()
+        except Exception:
+            return False
+        _ot_translate_worker_start()
+        return True
+
+    def ot_translate(text):
+        """Строка -> перевод. 0.90: только _ot_cache/_ot_fail_until;
+        промах → фоновая очередь, сразу возвращаем оригинал."""
+        if not text:
+            return text
+        hit = _ot_cache.get(text)
+        if hit is not None:
+            return hit
+        try:
+            if _ot_fail_until.get(text, 0) > time.time():
+                return text
+            _ot_translate_enqueue(text)
+        except Exception:
+            pass
+        return text
+
+    def ot_replace_text(text):
+        """config.replace_text: ТОЛЬКО чтение кэша (без сети, быстро)."""
+        try:
+            if isinstance(text, _ot_str_types):
+                hit = _ot_cache.get(text)
+                if hit is not None:
+                    return hit
+        except Exception:
+            pass
+        return text
+
+    def ot_translate_live_tick():
+        """config.periodic_callbacks (главный поток): restart_interaction
+        при появлении нового перевода (диалог/меню перерисуются через
+        replace_text)."""
+        try:
+            if not _ot_tr_need_restart[0]:
+                return
+            now = time.time()
+            if now - _ot_tr_restart_at[0] < 0.15:
+                return
+            _ot_tr_restart_at[0] = now
+            _ot_tr_need_restart[0] = False
+            try:
+                lt = _ot_last_text[0]
+                if lt:
+                    hit = _ot_cache.get(lt)
+                    if hit is not None and hit != _ot_last_dst[0]:
+                        _ot_last_dst[0] = hit
+                        ot_overlay_push(hit)
+            except Exception:
+                pass
+            try:
+                import renpy as _renpy_ri
+                _renpy_ri.restart_interaction()
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+    try:
+        import renpy.config as _ot_rcfg
+        _ot_rcfg.replace_text = ot_replace_text
+        if ot_translate_live_tick not in _ot_rcfg.periodic_callbacks:
+            _ot_rcfg.periodic_callbacks.append(ot_translate_live_tick)
+    except Exception:
+        pass
 
     def ot_translate_menu_items(items):
         """Перевести подписи пунктов меню (items = [(label, value), ...]).
@@ -907,6 +1070,7 @@ init -100 python:
         — живое доказательство, что команды действительно исполнились."""
         info = {
             "exe": OT_GAME_EXE,
+            "version": "0.90",
             "envSet": bool(os.environ.get("OT_GAME_EXE")),
             "argv0": sys.argv[0] if sys.argv else "",
             "cheat": _ot_cheat_report,
@@ -926,7 +1090,7 @@ init -100 python:
         try:
             req = Request(
                 OT_BRIDGE + "/api/hook/hello",
-                data=_json_mod.dumps({"exe": OT_GAME_EXE, "info": info}).encode("utf-8"),
+                data=_json_mod.dumps({"exe": OT_GAME_EXE, "version": "0.90", "info": info}).encode("utf-8"),
                 headers=ot_hook_headers({"Content-Type": "application/json"}),
             )
             # Без `with` — см. комментарий в ot_translate (Py2.7).
@@ -943,7 +1107,17 @@ init -100 python:
             pass
         try:
             probe = "こんにちは"
-            out = ot_translate(probe)
+            # 0.90: ot_translate только кэш/очередь; для диагностического
+            # маркера в init делаем один прямой запрос (timeout 2 с, не в
+            # interaction-потоке) и кладём результат в кэш.
+            out = probe
+            try:
+                _probe_dst = _ot_translate_http(probe)
+                if _probe_dst:
+                    out = _probe_dst
+                    _ot_cache_set(probe, _probe_dst)
+            except Exception:
+                out = probe
             marker = {
                 "t": 1,
                 "bridge": OT_BRIDGE,

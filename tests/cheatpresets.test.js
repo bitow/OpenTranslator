@@ -141,7 +141,7 @@ function req(port, method, p, body) {
     assert.strictEqual(r.json.presets.find(p => p.id === rgssId).compatible, false, 'rgss-пресет не подходит mv-игре');
 
     // Применение: подходящий — пишет файл читов; чужой движок — 400.
-    r = await req(port, 'POST', '/api/cheat/presets/apply', { gameExe: mvExe, id: mvId });
+    r = await req(port, 'POST', '/api/cheat/presets/apply', { confirm: true,  gameExe: mvExe, id: mvId });
     assert.strictEqual(r.code, 200, JSON.stringify(r.json));
     assert.strictEqual(r.json.ok, true);
     const cs = new CheatStore(cheatsDir);
@@ -149,11 +149,11 @@ function req(port, method, p, body) {
     assert.ok(active, 'файл читов создан');
     assert.strictEqual(active.preset, 'user:' + mvId);
     assert.deepStrictEqual(active.commands, ['$gameParty._gold = 99999;']);
-    r = await req(port, 'POST', '/api/cheat/presets/apply', { gameExe: mvExe, id: rgssId });
+    r = await req(port, 'POST', '/api/cheat/presets/apply', { confirm: true,  gameExe: mvExe, id: rgssId });
     assert.strictEqual(r.code, 400);
     assert.ok(/не подходит/.test(r.json.error));
     // RGSS-пресет подходит RGSS-игре.
-    r = await req(port, 'POST', '/api/cheat/presets/apply', { gameExe: rgssExe, id: rgssId });
+    r = await req(port, 'POST', '/api/cheat/presets/apply', { confirm: true,  gameExe: rgssExe, id: rgssId });
     assert.strictEqual(r.code, 200, JSON.stringify(r.json));
     // Пресет с привязкой к другой игре.
     r = await req(port, 'POST', '/api/cheat/presets', { name: 'OnlyMV', engine: 'mv', commands: ['x()'], gameExe: mvExe });
@@ -164,27 +164,27 @@ function req(port, method, p, body) {
     fs.writeFileSync(path.join(otherMvDir, 'www', 'js', 'rpg_objects.js'), '//');
     const otherMvExe = path.join(otherMvDir, 'Game.exe');
     fs.writeFileSync(otherMvExe, 'MZ');
-    r = await req(port, 'POST', '/api/cheat/presets/apply', { gameExe: otherMvExe, id: boundId });
+    r = await req(port, 'POST', '/api/cheat/presets/apply', { confirm: true,  gameExe: otherMvExe, id: boundId });
     assert.strictEqual(r.code, 400);
     assert.ok(/другой игре/.test(r.json.error));
     // Отключённый пресет не применяется.
     r = await req(port, 'POST', '/api/cheat/presets', { id: boundId, enabled: false });
     assert.strictEqual(r.json.preset.enabled, 0);
-    r = await req(port, 'POST', '/api/cheat/presets/apply', { gameExe: mvExe, id: boundId });
+    r = await req(port, 'POST', '/api/cheat/presets/apply', { confirm: true,  gameExe: mvExe, id: boundId });
     assert.strictEqual(r.code, 400);
     assert.ok(/отключён/.test(r.json.error));
     // Несуществующий пресет → 404.
-    r = await req(port, 'POST', '/api/cheat/presets/apply', { gameExe: mvExe, id: 'up-нет' });
+    r = await req(port, 'POST', '/api/cheat/presets/apply', { confirm: true,  gameExe: mvExe, id: 'up-нет' });
     assert.strictEqual(r.code, 404);
 
     // Экспорт/импорт/удаление через API.
     r = await req(port, 'GET', '/api/cheat/presets/export');
     assert.strictEqual(r.json.version, 1);
     assert.ok(r.json.presets.length >= 3);
-    r = await req(port, 'POST', '/api/cheat/presets/import', { data: r.json });
+    r = await req(port, 'POST', '/api/cheat/presets/import', { confirm: true,  data: r.json });
     assert.strictEqual(r.json.ok, true);
     assert.ok(r.json.imported >= 3);
-    r = await req(port, 'POST', '/api/cheat/presets/import', { data: { foo: 1 } });
+    r = await req(port, 'POST', '/api/cheat/presets/import', { confirm: true,  data: { foo: 1 } });
     assert.strictEqual(r.code, 400);
     r = await req(port, 'POST', '/api/cheat/presets/delete', { id: mvId });
     assert.strictEqual(r.json.deleted, true);

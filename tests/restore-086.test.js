@@ -61,7 +61,8 @@ function req(port, method, p, body) {
 
   // Объекты/нечисловые значения в переменных не попадают в план.
   const odd = h.restorePlan({ variables: { 1: { a: 1 }, 2: [1, 2], 3: 'txt', 4: 0, 5: true }, switches: {}, items: {}, weapons: {}, armors: {} });
-  assert.deepStrictEqual(odd.map(x => x.args.id), [3, 4, 5], 'в план идут только примитивы');
+  assert.deepStrictEqual(odd.filter(x => x.act === 'var.set').map(x => x.args.id), [3, 4, 5], 'примитивы — var.set');
+  assert.deepStrictEqual(odd.filter(x => x.act === 'var.json').map(x => x.args.id), [1, 2], 'объекты/массивы — var.json (0.90)');
 
   // sanitizeState: импорт чистит типы/пределы.
   const dirty = {
@@ -74,7 +75,7 @@ function req(port, method, p, body) {
   const clean = h.sanitizeState(dirty);
   assert.strictEqual(clean.engine, 'mv', 'engine нормализован и обрезан');
   assert.strictEqual(clean.gold, null, 'нечисловое золото отброшено');
-  assert.deepStrictEqual(clean.variables, { 1: 10, 3: true }, 'объекты и отрицательные id отброшены');
+  assert.deepStrictEqual(clean.variables, { 1: 10, 2: { evil: 1 }, 3: true }, 'объекты сохраняются (0.90), отрицательные id отброшены');
   assert.deepStrictEqual(clean.items, { 1: 0, 2: 7 }, 'отрицательное количество -> 0, строка -> число');
   assert.strictEqual(clean.full, 1);
   assert.ok(!('extra' in clean), 'лишние поля не переносятся');
@@ -190,7 +191,7 @@ function req(port, method, p, body) {
 
     // --- dryRun: только предпросмотр, ничего не выполняем.
     commandCount = 0;
-    r = await req(port, 'POST', '/api/cheat/snapshot/restore', { gameExe: liveExe, id: snapId, dryRun: true });
+    r = await req(port, 'POST', '/api/cheat/snapshot/restore', { confirm: true,  gameExe: liveExe, id: snapId, dryRun: true });
     assert.strictEqual(r.json.ok, true, 'dryRun ok: ' + JSON.stringify(r.json));
     assert.strictEqual(r.json.dryRun, true);
     assert.strictEqual(r.json.needsConfirm, true);
@@ -203,7 +204,7 @@ function req(port, method, p, body) {
     assert.strictEqual(fakeSnap.gold, 999, 'состояние игры не тронуто dryRun');
 
     // --- синхронное восстановление + проверка перечитыванием.
-    r = await req(port, 'POST', '/api/cheat/snapshot/restore', { gameExe: liveExe, id: snapId });
+    r = await req(port, 'POST', '/api/cheat/snapshot/restore', { confirm: true,  gameExe: liveExe, id: snapId });
     assert.strictEqual(r.json.ok, true, 'restore ok: ' + JSON.stringify(r.json));
     assert.strictEqual(r.json.applied, 7);
     assert.strictEqual(r.json.total, 7);
@@ -215,7 +216,7 @@ function req(port, method, p, body) {
     // --- частичное восстановление: игра «не применила» переменную 2.
     fakeSnap.variables.find(x => x.id === 2).v = 55;
     ignoreIds = new Set(['var:2']);
-    r = await req(port, 'POST', '/api/cheat/snapshot/restore', { gameExe: liveExe, id: snapId });
+    r = await req(port, 'POST', '/api/cheat/snapshot/restore', { confirm: true,  gameExe: liveExe, id: snapId });
     assert.strictEqual(r.json.ok, false, 'расхождение проверки -> ok:false');
     assert.strictEqual(r.json.partial, true, 'частичный результат помечен partial');
     assert.strictEqual(r.json.applied, 7, 'команды применены');
@@ -225,7 +226,7 @@ function req(port, method, p, body) {
 
     // --- фоновое задание: прогресс и результат.
     fakeSnap.variables.find(x => x.id === 3).v = 333;
-    r = await req(port, 'POST', '/api/cheat/snapshot/restore', { gameExe: liveExe, id: snapId, async: true });
+    r = await req(port, 'POST', '/api/cheat/snapshot/restore', { confirm: true,  gameExe: liveExe, id: snapId, async: true });
     assert.strictEqual(r.json.ok, true, 'async старт: ' + JSON.stringify(r.json));
     assert.ok(/^rs-/.test(r.json.job || ''), 'выдан id задания');
     const done = await waitJob(r.json.job);
@@ -236,7 +237,7 @@ function req(port, method, p, body) {
     assert.strictEqual(fakeSnap.variables.find(x => x.id === 3).v, 3);
 
     // --- отмена задания (до старта следующего шага — мгновенно).
-    r = await req(port, 'POST', '/api/cheat/snapshot/restore', { gameExe: liveExe, id: snapId, async: true });
+    r = await req(port, 'POST', '/api/cheat/snapshot/restore', { confirm: true,  gameExe: liveExe, id: snapId, async: true });
     const job2 = r.json.job;
     const can = await req(port, 'POST', '/api/cheat/snapshot/restore/cancel', { job: job2 });
     assert.strictEqual(can.json.ok, true, 'cancel принят');
@@ -259,9 +260,9 @@ function req(port, method, p, body) {
     const emptyRec = (emptySnap.json.snaps || []).find(s => s.name === 'Пусто');
     assert.ok(emptyRec, 'импортированный пустой снимок есть в списке');
     const emptyId = emptyRec.id;
-    r = await req(port, 'POST', '/api/cheat/snapshot/restore', { gameExe: liveExe, id: emptyId, dryRun: true });
+    r = await req(port, 'POST', '/api/cheat/snapshot/restore', { confirm: true,  gameExe: liveExe, id: emptyId, dryRun: true });
     assert.strictEqual(r.json.total, 0, 'пустой снимок: 0 команд');
-    r = await req(port, 'POST', '/api/cheat/snapshot/restore', { gameExe: liveExe, id: emptyId });
+    r = await req(port, 'POST', '/api/cheat/snapshot/restore', { confirm: true,  gameExe: liveExe, id: emptyId });
     assert.strictEqual(r.json.ok, false);
     assert.ok(/нет значений/.test(r.json.error || ''), 'пустой снимок не восстанавливается: ' + r.json.error);
 

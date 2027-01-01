@@ -81,9 +81,18 @@
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
+const crypto = require('crypto');
 
 const PAK_MAGIC = 0x5a6f12e1;
 const TAIL_WINDOW = 8192; // окно хвоста для поиска магии (футер <= 222 байта)
+
+// Типизированная ошибка ридера (0.90): code = corrupt | encrypted |
+// unsupported | not_found | too_large — ФМ маппит их в HTTP 4xx, а не 500.
+function ueError(code, message) {
+  const e = new Error(message);
+  e.code = code;
+  return e;
+}
 
 // --- примитивы ---------------------------------------------------------------
 
@@ -137,26 +146,32 @@ function readEntryRecord(buf, pos, version, isV8A) {
   else { ci = buf.readUInt32LE(pos); pos += 4; }
   if (ci !== 0) compressionSlot = ci - 1;
   if (version === 1) pos += 8; // timestamp (V1)
-  pos += 20;                   // hash (SHA1) — пропускаем
+  // 0.90: хэш записи (SHA1 payload на диске) сохраняем — нужен для verifyIndex.
+  if (pos + 20 > buf.length) throw ueError('corrupt', 'ue pak: обрезана запись (hash)');
+  const hash = Buffer.from(buf.slice(pos, pos + 20)); pos += 20;
   let blocks = null;
   let flags = 0;
   let compressionBlockSize = 0;
   if (version >= 3) {
     if (compressionSlot !== null) {
+      if (pos + 4 > buf.length) throw ueError('corrupt', 'ue pak: обрезана запись (blockCount)');
       const count = buf.readUInt32LE(pos); pos += 4;
+      if (count > 1000000) throw ueError('corrupt', 'ue pak: слишком много блоков записи');
       blocks = [];
       for (let i = 0; i < count; i++) {
+        if (pos + 16 > buf.length) throw ueError('corrupt', 'ue pak: обрезаны блоки записи');
         const s = readU64(buf, pos); pos += 8;
         const e = readU64(buf, pos); pos += 8;
         blocks.push({ start: s, end: e });
       }
     }
+    if (pos + 5 > buf.length) throw ueError('corrupt', 'ue pak: обрезана запись (flags)');
     flags = buf.readUInt8(pos); pos += 1;
     compressionBlockSize = buf.readUInt32LE(pos); pos += 4;
   }
   return {
     offset, compressedSize, uncompressedSize, compressionSlot, blocks, flags,
-    compressionBlockSize,
+    compressionBlockSize, hash,
     encrypted: (flags & 1) !== 0,
     deleted: ((flags >> 1) & 1) !== 0,
     pos
@@ -197,7 +212,7 @@ function decodeEncodedRecord(blob, pos, version, isV8A) {
   }
   return {
     offset, compressedSize, uncompressedSize, compressionSlot, blocks,
-    compressionBlockSize, encrypted, deleted: false, pos
+    compressionBlockSize, encrypted, deleted: false, hash: null, pos
   };
 }
 
@@ -280,11 +295,11 @@ function parseNewIndex(buf, fd, version, isV8A) {
   const hasPhi = buf.readUInt32LE(pos) !== 0; pos += 4;
   if (hasPhi) { pos += 8 + 8 + 20; } // offset + size + hash области PathHashIndex
   const hasFdi = buf.readUInt32LE(pos) !== 0; pos += 4;
-  let fdiOffset = -1, fdiSize = 0;
+  let fdiOffset = -1, fdiSize = 0, fdiHash = null;
   if (hasFdi) {
     fdiOffset = readU64(buf, pos); pos += 8;
     fdiSize = readU64(buf, pos); pos += 8;
-    pos += 20; // hash
+    fdiHash = Buffer.from(buf.slice(pos, pos + 20)); pos += 20;
   }
   const encodedSize = buf.readUInt32LE(pos); pos += 4;
   const encodedBlob = buf.slice(pos, pos + encodedSize); pos += encodedSize;
@@ -295,13 +310,14 @@ function parseNewIndex(buf, fd, version, isV8A) {
     nonEncoded.push(rec);
   }
   if (!hasFdi) {
-    throw new Error('ue pak: новый индекс без FullDirectoryIndex (имена недоступны)');
+    throw ueError('corrupt', 'ue pak: новый индекс без FullDirectoryIndex (имена недоступны)');
   }
-  if (fdiOffset < 0 || fdiSize < 4) throw new Error('ue pak: битый FullDirectoryIndex');
-  if (fdiOffset + fdiSize > fs.fstatSync(fd).size) throw new Error('ue pak: FullDirectoryIndex вне файла');
+  if (fdiOffset < 0 || fdiSize < 4) throw ueError('corrupt', 'ue pak: битый FullDirectoryIndex');
+  if (fdiSize > 256 * 1024 * 1024) throw ueError('corrupt', 'ue pak: FullDirectoryIndex слишком велик');
+  if (fdiOffset + fdiSize > fs.fstatSync(fd).size) throw ueError('corrupt', 'ue pak: FullDirectoryIndex вне файла');
   const fdiBuf = Buffer.alloc(fdiSize);
   const got = fs.readSync(fd, fdiBuf, 0, fdiSize, fdiOffset);
-  if (got < fdiSize) throw new Error('ue pak: FullDirectoryIndex обрезан');
+  if (got < fdiSize) throw ueError('corrupt', 'ue pak: FullDirectoryIndex обрезан');
   const entries = new Map();
   let fpos = 0;
   const dirCount = fdiBuf.readUInt32LE(fpos); fpos += 4;
@@ -318,36 +334,39 @@ function parseNewIndex(buf, fd, version, isV8A) {
         rec = decodeEncodedRecord(encodedBlob, loc, version, isV8A);
       } else {
         rec = nonEncoded[-loc - 1];
-        if (!rec) throw new Error('ue pak: битая ссылка на non-encoded запись');
+        if (!rec) throw ueError('corrupt', 'ue pak: битая ссылка на non-encoded запись');
       }
       entries.set(prefix + fileName.value, rec);
     }
   }
-  return { mountPoint: mp.value, entries, pathHashSeed };
+  return { mountPoint: mp.value, entries, pathHashSeed, fdiOffset, fdiSize, fdiHash };
 }
 
 // --- Pak ----------------------------------------------------------------------
 
-function decompressFn(methodName) {
+function decompressFn(methodName, maxOutputLength) {
+  const lim = (Number.isFinite(maxOutputLength) && maxOutputLength > 0) ? maxOutputLength : null;
   switch (String(methodName || '').toLowerCase()) {
-    case 'zlib': return (b) => zlib.inflateSync(b);
-    case 'gzip': return (b) => zlib.gunzipSync(b);
+    case 'zlib': return (b) => zlib.inflateSync(b, lim ? { maxOutputLength: lim } : undefined);
+    case 'gzip': return (b) => zlib.gunzipSync(b, lim ? { maxOutputLength: lim } : undefined);
     case 'zstd':
       if (typeof zlib.zstdDecompressSync !== 'function') {
-        throw new Error('Zstd-сжатие требует Node 22+ (zlib.zstdDecompressSync)');
+        throw ueError('unsupported', 'Zstd-сжатие требует Node 22+ (zlib.zstdDecompressSync)');
       }
-      return (b) => zlib.zstdDecompressSync(b);
-    case 'oodle': throw new Error('Oodle-сжатие — нужен oo2core DLL или рантайм-хук');
-    case 'lz4': throw new Error('LZ4-сжатие не поддерживается ридером (нужен рантайм-хук)');
-    default: throw new Error('неизвестный метод сжатия: ' + methodName);
+      return (b) => zlib.zstdDecompressSync(b, lim ? { maxOutputLength: lim } : undefined);
+    case 'oodle': throw ueError('unsupported', 'Oodle-сжатие — нужен oo2core DLL или рантайм-хук');
+    case 'lz4': throw ueError('unsupported', 'LZ4-сжатие не поддерживается ридером (нужен рантайм-хук)');
+    default: throw ueError('unsupported', 'неизвестный метод сжатия: ' + methodName);
   }
 }
 
 // Открывает .pak и возвращает объект-архив:
 //   { path, version, versionLabel, mountPoint, encryptedIndex, compressionMethods,
 //     entries[], get(name), has(name), names(), list(), readEntry(name), read(name),
-//     extractAll(dir), close() }
-// readEntry(name) => Buffer (декодированный) или null (удалённая запись).
+//     verifyIndex(opts), extractAll(dir), close() }
+// readEntry(name, {maxOutputLength}) => Buffer (декодированный) или null.
+// 0.90: все ошибки типизированы (corrupt/encrypted/unsupported/not_found/
+// too_large); размеры записи из индекса проверяются ДО аллокации.
 function readPak(pakPath) {
   const fd = fs.openSync(pakPath, 'r');
   let fileSize;
@@ -358,28 +377,34 @@ function readPak(pakPath) {
   const footer = readFooter(tail, window, fileSize);
   if (!footer) {
     fs.closeSync(fd);
-    throw new Error('ue pak: магия пака не найдена (не .pak или битый футер): ' + pakPath);
+    throw ueError('corrupt', 'ue pak: магия пака не найдена (не .pak или битый футер): ' + pakPath);
   }
   if (footer.version < 2 || footer.version > 11) {
     fs.closeSync(fd);
-    throw new Error('ue pak: неподдерживаемая версия ' + footer.version + ' (нужна 2..11)');
+    throw ueError('unsupported', 'ue pak: неподдерживаемая версия ' + footer.version + ' (нужна 2..11)');
   }
   if (footer.encryptedIndex) {
     fs.closeSync(fd);
-    throw new Error('ue pak: индекс зашифрован — нужен AES-ключ');
+    throw ueError('encrypted', 'ue pak: индекс зашифрован — нужен AES-ключ');
+  }
+  if (footer.indexSize > 512 * 1024 * 1024) {
+    fs.closeSync(fd);
+    throw ueError('corrupt', 'ue pak: индекс слишком велик: ' + footer.indexSize);
   }
   // Разбор индекса может бросить на битом/чужом паке — закрываем fd,
   // иначе дескриптор утекает.
   let parsed;
   try {
     const indexBuf = Buffer.alloc(footer.indexSize);
-    fs.readSync(fd, indexBuf, 0, footer.indexSize, footer.indexOffset);
+    const got = fs.readSync(fd, indexBuf, 0, footer.indexSize, footer.indexOffset);
+    if (got !== footer.indexSize) throw ueError('corrupt', 'ue pak: индекс обрезан');
     parsed = footer.version >= 10
       ? parseNewIndex(indexBuf, fd, footer.version, footer.isV8A)
       : parseLegacyIndex(indexBuf, footer.version, footer.isV8A);
   } catch (e) {
     try { fs.closeSync(fd); } catch (e2) { /* уже закрыт */ }
-    throw e;
+    if (e && e.code) throw e;
+    throw ueError('corrupt', 'ue pak: битый индекс: ' + (e && e.message || e));
   }
 
   const entryMap = new Map();
@@ -396,6 +421,7 @@ function readPak(pakPath) {
       compressionSlot: rec.compressionSlot,
       encrypted: !!rec.encrypted,
       deleted: !!rec.deleted,
+      hash: rec.hash || null,
       blocks: rec.blocks,
       compressionBlockSize: rec.compressionBlockSize
     };
@@ -416,6 +442,12 @@ function readPak(pakPath) {
     encryptionKeyGuid: footer.encryptionKeyGuid ? footer.encryptionKeyGuid.toString('hex') : null,
     compressionMethods: footer.compressionMethods,
     isV8A: footer.isV8A,
+    indexOffset: footer.indexOffset,
+    indexSize: footer.indexSize,
+    indexHash: footer.indexHash,
+    fdiOffset: parsed.fdiOffset !== undefined ? parsed.fdiOffset : -1,
+    fdiSize: parsed.fdiSize || 0,
+    fdiHash: parsed.fdiHash || null,
     entries: entriesList,
     get(name) {
       return entryMap.get(name) || lowerMap.get(String(name).toLowerCase()) || null;
@@ -429,31 +461,68 @@ function readPak(pakPath) {
         encrypted: e.encrypted, deleted: e.deleted
       }));
     },
-    readEntry(name) {
+    readEntry(name, opts) {
+      const o = opts || {};
       const e = this.get(name);
-      if (!e) throw new Error('ue pak: запись не найдена: ' + name);
+      if (!e) throw ueError('not_found', 'ue pak: запись не найдена: ' + name);
       if (e.deleted) return null;
       if (e.encrypted) {
-        throw new Error('ue pak: запись зашифрована: ' + name + ' — нужен AES-ключ');
+        throw ueError('encrypted', 'ue pak: запись зашифрована: ' + name + ' — нужен AES-ключ');
+      }
+      // Проверка размеров из индекса ДО аллокации: битый/враждебный индекс
+      // (e.size = 2^40) не должен приводить к RangeError/OOM.
+      if (!Number.isFinite(e.size) || e.size < 0 || !Number.isFinite(e.uncompressedSize) || e.uncompressedSize < 0) {
+        throw ueError('corrupt', 'ue pak: недопустимые размеры записи: ' + name);
       }
       const headerSize = entryHeaderSize(this.version, this.isV8A, e.compressionSlot,
         e.blocks ? e.blocks.length : 0);
+      const start = e.offset + headerSize;
+      if (!Number.isFinite(start) || e.offset < 0 || start > this.fileSize || e.size > this.fileSize - start) {
+        throw ueError('corrupt', 'ue pak: запись выходит за пределы файла: ' + name);
+      }
+      const maxOut = Number.isFinite(o.maxOutputLength) && o.maxOutputLength > 0 ? o.maxOutputLength : 0;
+      if (maxOut && e.uncompressedSize > maxOut) {
+        throw ueError('too_large', 'запись ' + e.uncompressedSize + ' байт больше лимита ' + maxOut);
+      }
+      if (e.compressionSlot === null && e.uncompressedSize > e.size) {
+        throw ueError('corrupt', 'ue pak: несжатая запись больше своей длины: ' + name);
+      }
+      if (e.size > 2 * 1024 * 1024 * 1024) throw ueError('too_large', 'ue pak: запись слишком велика: ' + name);
       const buf = Buffer.alloc(e.size);
-      fs.readSync(this.fd, buf, 0, e.size, e.offset + headerSize);
+      const got = fs.readSync(this.fd, buf, 0, e.size, start);
+      if (got !== e.size) throw ueError('corrupt', 'ue pak: запись обрезана: ' + name);
       if (e.compressionSlot === null) {
         return buf.slice(0, e.uncompressedSize); // stored: size == uncompressedSize
       }
-      const fn = decompressFn(e.compression);
+      const lim = maxOut || e.uncompressedSize || undefined;
+      let fn;
+      try { fn = decompressFn(e.compression, lim); } catch (err) { throw err; }
       const ranges = (e.blocks && e.blocks.length)
         ? e.blocks.map((b) => [b.start - headerSize, b.end - headerSize])
         : [[0, buf.length]];
       const parts = [];
       for (const [s, en] of ranges) {
-        parts.push(fn(buf.slice(Math.max(0, s), Math.min(buf.length, en))));
+        if (!Number.isFinite(s) || !Number.isFinite(en) || s < 0 || en < s || en > buf.length) {
+          throw ueError('corrupt', 'ue pak: блок записи вне диапазона: ' + name);
+        }
+        try {
+          parts.push(fn(buf.slice(s, en)));
+        } catch (err) {
+          if (err && err.code === 'unsupported') throw err;
+          if (err && /maxOutputLength|BUFFER_TOO_LARGE|too large|Cannot create a Buffer larger/i.test(String(err.message || err))) {
+            throw ueError('too_large', 'ue pak: распакованная запись больше лимита: ' + name);
+          }
+          throw ueError('corrupt', 'ue pak: запись не распаковывается (' + e.compression + '): ' + name + ': ' + (err && err.message || err));
+        }
       }
-      return Buffer.concat(parts);
+      const out = Buffer.concat(parts);
+      if (out.length !== e.uncompressedSize) {
+        throw ueError('corrupt', 'ue pak: размер распакованной записи не совпал с индексом: ' + name);
+      }
+      return out;
     },
-    read(name) { return this.readEntry(name); }, // алиас
+    read(name, opts) { return this.readEntry(name, opts); }, // алиас
+    verifyIndex(opts) { return verifyIndex(pak, opts); },
     extractAll(dir) {
       fs.mkdirSync(dir, { recursive: true });
       const root = path.resolve(dir);
@@ -477,6 +546,136 @@ function readPak(pakPath) {
     close() { try { fs.closeSync(this.fd); } catch (e) { /* уже закрыт */ } this.fd = -1; }
   };
   return pak;
+}
+
+// --- проверка целостности пака (0.90) -----------------------------------------
+// verifyIndex(pakOrPath, {deep, maxEntries, maxBytes}) —
+//   сверяет SHA1 индекса (IndexHash футера), SHA1 FDI (v10+), а для записей:
+//   границы, совпадение хэша записи индекса с локальным заголовком; при
+//   deep=true — перечитывает payload и сверяет SHA1 (бюджет maxBytes).
+// Возвращает { ok, indexHash, fdiHash, checks, entries:{checked,hashChecked,bad,truncated} }.
+function isZeroBuf(b) {
+  if (!b || !b.length) return true;
+  for (let i = 0; i < b.length; i++) if (b[i] !== 0) return false;
+  return true;
+}
+
+function verifyIndex(pakOrPath, opts) {
+  const o = opts || {};
+  const deep = !!o.deep;
+  const maxEntries = Math.max(1, Math.min(parseInt(o.maxEntries, 10) || 5000, 100000));
+  const maxBytes = Math.max(0, parseInt(o.maxBytes, 10) || 64 * 1024 * 1024);
+  let pak = pakOrPath;
+  let own = false;
+  if (typeof pakOrPath === 'string') { pak = readPak(pakOrPath); own = true; }
+  try {
+    const fd = pak.fd;
+    const fileSize = pak.fileSize;
+    const readRange = (off, len) => {
+      if (!Number.isFinite(off) || !Number.isFinite(len) || off < 0 || len < 0 || off + len > fileSize) return null;
+      const b = Buffer.alloc(len);
+      if (len === 0) return b;
+      let got = 0;
+      while (got < len) {
+        const n = fs.readSync(fd, b, got, len - got, off + got);
+        if (n <= 0) break;
+        got += n;
+      }
+      return got === len ? b : null;
+    };
+    const sha1 = (buf) => crypto.createHash('sha1').update(buf).digest();
+
+    // 1) IndexHash = SHA1(области индекса) — UE проверяет при маунте.
+    const indexHash = { ok: false, checked: false, expected: null, actual: null, zero: false, error: null };
+    if (Number.isFinite(pak.indexOffset) && pak.indexOffset >= 0 && pak.indexSize > 0) {
+      indexHash.checked = true;
+      const exp = (pak.indexHash && pak.indexHash.length === 20) ? pak.indexHash : Buffer.alloc(20);
+      indexHash.expected = exp.toString('hex');
+      indexHash.zero = isZeroBuf(exp);
+      const idx = readRange(pak.indexOffset, pak.indexSize);
+      if (!idx) indexHash.error = 'index_out_of_range';
+      else {
+        const act = sha1(idx);
+        indexHash.actual = act.toString('hex');
+        indexHash.ok = !indexHash.zero && act.equals(exp);
+      }
+    }
+
+    // 2) FDI-hash (v10+).
+    const fdiHash = { ok: null, checked: false, expected: null, actual: null, zero: false, error: null };
+    if (Number.isFinite(pak.fdiOffset) && pak.fdiOffset >= 0 && pak.fdiSize > 0) {
+      fdiHash.checked = true;
+      const exp = (pak.fdiHash && pak.fdiHash.length === 20) ? pak.fdiHash : Buffer.alloc(20);
+      fdiHash.expected = exp.toString('hex');
+      fdiHash.zero = isZeroBuf(exp);
+      const fdi = readRange(pak.fdiOffset, pak.fdiSize);
+      if (!fdi) fdiHash.error = 'fdi_out_of_range';
+      else {
+        const act = sha1(fdi);
+        fdiHash.actual = act.toString('hex');
+        fdiHash.ok = !fdiHash.zero && act.equals(exp);
+      }
+    }
+
+    // 3) Записи: границы, хэш индекса vs локальный заголовок, deep — SHA1 payload.
+    const bad = [];
+    let checked = 0, hashChecked = 0, bytesRead = 0, truncated = false;
+    const hashOff = 8 + 8 + 8 + (pak.isV8A ? 1 : 4) + (pak.version === 1 ? 8 : 0);
+    for (const e of pak.entries) {
+      if (e.deleted) continue;
+      if (checked >= maxEntries) { truncated = true; break; }
+      checked++;
+      // Шифрованную запись без ключа проверить нельзя — фиксируем как ошибку.
+      if (e.encrypted) { bad.push({ entry: e.name, reason: 'encrypted' }); continue; }
+      const headerSize = entryHeaderSize(pak.version, pak.isV8A, e.compressionSlot, e.blocks ? e.blocks.length : 0);
+      const start = e.offset + headerSize;
+      if (!Number.isFinite(start) || e.offset < 0 || start > fileSize || e.size < 0 ||
+        e.size > fileSize - start || !Number.isFinite(e.uncompressedSize) || e.uncompressedSize < 0) {
+        bad.push({ entry: e.name, reason: 'bounds' });
+        continue;
+      }
+      const localHashBuf = readRange(e.offset + hashOff, 20);
+      if (!localHashBuf) { bad.push({ entry: e.name, reason: 'header_bounds' }); continue; }
+      const localZero = isZeroBuf(localHashBuf);
+      if (e.hash && !isZeroBuf(e.hash) && !localZero) {
+        hashChecked++;
+        if (!e.hash.equals(localHashBuf)) bad.push({ entry: e.name, reason: 'index_hash_mismatch' });
+      }
+      if (deep && !localZero) {
+        if (e.size > maxBytes - bytesRead) { truncated = true; break; }
+        const payload = readRange(start, e.size);
+        if (!payload) { bad.push({ entry: e.name, reason: 'bounds' }); continue; }
+        bytesRead += e.size;
+        hashChecked++;
+        if (!sha1(payload).equals(localHashBuf)) bad.push({ entry: e.name, reason: 'entry_hash_mismatch' });
+      }
+    }
+
+    const checks = [];
+    checks.push({
+      name: 'index_hash', ok: indexHash.checked ? indexHash.ok : false,
+      detail: !indexHash.checked ? 'нет индекса'
+        : (indexHash.ok ? 'ok' : (indexHash.error || (indexHash.zero ? 'нулевой хэш' : 'не совпадает')))
+    });
+    if (fdiHash.checked) {
+      checks.push({
+        name: 'fdi_hash', ok: fdiHash.ok,
+        detail: fdiHash.ok ? 'ok' : (fdiHash.error || (fdiHash.zero ? 'нулевой хэш' : 'не совпадает'))
+      });
+    }
+    checks.push({ name: 'entries', ok: bad.length === 0, detail: 'проверено ' + checked + ', ошибок ' + bad.length + (truncated ? ', обрезано' : '') });
+    return {
+      ok: bad.length === 0 && (indexHash.checked ? indexHash.ok : true) && (fdiHash.checked ? fdiHash.ok === true : true),
+      version: pak.version,
+      versionLabel: pak.versionLabel,
+      indexHash: indexHash,
+      fdiHash: fdiHash,
+      checks: checks,
+      entries: { checked: checked, hashChecked: hashChecked, bad: bad, truncated: truncated }
+    };
+  } finally {
+    if (own) { try { pak.close(); } catch (e) { /* noop */ } }
+  }
 }
 
 // --- детект UE-игр ------------------------------------------------------------
@@ -619,8 +818,11 @@ if (require.main === module) {
 module.exports = {
   PAK_MAGIC,
   readPak,
+  verifyIndex,
+  decompressFn,
   detectUnreal,
   scanUnrealLibrary,
   entryHeaderSize,
-  readFString
+  readFString,
+  ueError
 };

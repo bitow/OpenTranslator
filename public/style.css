@@ -576,6 +576,10 @@ details.more li { margin: 4px 0; }
 .cc-item.sel .cc-cnt { color: #fff; }
 .cc-pad { padding: 6px; }
 .cc-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }
+/* 0.90 (F-04/F-02): JSON-предпросмотр переменной и кнопка «Показать ещё». */
+.cc-var-json { width: 100%; min-width: 150px; resize: vertical; padding: 2px 4px; }
+.cc-more-row { margin-top: var(--sp-2); }
+.cc-more-row:empty { display: none; }
 .cc-ok { color: var(--ok); }
 .cc-bad { color: var(--bad); }
 .cc-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; font-size: 12px; color: var(--mut); }

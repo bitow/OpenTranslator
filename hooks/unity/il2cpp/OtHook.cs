@@ -81,7 +81,7 @@ using MelonLoader;
 // синхронный POST без зависимостей (HttpClient тянул бы асинхронщину/параллелизм).
 #pragma warning disable SYSLIB0014
 
-[assembly: MelonInfo(typeof(OpenTranslator.OtHook), "OpenTranslator Hook", "0.85", "OpenTranslator", null)]
+[assembly: MelonInfo(typeof(OpenTranslator.OtHook), "OpenTranslator Hook", "0.90", "OpenTranslator", null)]
 [assembly: MelonGame(null, null)]
 
 namespace OpenTranslator
@@ -94,6 +94,27 @@ namespace OpenTranslator
         // Краткий кэш «оригинал -> перевод» (постоянный кэш — на мосту).
         private static readonly Dictionary<string, string> _cache = new Dictionary<string, string>();
         private static readonly object _cacheLock = new object();
+        // 0.90: кэп кэша (FIFO), фоновая очередь перевода, негативный TTL 5 с.
+        private const int CacheMax = 5000;
+        private const string HookProtocolVersion = "0.90";
+        private const int TrTimeoutMs = 2000;
+        private const double FailTtlSec = 5.0;
+        private static readonly List<string> _cacheOrder = new List<string>();
+        private static readonly List<string> _trQueue = new List<string>();
+        private static readonly HashSet<string> _trInflight = new HashSet<string>();
+        private static readonly Dictionary<string, DateTime> _failUntil = new Dictionary<string, DateTime>();
+        private static Thread _trWorker;
+        private sealed class PendingText
+        {
+            public WeakReference Target;
+            public string Original;
+        }
+        private static readonly List<PendingText> _pendingTexts = new List<PendingText>();
+        private static readonly List<string> _readyTexts = new List<string>();
+        // 0.90: bridge/hookToken из ot_hook_config.json (как MV/NW/Unity Mono).
+        private static string _cfgBridge = "";
+        private static string _cfgToken = "";
+        private static bool _cfgLoaded;
 
         // Типы-цели перехвата текста (имена для AccessTools.TypeByName).
         private static readonly string[] _textTypes = new string[]
@@ -179,6 +200,7 @@ namespace OpenTranslator
         // ---- Точка входа: MelonLoader вызывает OnInitializeMelon ----
         public override void OnInitializeMelon()
         {
+            LoadConfig();     // 0.90: bridge/hookToken из ot_hook_config.json
             EnsureBridge();   // прямой запуск: мост не поднят — поднимаем сервер сами
             // Harmony мода: берём автосозданный инстанс MelonBase, иначе свой.
             _harmony = HarmonyInstance;
@@ -226,6 +248,8 @@ namespace OpenTranslator
         {
             try
             {
+                // 0.90: применить переводы из фонового воркера (главный поток).
+                ApplyReadyTranslations();
                 int pending = _pendingFontScalePct;
                 if (pending == 0) return;
                 _pendingFontScalePct = 0;
@@ -773,6 +797,7 @@ namespace OpenTranslator
         {
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
             req.Method = "GET";
+            AddHookHeaders(req, false);
             req.Timeout = timeoutMs;
             req.ReadWriteTimeout = timeoutMs;
             req.Proxy = null;
@@ -929,12 +954,11 @@ namespace OpenTranslator
             return null;
         }
 
-        // Префикс сеттера text: лог + синхронный вызов моста (кэш заполняется
-        // до показа). IL2CPP: value приходит в managed-поток по значению —
-        // подмена через ре-сет переведённого значения (return false пропускает
-        // оригинальный set с непереведённым значением). Ре-сет выполняется
-        // СИНХРОННО внутри этого же вызова (не отложенно), поэтому текст не
-        // мигает и состояние ожидания ввода не сбрасывается.
+        // Префикс сеттера text (0.90): только кэш + фоновая очередь перевода
+        // (без HTTP в главном потоке). Кэш-хит: ре-сет переведённого значения
+        // через сеттер (reflection Invoke, return false пропускает оригинал).
+        // Промах: оригинал показываем сразу, RequestTranslate → воркер →
+        // применение в OnUpdate (главный поток) по weak-ссылкам.
         private static bool OnSetText(object __instance, string value)
         {
             try
@@ -943,28 +967,34 @@ namespace OpenTranslator
                 if (string.IsNullOrEmpty(value)) return true;
                 if (_reentering) return true; // наш ре-сет — даём оригиналу отработать
                 if (IsRussian(value)) return true; // уже переведено — не гоняем через мост (парритет с Mono)
-                string tr = Translate(value);
+                string cached;
+                if (TryGetCached(value, out cached))
+                {
+                    if (!string.IsNullOrEmpty(cached) && cached != value && __instance != null)
+                    {
+                        MethodInfo setter = GetSetterFor(__instance.GetType());
+                        if (setter != null)
+                        {
+                            bool resetOk = false;
+                            _reentering = true;
+                            try
+                            {
+                                // Ре-сет: оригинальный сеттер получит уже перевод.
+                                setter.Invoke(__instance, new object[] { cached });
+                                resetOk = true;
+                            }
+                            catch { /* ре-сет не удался — покажем оригинал */ }
+                            finally { _reentering = false; }
+                            if (resetOk) return false; // оригинальный set (с JA) пропускаем
+                        }
+                    }
+                    return true;
+                }
+                // 0.90: промах кэша — оригинал в игру, перевод в фоне (dedupe).
+                RequestTranslate(value, __instance);
                 int n = Interlocked.Increment(ref _translateCount);
                 if (n % 25 == 1)
-                    MelonLogger.Msg("OtHook: bridge translate calls: " + n);
-                if (!string.IsNullOrEmpty(tr) && tr != value && __instance != null)
-                {
-                    MethodInfo setter = GetSetterFor(__instance.GetType());
-                    if (setter != null)
-                    {
-                        bool resetOk = false;
-                        _reentering = true;
-                        try
-                        {
-                            // Ре-сет: оригинальный сеттер получит уже перевод.
-                            setter.Invoke(__instance, new object[] { tr });
-                            resetOk = true;
-                        }
-                        catch { /* ре-сет не удался — покажем оригинал */ }
-                        finally { _reentering = false; }
-                        if (resetOk) return false; // оригинальный set (с JA) пропускаем
-                    }
-                }
+                    MelonLogger.Msg("OtHook: bridge translate requests: " + n);
             }
             catch { /* перехват не должен ронять игру */ }
             return true;
@@ -1016,37 +1046,208 @@ namespace OpenTranslator
         // Только кэш: перевод строки, если мост уже ответил на set_text.
         private static string CachedTranslate(string text)
         {
+            string cached;
+            if (TryGetCached(text, out cached)) return cached;
+            return null;
+        }
+        private static bool TryGetCached(string text, out string cached)
+        {
+            cached = null;
             lock (_cacheLock)
             {
-                string cached;
-                if (_cache.TryGetValue(text, out cached)) return cached;
+                if (_cache.TryGetValue(text, out cached)) return true;
             }
-            return null;
+            cached = null;
+            return false;
+        }
+
+        // 0.90: фоновая очередь перевода (dedupe _trInflight, TTL 5 с).
+        // Без HTTP в вызывающем потоке; 1 фоновый Thread + Monitor.
+        private static void RequestTranslate(string text, object instance)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            if (IsRussian(text)) return;
+            string dummy;
+            if (TryGetCached(text, out dummy)) return;
+            bool startWorker = false;
+            lock (_cacheLock)
+            {
+                DateTime until;
+                if (_failUntil.TryGetValue(text, out until) && DateTime.UtcNow < until) return;
+                if (instance != null)
+                {
+                    bool known = false;
+                    for (int i = 0; i < _pendingTexts.Count; i++)
+                    {
+                        object tgt = null;
+                        try { tgt = _pendingTexts[i].Target.Target; } catch { }
+                        if (object.ReferenceEquals(tgt, instance)) { known = true; break; }
+                    }
+                    if (!known)
+                    {
+                        if (_pendingTexts.Count > 2000) _pendingTexts.RemoveAt(0);
+                        PendingText pt = new PendingText();
+                        pt.Target = new WeakReference(instance);
+                        pt.Original = text;
+                        _pendingTexts.Add(pt);
+                    }
+                }
+                if (!_trInflight.Contains(text))
+                {
+                    _trInflight.Add(text);
+                    _trQueue.Add(text);
+                    if (_trWorker == null)
+                    {
+                        Thread th = new Thread(TranslateWorkerLoop);
+                        th.IsBackground = true;
+                        th.Name = "OtTranslate";
+                        _trWorker = th;
+                        startWorker = true;
+                    }
+                    Monitor.PulseAll(_cacheLock);
+                }
+            }
+            if (startWorker)
+            {
+                try { _trWorker.Start(); }
+                catch
+                {
+                    lock (_cacheLock) { _trWorker = null; }
+                }
+            }
+        }
+
+        // Фоновый поток: HttpWebRequest POST, тайм-аут 2000 мс. Успех → _cache
+        // + _readyTexts; ошибка → _failUntil (TTL 5 с), оригинал не кэшируем.
+        private static void TranslateWorkerLoop()
+        {
+            while (true)
+            {
+                string text = null;
+                lock (_cacheLock)
+                {
+                    while (_trQueue.Count == 0)
+                    {
+                        if (!Monitor.Wait(_cacheLock, 1000))
+                        {
+                            if (_failUntil.Count > 1000) _failUntil.Clear();
+                        }
+                    }
+                    text = _trQueue[0];
+                    _trQueue.RemoveAt(0);
+                }
+                if (string.IsNullOrEmpty(text))
+                {
+                    try { Thread.Sleep(50); } catch { }
+                    continue;
+                }
+                string dst = null;
+                try
+                {
+                    string body = "{\"text\":\"" + Escape(text) + "\",\"gameExe\":\"" + Escape(GameExe()) + "\"}";
+                    string resp = HttpPost(BridgeBase() + "/api/game/translate", body, TrTimeoutMs);
+                    if (resp != null && resp.IndexOf("\"error\"", StringComparison.Ordinal) < 0)
+                        dst = ExtractJsonString(resp, "translated");
+                }
+                catch { dst = null; }
+                lock (_cacheLock)
+                {
+                    _trInflight.Remove(text);
+                    if (!string.IsNullOrEmpty(dst))
+                    {
+                        CachePutLocked(text, dst);
+                        _failUntil.Remove(text);
+                        if (!_readyTexts.Contains(text)) _readyTexts.Add(text);
+                    }
+                    else
+                    {
+                        _failUntil[text] = DateTime.UtcNow.AddSeconds(FailTtlSec);
+                        if (_failUntil.Count > 1000) _failUntil.Clear();
+                    }
+                }
+            }
+        }
+
+        private static void CachePutLocked(string key, string val)
+        {
+            if (!_cache.ContainsKey(key))
+            {
+                _cacheOrder.Add(key);
+                while (_cacheOrder.Count > CacheMax)
+                {
+                    string old = _cacheOrder[0];
+                    _cacheOrder.RemoveAt(0);
+                    if (!string.IsNullOrEmpty(old)) _cache.Remove(old);
+                }
+            }
+            _cache[key] = val;
+        }
+
+        // Главный поток (OnUpdate): применить готовые переводы к компонентам,
+        // ждавшим строку (weak-ссылки; ре-сет через сеттер с _reentering).
+        private static void ApplyReadyTranslations()
+        {
+            List<string> ready = null;
+            lock (_cacheLock)
+            {
+                if (_readyTexts.Count > 0)
+                {
+                    ready = new List<string>(_readyTexts);
+                    _readyTexts.Clear();
+                }
+            }
+            if (ready == null) return;
+            List<PendingText> snapshot;
+            lock (_cacheLock) { snapshot = new List<PendingText>(_pendingTexts); }
+            for (int r = 0; r < ready.Count; r++)
+            {
+                string src = ready[r];
+                string dst;
+                if (!TryGetCached(src, out dst)) continue;
+                if (string.IsNullOrEmpty(dst) || dst == src) continue;
+                for (int i = 0; i < snapshot.Count; i++)
+                {
+                    PendingText pt = snapshot[i];
+                    if (pt == null || pt.Original != src) continue;
+                    object inst = null;
+                    try { inst = pt.Target.Target; } catch { }
+                    if (inst == null) continue;
+                    try
+                    {
+                        MethodInfo setter = GetSetterFor(inst.GetType());
+                        if (setter == null) continue;
+                        _reentering = true;
+                        try { setter.Invoke(inst, new object[] { dst }); }
+                        catch { }
+                        finally { _reentering = false; }
+                    }
+                    catch { /* объект мог удалиться */ }
+                }
+            }
+            lock (_cacheLock)
+            {
+                for (int i = _pendingTexts.Count - 1; i >= 0; i--)
+                {
+                    PendingText pt = _pendingTexts[i];
+                    bool dead = false;
+                    try { dead = pt.Target.Target == null; } catch { dead = true; }
+                    string d2;
+                    if (dead || _cache.TryGetValue(pt.Original, out d2)) _pendingTexts.RemoveAt(i);
+                }
+                if (_pendingTexts.Count > 2000) _pendingTexts.RemoveRange(0, _pendingTexts.Count - 2000);
+            }
         }
 
         // ---- Перевод через мост ----
+        // 0.90: публичный Translate — только кэш/очередь (без сетевого вызова
+        // в вызывающем потоке). Возвращает кэш или оригинал.
         public static string Translate(string text)
         {
             if (string.IsNullOrEmpty(text)) return text;
             string cached;
-            lock (_cacheLock)
-            {
-                if (_cache.TryGetValue(text, out cached)) return cached;
-            }
-            string result = text;
-            try
-            {
-                string body = "{\"text\":\"" + Escape(text) + "\",\"gameExe\":\"" + Escape(GameExe()) + "\"}";
-                string resp = HttpPost(BridgeBase() + "/api/game/translate", body, 2500);
-                string tr = ExtractJsonString(resp, "translated");
-                if (!string.IsNullOrEmpty(tr)) result = tr;
-            }
-            catch
-            {
-                // Мост недоступен/таймаут — отдаём оригинал (игра не ломается).
-            }
-            lock (_cacheLock) _cache[text] = result;
-            return result;
+            if (TryGetCached(text, out cached)) return cached;
+            RequestTranslate(text, null);
+            return text;
         }
 
         // ---- Вспомогательное ----
@@ -1066,12 +1267,78 @@ namespace OpenTranslator
             catch { return ""; }
         }
 
-        // Адрес моста: env OT_BRIDGE (ставит launch.js), фолбэк — 37883.
+        // 0.90: bridge/hookToken из ot_hook_config.json (как MV/NW/Unity Mono).
+        // Пути: рядом с dll (Mods/), BepInEx/plugins, корень игры.
+        private static void LoadConfig()
+        {
+            if (_cfgLoaded) return;
+            _cfgLoaded = true;
+            try
+            {
+                string d1 = "";
+                try
+                {
+                    string loc = Assembly.GetExecutingAssembly().Location;
+                    if (!string.IsNullOrEmpty(loc)) d1 = Path.GetDirectoryName(loc) ?? "";
+                }
+                catch { d1 = ""; }
+                string d2 = "";
+                try { d2 = AppDomain.CurrentDomain.BaseDirectory ?? ""; } catch { }
+                string[] cands = new string[] {
+                    Path.Combine(d1, "ot_hook_config.json"),
+                    Path.Combine(d2, "BepInEx", "plugins", "ot_hook_config.json"),
+                    Path.Combine(d2, "Mods", "ot_hook_config.json"),
+                    Path.Combine(d2, "ot_hook_config.json")
+                };
+                for (int ci = 0; ci < cands.Length; ci++)
+                {
+                    try
+                    {
+                        string cp = cands[ci];
+                        if (string.IsNullOrEmpty(cp) || !File.Exists(cp)) continue;
+                        string js = File.ReadAllText(cp);
+                        string br = JsonStr(js, "bridge");
+                        string tok = JsonStr(js, "hookToken");
+                        if (!string.IsNullOrEmpty(br) && br.StartsWith("http://127.0.0.1:", StringComparison.Ordinal))
+                            _cfgBridge = br.TrimEnd('/');
+                        if (!string.IsNullOrEmpty(tok)) _cfgToken = tok;
+                        return;
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+        }
+
+        private static string HookToken()
+        {
+            string t = Environment.GetEnvironmentVariable("OT_HOOK_TOKEN");
+            if (!string.IsNullOrEmpty(t)) return t;
+            LoadConfig();
+            return _cfgToken;
+        }
+
+        // Адрес моста: env OT_BRIDGE (ставит launch.js), иначе bridge из
+        // ot_hook_config.json, фолбэк — 37883.
         private static string BridgeBase()
         {
             string b = Environment.GetEnvironmentVariable("OT_BRIDGE");
+            if (string.IsNullOrEmpty(b))
+            {
+                LoadConfig();
+                b = _cfgBridge;
+            }
             if (string.IsNullOrEmpty(b)) b = DefaultBridge;
             return b.TrimEnd('/');
+        }
+
+        // 0.90: X-OT-Hook (токен) + X-OT-Ts/X-OT-Nonce на всех запросах.
+        private static void AddHookHeaders(HttpWebRequest req, bool isPost)
+        {
+            string tok = HookToken();
+            if (!string.IsNullOrEmpty(tok)) req.Headers["X-OT-Hook"] = tok;
+            req.Headers["X-OT-Ts"] = UnixNow().ToString(CultureInfo.InvariantCulture);
+            req.Headers["X-OT-Nonce"] = Guid.NewGuid().ToString("N");
         }
 
         // ==== Автозапуск моста (прямой запуск exe, без программы) ====
@@ -1083,11 +1350,18 @@ namespace OpenTranslator
         {
             try
             {
+                LoadConfig();
                 if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("OT_BRIDGE"))) return;
                 if (BridgePingOk()) return;
                 string d2 = "";
                 try { d2 = AppDomain.CurrentDomain.BaseDirectory ?? ""; } catch { }
                 string d1 = "";
+                try
+                {
+                    string loc = Assembly.GetExecutingAssembly().Location;
+                    if (!string.IsNullOrEmpty(loc)) d1 = Path.GetDirectoryName(loc) ?? "";
+                }
+                catch { d1 = ""; }
                 string[] cands = new string[] {
                     Path.Combine(d1, "ot_hook_config.json"),
                     Path.Combine(d2, "BepInEx", "plugins", "ot_hook_config.json"),
@@ -1145,7 +1419,9 @@ namespace OpenTranslator
         {
             try
             {
-                System.Net.WebRequest req = System.Net.WebRequest.Create(BridgeBase() + "/api/hook/ping");
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(BridgeBase() + "/api/hook/ping?version=" + HookProtocolVersion);
+                req.Method = "GET";
+                AddHookHeaders(req, false);
                 req.Timeout = 2000;
                 using (System.Net.WebResponse resp = req.GetResponse()) { return resp != null; }
             }
@@ -1209,7 +1485,7 @@ namespace OpenTranslator
             {
                 string body = "{\"exe\":\"" + Escape(GameExe()) + "\",\"info\":{" +
                     "\"plugin\":\"OpenTranslator Hook\"," +
-                    "\"version\":\"" + Escape(Version()) + "\"," +
+                    "\"version\":\"" + HookProtocolVersion + "\"," +
                     "\"engine\":\"unity_il2cpp\"," +
                     "\"t\":" + UnixNow() + "}}";
                 HttpPost(BridgeBase() + "/api/hook/hello", body, 2000);
@@ -1223,6 +1499,7 @@ namespace OpenTranslator
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
             req.Method = "POST";
             req.ContentType = "application/json";
+            AddHookHeaders(req, true);
             req.Timeout = timeoutMs;
             req.ReadWriteTimeout = timeoutMs;
             byte[] data = Encoding.UTF8.GetBytes(body);

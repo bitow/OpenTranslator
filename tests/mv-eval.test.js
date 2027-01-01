@@ -163,7 +163,7 @@ app.server.on('listening', async () => {
     const exe = 'C:/Games/DemoGame/Game.exe';
     const exeWin = 'C:\\Games\\DemoGame\\Game.exe';
     const code = '$gameVariables.setValue(1, 777); return $gameVariables.value(1)';
-    const ev = await req(port, 'POST', '/api/mv/eval', { gameExe: exeWin, code });
+    const ev = await req(port, 'POST', '/api/mv/eval', { confirm: true,  gameExe: exeWin, code });
     assert.strictEqual(ev.code, 200);
     assert.strictEqual(ev.json.ok, true);
     assert.ok(ev.json.id, 'id выдан');
@@ -198,7 +198,7 @@ app.server.on('listening', async () => {
     assert.strictEqual(got.json.result, 777);
 
     // Ошибка выполнения.
-    const evErr = await req(port, 'POST', '/api/mv/eval', { gameExe: exeWin, code: 'throw new Error("boom")' });
+    const evErr = await req(port, 'POST', '/api/mv/eval', { confirm: true,  gameExe: exeWin, code: 'throw new Error("boom")' });
     const idErr = evErr.json.id;
     await req(port, 'GET', '/api/game/commands?gameExe=' + encodeURIComponent(exeWin));
     await req(port, 'POST', '/api/game/commands/result', { id: idErr, ok: false, error: 'Error: boom', gameExe: exeWin });
@@ -210,7 +210,7 @@ app.server.on('listening', async () => {
     // Лимит поднят под снимки читов (server/cheatmv.js/cheatrgss.js) — берём из модуля,
     // чтобы тест не зависел от конкретного числа.
     const maxLen = evalMvLib.DEFAULTS.maxResultLen;
-    const evBig = await req(port, 'POST', '/api/mv/eval', { gameExe: exeWin, code: '"длинный"' });
+    const evBig = await req(port, 'POST', '/api/mv/eval', { confirm: true,  gameExe: exeWin, code: '"длинный"' });
     const idBig = evBig.json.id;
     await req(port, 'GET', '/api/game/commands?gameExe=' + encodeURIComponent(exeWin));
     await req(port, 'POST', '/api/game/commands/result', { id: idBig, ok: true, result: 'a'.repeat(maxLen + 1000) });
@@ -219,10 +219,10 @@ app.server.on('listening', async () => {
     assert.ok(gotBig.json.result.endsWith('…'), 'маркер обрезки');
 
     // Валидация.
-    assert.strictEqual((await req(port, 'POST', '/api/mv/eval', { code: '1' })).code, 400, 'нужен gameExe');
-    assert.strictEqual((await req(port, 'POST', '/api/mv/eval', { gameExe: exeWin })).code, 400, 'нужен code');
-    assert.strictEqual((await req(port, 'POST', '/api/mv/eval', { gameExe: exeWin, code: '   ' })).code, 400, 'пустой code');
-    assert.strictEqual((await req(port, 'POST', '/api/mv/eval', { gameExe: exeWin, code: 'x'.repeat(evalMvLib.DEFAULTS.maxCodeLen + 1) })).code, 400, 'слишком длинный code');
+    assert.strictEqual((await req(port, 'POST', '/api/mv/eval', { confirm: true,  code: '1' })).code, 400, 'нужен gameExe');
+    assert.strictEqual((await req(port, 'POST', '/api/mv/eval', { confirm: true,  gameExe: exeWin })).code, 400, 'нужен code');
+    assert.strictEqual((await req(port, 'POST', '/api/mv/eval', { confirm: true,  gameExe: exeWin, code: '   ' })).code, 400, 'пустой code');
+    assert.strictEqual((await req(port, 'POST', '/api/mv/eval', { confirm: true,  gameExe: exeWin, code: 'x'.repeat(evalMvLib.DEFAULTS.maxCodeLen + 1) })).code, 400, 'слишком длинный code');
     assert.strictEqual((await req(port, 'POST', '/api/game/commands/result', {})).code, 400, 'нужен id результата');
     const noId = await req(port, 'GET', '/api/mv/result?id=' + encodeURIComponent('нет-такого'));
     assert.strictEqual(noId.code, 404, 'неизвестный id — 404');

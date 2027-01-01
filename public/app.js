@@ -202,8 +202,47 @@ function libEmpty(show) {
   if (tb) tb.style.display = show ? 'none' : '';
 }
 
+// 0.90 (F-07): тайм-аут запросов и внешняя отмена (opts.signal).
+// Раньше fetch мог висеть вечно (зависший мост/сервер). По умолчанию 25 с;
+// opts.timeout переопределяет, opts.signal позволяет отменить серию
+// (ccLoadState/ccHistLoad/ccLoadEventInfo/ccEnsureMapView).
+const API_TIMEOUT_MS = 25000;
 async function api(path, opts) {
-  const res = await fetch(path, opts);
+  const o = Object.assign({}, opts || {});
+  const timeout = Number(o.timeout) > 0 ? Number(o.timeout) : API_TIMEOUT_MS;
+  const ext = o.signal || null;
+  let ctl = null, timer = null, onExtAbort = null;
+  if (typeof AbortController !== 'undefined') {
+    ctl = new AbortController();
+    o.signal = ctl.signal;
+    if (ext) {
+      if (ext.aborted) { try { ctl.abort(); } catch (e) { /* noop */ } }
+      else {
+        onExtAbort = () => { try { ctl.abort(); } catch (e) { /* noop */ } };
+        try { ext.addEventListener('abort', onExtAbort); } catch (e) { /* нет addEventListener */ }
+      }
+    }
+    timer = setTimeout(() => { try { ctl.abort(); } catch (e) { /* noop */ } }, timeout);
+  } else if (ext) {
+    o.signal = ext;
+  }
+  let res;
+  try {
+    res = await fetch(path, o);
+  } catch (e) {
+    const wasAborted = !!(ctl && ctl.signal && ctl.signal.aborted) || (e && e.name === 'AbortError');
+    if (wasAborted) {
+      const extAborted = !!(ext && ext.aborted);
+      const err = new Error(extAborted ? 'запрос отменён' : ('тайм-аут запроса (' + Math.round(timeout / 1000) + ' с)'));
+      err.aborted = true;
+      err.timeout = !extAborted;
+      throw err;
+    }
+    throw e;
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (ext && onExtAbort) { try { ext.removeEventListener('abort', onExtAbort); } catch (e) { /* noop */ } }
+  }
   if (!res.ok) {
     // не теряем текст ошибки сервера ({error:"…"}) — он
     // показывается пользователю в тостах и логах карточек.
@@ -1651,7 +1690,7 @@ $('#trsDocFile').addEventListener('change', async ev => {
     const b64 = await fileToBase64(f);
     const r = await api('/api/trs/import', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ gameExe: game.exe, file: b64 })
+      body: JSON.stringify({ gameExe: game.exe, file: b64, confirm: true })
     });
     if (r.error) throw new Error(r.error);
     trsDocStatus('Импортировано записей: ' + r.imported + ' (кэш игры «' + game.name + '» обновлён).');
@@ -1968,7 +2007,7 @@ $('#glossaryImportFile').addEventListener('change', async ev => {
   try {
     const doc = JSON.parse(await file.text());
     const exe = selectedGame ? selectedGame.exe : '';
-    const r = await api('/api/glossary/import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gameExe: exe, data: doc }) });
+    const r = await api('/api/glossary/import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gameExe: exe, data: doc, confirm: true }) });
     glossaryMsg('Импортировано терминов: ' + r.imported + (r.skipped ? ', пропущено: ' + r.skipped : '') + '.');
     loadGlossary();
   } catch (e) { glossaryMsg('Ошибка импорта: ' + e.message, true); }
@@ -2892,7 +2931,7 @@ $('#btnCheatApply').addEventListener('click', async () => {
   try {
     const r = await api('/api/cheats/apply', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ gameExe: selectedGame.exe, preset })
+      body: JSON.stringify({ gameExe: selectedGame.exe, preset, confirm: true })
     });
     if (r.error) throw new Error(r.error);
     cheatMsg('Чит-файл записан (' + r.commands.length + ' команд). Хук игры подхватит его при запуске или в течение ~2 секунд.');
@@ -2905,7 +2944,7 @@ $('#btnCheatClear').addEventListener('click', async () => {
   try {
     await api('/api/cheats/clear', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ gameExe: selectedGame.exe })
+      body: JSON.stringify({ gameExe: selectedGame.exe, confirm: true })
     });
     cheatMsg('Чит-файл удалён — хук перестанет применять команды.');
   } catch (e) { cheatMsg('Ошибка: ' + e.message, true); }
@@ -3035,7 +3074,7 @@ async function mvEvalRun(code, label) {
   try {
     const r = await api('/api/mv/eval', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ gameExe: exe, code: code })
+      body: JSON.stringify({ gameExe: exe, code: code, confirm: true })
     });
     if (r.error) throw new Error(r.error);
     id = r.id;
@@ -3164,7 +3203,7 @@ async function rvCmd(name, payload, label) {
   try {
     const r = await api('/api/renpy/vars/set', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(Object.assign({ gameExe: selectedGame.exe, name: name }, payload))
+      body: JSON.stringify(Object.assign({ gameExe: selectedGame.exe, name: name, confirm: true }, payload))
     });
     if (r.error) throw new Error(r.error);
     rvPending[r.id] = label;
@@ -3955,7 +3994,7 @@ async function collApply() {
   try {
     const r = await api('/api/collections/apply', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: collCurrentId, gameExe: game.exe })
+      body: JSON.stringify({ id: collCurrentId, gameExe: game.exe, confirm: true })
     });
     if (!r || !r.ok) throw new Error((r && r.error) || 'ошибка применения');
     collLog('Применено «' + collCurrentId + '» (' + r.type + ') к «' + game.name + '»: применено ' +
@@ -4225,7 +4264,7 @@ async function fmSave() {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         gameExe: FM.gameExe, file: FM.file, content: $('#fmContent').value,
-        encoding: FM.encoding === 'utf-16le' ? 'utf16le' : 'utf8'
+        encoding: FM.encoding === 'utf-16le' ? 'utf16le' : 'utf8', confirm: true
       })
     });
     fmLog('Сохранено: ' + r.file + ' (' + fmtSize(r.size) + ')' +
@@ -4244,7 +4283,7 @@ async function fmRename() {
   try {
     const r = await fmCall('/api/fm/rename', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ gameExe: FM.gameExe, from: FM.file, to: to })
+      body: JSON.stringify({ gameExe: FM.gameExe, from: FM.file, to: to, confirm: true })
     });
     fmLog('Переименовано: ' + r.from + ' → ' + r.to);
     fmResetView();
@@ -4259,7 +4298,7 @@ async function fmMkdir() {
   try {
     const r = await fmCall('/api/fm/mkdir', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ gameExe: FM.gameExe, dir: dir })
+      body: JSON.stringify({ gameExe: FM.gameExe, dir: dir, confirm: true })
     });
     fmLog('Папка: ' + r.dir + (r.created ? ' — создана' : ' — уже была'));
     await fmLoad(FM.dir);
@@ -4272,7 +4311,7 @@ async function fmDelete() {
   try {
     const r = await fmCall('/api/fm/delete', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ gameExe: FM.gameExe, file: FM.file })
+      body: JSON.stringify({ gameExe: FM.gameExe, file: FM.file, confirm: true })
     });
     fmLog('Удалено: ' + r.file + ' → ' + r.trashedTo);
     fmResetView();
@@ -4432,7 +4471,7 @@ async function fmCopy() {
   try {
     const r = await fmCall('/api/fm/copy', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ gameExe: FM.gameExe, from: FM.file, to: to.trim() })
+      body: JSON.stringify({ gameExe: FM.gameExe, from: FM.file, to: to.trim(), confirm: true })
     });
     fmLog('Скопировано: ' + r.from + ' → ' + r.to + ' (' + fmtSize(r.size) + ')');
     await fmLoad(FM.dir);
@@ -4445,7 +4484,7 @@ async function fmRestoreBackup(file) {
   try {
     const r = await fmCall('/api/fm/restore-backup', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ gameExe: FM.gameExe, file: f })
+      body: JSON.stringify({ gameExe: FM.gameExe, file: f, confirm: true })
     });
     fmLog('Восстановлено из .otbak: ' + r.file + ' (' + fmtSize(r.size) + ')');
     if (FM.file === f) { await fmOpen(f); } else { await fmLoad(FM.dir); }
@@ -4457,7 +4496,7 @@ async function fmRestoreTrash(name) {
   try {
     const r = await fmCall('/api/fm/restore-trash', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ gameExe: FM.gameExe, file: name })
+      body: JSON.stringify({ gameExe: FM.gameExe, file: name, confirm: true })
     });
     fmLog('Восстановлено из корзины: ' + r.restoredTo);
     await fmLoad(FM.dir);
@@ -5017,10 +5056,34 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     presets: { list: [], loaded: false, msg: '', edit: '' },
     favOnly: false, fav: new Set(), favKey: '',
     mapView: null, mapViewKey: '', cellPick: null,
-    pending: false, ptrAt: 0
+    pending: false, ptrAt: 0,
+    // 0.90: seq-гард загрузки события (F-08), лимиты строк по вкладкам (F-02),
+    // время последнего ввода (F-01) и кэш id→имя для сканера (F-12).
+    evSeq: 0, limit: {}, inputAt: 0, scanIdx: null
   };
   let stateBusy = false;
   let liveBusy = false;
+  // 0.90 (F-07): AbortController'ы по ключам серий запросов + счётчики.
+  const ccAborts = {};
+  let stateSeq = 0;
+  let liveSeq = 0;
+  let histLoadSeq = 0;
+  function ccAbortNew(key) {
+    const prev = ccAborts[key];
+    if (prev && typeof prev.abort === 'function') { try { prev.abort(); } catch (e) { /* noop */ } }
+    const c = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    ccAborts[key] = c;
+    return c;
+  }
+  function ccAbortKey(key) {
+    const prev = ccAborts[key];
+    if (prev && typeof prev.abort === 'function') { try { prev.abort(); } catch (e) { /* noop */ } }
+    ccAborts[key] = null;
+  }
+  // Отмена серии (AbortController/внешний signal) — тихо игнорируем;
+  // тайм-аут (e.timeout) — это ошибка, её показываем пользователю.
+  function ccIsAbort(e) { return !!(e && e.aborted && !e.timeout); }
+  function ccSig(ctl) { return ctl ? { signal: ctl.signal } : undefined; }
 
   // --- мелкие утилиты ---
   function qv(sel) { const e = $(sel); return e ? e.value : ''; }
@@ -5092,6 +5155,32 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     if (shown < total) return shown + ' / ' + total;
     return 'записей: ' + total;
   }
+  // 0.90 (F-02): пагинация CC-списков. Базовый лимит — CC_MAX_ROWS, кнопка
+  // «Показать ещё» поднимает его шагами по вкладке (фильтр S.q сохраняется).
+  const CC_PAGE_ROWS = 300;
+  function ccLimit(tab) {
+    const n = Number(S.limit && S.limit[tab]);
+    return (isFinite(n) && n > CC_MAX_ROWS) ? Math.min(20000, Math.floor(n)) : CC_MAX_ROWS;
+  }
+  function ccPageSlice(list, lim) {
+    if (!lim || lim <= CC_MAX_ROWS) return list.slice(0, CC_MAX_ROWS);
+    return list.slice(0, lim);
+  }
+  function ccMoreBtn(tab, total) {
+    const lim = ccLimit(tab);
+    if (!total || total <= lim) return '';
+    const add = Math.min(CC_PAGE_ROWS, total - lim);
+    return '<button type="button" class="btn small secondary" data-cc="show-more" data-tab="' + esc(tab) + '">' +
+      esc(tr('Показать ещё')) + ' (+' + add + ')</button>';
+  }
+  function ccMoreRow(tab, total) {
+    const btn = ccMoreBtn(tab, total);
+    return '<div class="actions cc-more-row">' + btn + '</div>';
+  }
+  function ccSetMore(tab, total) {
+    const el = $('#ccMore');
+    if (el) el.innerHTML = ccMoreBtn(tab, total);
+  }
   // : избранное (★) — localStorage по игре («ot.cc.fav.<exe>»).
   // Хранятся только ключи отображения (kind:id); данные игры не меняются.
   function ccFavLoad() {
@@ -5121,17 +5210,23 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     return '<label class="inline" title="' + esc(tr('Только избранное')) + '"><input type="checkbox" data-cc="fav-only"' + (S.favOnly ? ' checked' : '') + '> ★</label>';
   }
   // --- 0.87: переменные — фильтр по типу значения и пакетное редактирование ---
-  // Тип значения: строка → str, null/undefined → empty, иначе число (num).
+  // 0.90 (F-04): тип значения: строка → str, null/undefined → empty,
+  // true/false → bool, объект/массив → json, иначе число (num).
   function ccVarTypeName(v) {
     const val = v ? v.v : undefined;
     if (typeof val === 'string') return 'str';
     if (val === null || val === undefined) return 'empty';
+    if (typeof val === 'boolean') return 'bool';
+    if (typeof val === 'object') return 'json';
     return 'num';
   }
   function ccVarTypeOk(v) {
     const t = String(S.varType || 'all');
     if (!t || t === 'all') return true;
-    return ccVarTypeName(v) === t;
+    const vt = ccVarTypeName(v);
+    // «Объекты/JSON» — объекты, массивы и булевы (числами не являются).
+    if (t === 'json') return vt === 'json' || vt === 'bool';
+    return vt === t;
   }
   function ccVarVisible() {
     const arr = (S.snap && S.snap.variables) || [];
@@ -5149,16 +5244,21 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     if (!S.varSel) S.varSel = new Set();
     // 0.87-фикс (аудит): выбирались ВСЕ видимые, включая строки за пределами
     // CC_MAX_ROWS, которых пользователь не видит, — теперь только показанные.
-    for (const v of ccVarVisible().slice(0, CC_MAX_ROWS)) S.varSel.add(String(v.id));
+    for (const v of ccPageSlice(ccVarVisible(), ccLimit('variables'))) S.varSel.add(String(v.id));
     ccRenderBody(true);
   }
   // Пачки по 4 действия: не лавина запросов к /api/cheat/act.
-  async function ccBatchRun(items, fn) {
+  // 0.90 (F-05): игра фиксируется на старте пакета; при смене S.exe остаток
+  // прерывается, чтобы не писать в другую игру.
+  async function ccBatchRun(items, fn, opts) {
+    const exe = String((opts && opts.exe) || S.exe || '');
     const out = [];
     for (let i = 0; i < items.length; i += 4) {
+      if (S.exe !== exe) break;
       const chunk = items.slice(i, i + 4);
       const rs = await Promise.all(chunk.map(x => fn(x)));
       for (const r of rs) out.push(r);
+      if (S.exe !== exe) break;
     }
     return out;
   }
@@ -5170,6 +5270,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     }
     S.tab = 'inspect';
     S.pending = false;
+    ccTabSave();
     ccRenderTabs();
     ccRenderBody(true);
     try { window.OTInspector.select(type, Number(id)); }
@@ -5178,8 +5279,12 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
   // Пакетное изменение выбранных переменных: mode 'set' | 'gain'.
   async function ccVarBatchApply(mode) {
     if (!S.exe || !S.snap) return;
+    // 0.90 (F-05): фиксируем игру и снимок на старте пакета — смена игры
+    // в селекте посреди операции не должна писать в чужую игру.
+    const exe = S.exe;
+    const snap = S.snap;
     const selIds = S.varSel || new Set();
-    const arr = (S.snap.variables || []);
+    const arr = (snap.variables || []);
     const targets = arr.filter(v => selIds.has(String(v.id)));
     if (!targets.length) { toast('Выберите переменные.', 'bad'); return; }
     const valInp = $('#ccVarBatchVal');
@@ -5197,13 +5302,17 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     const plan = [];
     let skipped = 0, invalid = 0;
     for (const v of targets) {
+      const vt = ccVarTypeName(v);
       if (mode === 'gain') {
-        // Строковые переменные «Прибавить» не умеет (только числа).
-        if (typeof v.v === 'string') { skipped++; continue; }
+        // Строковые/объектные/bool-переменные «Прибавить» не умеет (только числа).
+        if (vt === 'str' || vt === 'json' || vt === 'bool') { skipped++; continue; }
         const cur = (typeof v.v === 'number' && isFinite(v.v)) ? v.v : 0;
         plan.push({ v: v, nv: cur + delta });
-      } else if (typeof v.v === 'string') {
+      } else if (vt === 'str') {
         plan.push({ v: v, nv: String(rawVal) });
+      } else if (vt === 'json' || vt === 'bool') {
+        // 0.90 (F-04): объекты/bool не затираем числом — правятся в инспекторе.
+        skipped++;
       } else {
         if (isNaN(valueNum)) { invalid++; continue; }
         plan.push({ v: v, nv: valueNum });
@@ -5227,8 +5336,9 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     }
     // «Прибавить»: отдельного act var.gain у сервера нет — как и кнопки
     // ±1/±10, считаем новое значение и шлём штатный var.set.
-    const results = await ccBatchRun(plan, (p) => ccAct('var.set', { id: Number(p.v.id), v: p.nv }, { silent: true }));
-    let applied = 0, failed = invalid;
+    const results = await ccBatchRun(plan, (p) => ccAct('var.set', { id: Number(p.v.id), v: p.nv }, { silent: true, exe: exe }), { exe: exe });
+    if (S.exe !== exe) { toast(tr('Игра переключена — пакет прерван.'), 'bad'); return; }
+    let applied = 0, failed = invalid + (plan.length - results.length);
     for (const r of results) { if (r && r.ok) applied++; else failed++; }
     S.hist.loaded = false;
     await ccLoadState();
@@ -5317,6 +5427,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
           S.q.loc = String(orig == null ? '' : orig);
           S.tab = 'loc';
           S.pending = false;
+          ccTabSave();
           ccRenderTabs();
           ccRenderBody(true);
           const inp = $('#ccSearch');
@@ -5361,28 +5472,50 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     ccRenderTabs();
   }
 
+  // 0.90 (F-18): активная подвкладка запоминается в sessionStorage (ot.cc.tab.<kind>).
+  function ccTabKey(kind) { return 'ot.cc.tab.' + String(kind || 'mv'); }
+  function ccTabLoad(kind) {
+    try { return String(sessionStorage.getItem(ccTabKey(kind)) || ''); } catch (e) { return ''; }
+  }
+  function ccTabSave() {
+    try { sessionStorage.setItem(ccTabKey(ccKind()), String(S.tab)); } catch (e) { /* нет sessionStorage */ }
+  }
+
   function ccRenderTabs() {
     const tabs = (S.games.length && ccKind() !== 'other') ? ccTabs() : [];
     if (!tabs.length) { tabsEl.hidden = true; tabsEl.innerHTML = ''; return; }
     tabsEl.hidden = false;
     let h = '';
     for (const t of tabs) {
-      h += '<button type="button" role="tab" class="cc-tab' + (t[0] === S.tab ? ' active' : '') + '" data-cc-tab="' + t[0] + '">' + esc(t[1]) + '</button>';
+      const active = t[0] === S.tab;
+      h += '<button type="button" role="tab" id="ccTab-' + t[0] + '" class="cc-tab' + (active ? ' active' : '') + '"' +
+        ' data-cc-tab="' + t[0] + '" aria-selected="' + (active ? 'true' : 'false') + '" aria-controls="ccBody"' +
+        ' tabindex="' + (active ? '0' : '-1') + '">' + esc(t[1]) + '</button>';
     }
     tabsEl.innerHTML = h;
+    // body — панель активной вкладки (role=tabpanel + связь с активным табом).
+    try {
+      body.setAttribute('role', 'tabpanel');
+      body.setAttribute('aria-labelledby', 'ccTab-' + String(S.tab));
+    } catch (e) { /* noop */ }
   }
 
   // --- рендер: тело активной подвкладки ---
   function ccCanRerender() {
     const a = document.activeElement;
-    if (!a || !body.contains(a)) return true;
-    if (a.tagName === 'TEXTAREA') return !!(a.readOnly || a.disabled);
-    if (a.tagName === 'INPUT') {
-      if (a.readOnly || a.disabled) return true;
-      return !/^(text|number|search|password|email|url|tel)$/i.test(String(a.type || 'text'));
+    if (a && body.contains(a)) {
+      if (a.tagName === 'TEXTAREA') return !!(a.readOnly || a.disabled);
+      if (a.tagName === 'INPUT') {
+        if (a.readOnly || a.disabled) return true;
+        if (/^(text|number|search|password|email|url|tel)$/i.test(String(a.type || 'text'))) return false;
+      } else if (a.tagName === 'SELECT') {
+        // Открытый список выбора: перерисовка DOM свернула бы его — ждём blur.
+        return false;
+      }
     }
-    // Открытый список выбора: перерисовка DOM свернула бы его — ждём blur.
-    if (a.tagName === 'SELECT') return false;
+    // 0.90 (F-01): идёт ввод (только что набирали в поле) — не перестраиваем
+    // DOM, чтобы не потерять набранное, даже если фокус уже ушёл с поля.
+    if (S.inputAt && Date.now() - S.inputAt < 600) return false;
     return true;
   }
 
@@ -5398,7 +5531,13 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
       return;
     }
     const tabs = ccTabs();
-    if (!tabs.some(t => t[0] === S.tab)) S.tab = 'mcenter';
+    if (!tabs.some(t => t[0] === S.tab)) {
+      // 0.90 (F-18): при первом открытии/смене движка — восстановить активную
+      // подвкладку из sessionStorage (если она есть в этом движке).
+      const saved = ccTabLoad(ccKind());
+      const nextTab = (saved && tabs.some(t => t[0] === saved)) ? saved : 'mcenter';
+      if (nextTab !== S.tab) { S.tab = nextTab; ccRenderTabs(); }
+    }
     let html = '';
     switch (S.tab) {
       case 'mcenter': html = ccMcHtml(); break;
@@ -5426,11 +5565,23 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
       const dets = body.querySelectorAll('details');
       if (dets.length) detOpen = Array.prototype.map.call(dets, d => d.open);
     } catch (e) { detOpen = null; }
+    // 0.90 (F-01): сохраняем прокрутку списка .cc-list между перерисовками.
+    let listScroll = null;
+    try {
+      const list0 = body.querySelector('.cc-list');
+      if (list0) listScroll = list0.scrollTop;
+    } catch (e) { listScroll = null; }
     body.innerHTML = html;
     if (detOpen) {
       try {
         const dets2 = body.querySelectorAll('details');
         for (let i = 0; i < dets2.length && i < detOpen.length; i++) if (detOpen[i] && !dets2[i].open) dets2[i].open = true;
+      } catch (e) { /* noop */ }
+    }
+    if (listScroll != null) {
+      try {
+        const list1 = body.querySelector('.cc-list');
+        if (list1) list1.scrollTop = listScroll;
       } catch (e) { /* noop */ }
     }
     if (S.tab === 'dataedit') { const ta = $('#ccDocJson'); if (ta) ta.value = S.doc.text || ''; }
@@ -5445,33 +5596,22 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
   // --- : вкладка «Локализация» — правка подписей, экспорт/импорт ---
   // Оригинальные имена и ID не изменяются: правится только отображение
   // (data/varloc/<sha1>.json). Ручная правка важнее словаря и автоперевода.
-  function ccLocHtml() {
-    const lang = OTLoc.uiLang();
+  // 0.90 (F-11): фильтр/строки таблицы локализации вынесены отдельно —
+  // поиск обновляет только <tbody> и счётчик, не пересоздавая input (курсор
+  // больше не прыгает в конец) и не теряя прокрутку/правку.
+  function ccLocFiltered() {
     const rows = ccLocNames();
     const q = (S.q.loc || '').trim().toLowerCase();
     const kindF = S.q.locKind || '';
-    const kinds = [];
-    for (const r of rows) if (r.kind && kinds.indexOf(r.kind) < 0) kinds.push(r.kind);
     const list = rows.filter(r => (!kindF || r.kind === kindF) && (!q || r.name.toLowerCase().indexOf(q) >= 0 ||
       OTLoc.label(r.name).toLowerCase().indexOf(q) >= 0 || r.kindLabel.toLowerCase().indexOf(q) >= 0));
-    let h = '<p class="hint">Названия переменных, переключателей, предметов и т.п. показываются на языке ' +
-      'интерфейса. Оригинальные имена, ID и значения не меняются — локализация хранится отдельно и ' +
-      'используется только для отображения. Ручная правка имеет приоритет над словарём и машинным переводом.</p>';
-    h += '<div class="inline-form">' +
-      '<button type="button" class="btn small" data-cc="loc-tr" title="Перевести до 8 неизвестных слов через движок перевода">Перевести через движок</button>' +
-      '<button type="button" class="btn small secondary" data-cc="loc-export">Экспорт</button>' +
-      '<button type="button" class="btn small secondary" data-cc="loc-import">Импорт</button>' +
-      '<span class="hint">' + esc(S.loc && S.loc.msg ? S.loc.msg : '') + '</span>' +
-      '</div>';
-    h += '<input type="file" id="ccLocFile" accept=".json,application/json" hidden>';
-    h += '<div class="search-row"><input type="text" id="ccSearch" placeholder="Поиск по оригиналу или переводу…" value="' + esc(S.q.loc || '') + '">' +
-      '<select id="ccLocKind" data-cc="loc-kind" title="Фильтр по типу сущности"><option value="">Все типы</option>' +
-      kinds.map(k => '<option value="' + esc(k) + '"' + (kindF === k ? ' selected' : '') + '>' + esc((ccLocKindRu()[k] || k)) + '</option>').join('') +
-      '</select>' +
-      '<span class="hint" id="ccCount">' + esc(ccCountLabel(rows.length, Math.min(list.length, CC_MAX_ROWS))) + '</span></div>';
+    return { rows: rows, list: list };
+  }
+  function ccLocBodyHtml(list) {
+    if (!list.length) return '<tr><td colspan="5" class="hint">Нет имён для локализации (откройте снимок игры).</td></tr>';
+    const kindRu = ccLocKindRu();
     let body = '';
-    if (!list.length) body = '<tr><td colspan="5" class="hint">Нет имён для локализации (откройте снимок игры).</td></tr>';
-    for (const r of list.slice(0, CC_MAX_ROWS)) {
+    for (const r of ccPageSlice(list, ccLimit('loc'))) {
       const e = OTLoc.entry(r.name);
       const lbl = e && e.label ? e.label : '';
       const src = !e || !e.label ? 'оригинал' : (e.src === 'user' ? 'пользователь' : (e.src === 'auto' ? 'движок' : 'словарь'));
@@ -5492,27 +5632,66 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
             '<button type="button" class="btn small secondary" data-cc="loc-reset" data-orig="' + esc(r.name) + '" title="Вернуть оригинальное название">Сброс</button>') +
         '</td></tr>';
     }
-    h += '<div class="table-wrap scroll-320"><table class="grid"><thead><tr><th>Оригинал</th><th>Отображение</th><th>Источник</th><th>Правка</th><th></th></tr></thead><tbody>' + body + '</tbody></table></div>';
+    return body;
+  }
+  function ccLocHtml() {
+    const kindRu = ccLocKindRu();
+    const f = ccLocFiltered();
+    const rows = f.rows, list = f.list;
+    const kindF = S.q.locKind || '';
+    const kinds = [];
+    for (const r of rows) if (r.kind && kinds.indexOf(r.kind) < 0) kinds.push(r.kind);
+    let h = '<p class="hint">Названия переменных, переключателей, предметов и т.п. показываются на языке ' +
+      'интерфейса. Оригинальные имена, ID и значения не меняются — локализация хранится отдельно и ' +
+      'используется только для отображения. Ручная правка имеет приоритет над словарём и машинным переводом.</p>';
+    h += '<div class="inline-form">' +
+      '<button type="button" class="btn small" data-cc="loc-tr" title="Перевести до 8 неизвестных слов через движок перевода">Перевести через движок</button>' +
+      '<button type="button" class="btn small secondary" data-cc="loc-export">Экспорт</button>' +
+      '<button type="button" class="btn small secondary" data-cc="loc-import">Импорт</button>' +
+      '<span class="hint">' + esc(S.loc && S.loc.msg ? S.loc.msg : '') + '</span>' +
+      '</div>';
+    h += '<input type="file" id="ccLocFile" accept=".json,application/json" hidden>';
+    h += '<div class="search-row"><input type="text" id="ccSearch" placeholder="Поиск по оригиналу или переводу…" value="' + esc(S.q.loc || '') + '">' +
+      '<select id="ccLocKind" data-cc="loc-kind" title="Фильтр по типу сущности"><option value="">Все типы</option>' +
+      kinds.map(k => '<option value="' + esc(k) + '"' + (kindF === k ? ' selected' : '') + '>' + esc((kindRu[k] || k)) + '</option>').join('') +
+      '</select>' +
+      '<span class="hint" id="ccCount">' + esc(ccCountLabel(rows.length, Math.min(list.length, ccLimit('loc')))) + '</span></div>';
+    h += '<div class="table-wrap scroll-320"><table class="grid"><thead><tr><th>Оригинал</th><th>Отображение</th><th>Источник</th><th>Правка</th><th></th></tr></thead><tbody id="ccLocTbody">' + ccLocBodyHtml(list) + '</tbody></table></div>';
+    h += '<div id="ccMore">' + ccMoreBtn('loc', list.length) + '</div>';
     return h;
   }
 
   // : подпись результата сканера на языке интерфейса (по kind+id из снимка).
-  function ccScanLabel(it) {
+  // 0.90 (F-12): один индекс id→запись на рендер (Map) вместо линейного find
+  // на каждую строку результата (было до ~1.5 млн сравнений).
+  function ccScanIndex(snap) {
+    const s = snap || S.snap || {};
+    if (S.scanIdx && S.scanIdx.snap === s) return S.scanIdx.map;
+    const map = { var: new Map(), sw: new Map(), item: new Map(), weapon: new Map(), armor: new Map(), actor: new Map() };
+    const fill = (arr, m) => { for (const x of (arr || [])) if (x && x.id != null) m.set(Number(x.id), x); };
+    fill(s.variables, map.var); fill(s.switches, map.sw);
+    fill(s.items, map.item); fill(s.weapons, map.weapon); fill(s.armors, map.armor);
+    fill(s.actors, map.actor);
+    S.scanIdx = { snap: s, map: map };
+    return map;
+  }
+  function ccScanLabel(it, idx) {
     const snap = S.snap || {};
     const id = Number(it && it.id);
     const k = String((it && it.k) || '');
-    const find = (arr) => { for (const x of (arr || [])) { if (Number(x.id) === id) return x; } return null; };
+    const im = idx || ccScanIndex(snap);
+    const find = (key) => { const m = im && im[key]; return m ? (m.get(id) || null) : null; };
     let name = '';
-    if (k === 'var') { const x = find(snap.variables); if (x) name = x.name; if (name) return OTLoc.label(name); return tr('Переменная') + ' ' + id; }
-    if (k === 'sw') { const x = find(snap.switches); if (x) name = x.name; if (name) return OTLoc.label(name); return tr('Переключатель') + ' ' + id; }
-    if (k === 'item') { const x = find(snap.items); if (x && x.name) return OTLoc.label(x.name) + ' ×'; return tr('Предмет') + ' ' + id; }
-    if (k === 'weapon') { const x = find(snap.weapons); if (x && x.name) return OTLoc.label(x.name) + ' ×'; return tr('Оружие') + ' ' + id; }
-    if (k === 'armor') { const x = find(snap.armors); if (x && x.name) return OTLoc.label(x.name) + ' ×'; return tr('Броня') + ' ' + id; }
+    if (k === 'var') { const x = find('var'); if (x) name = x.name; if (name) return OTLoc.label(name); return tr('Переменная') + ' ' + id; }
+    if (k === 'sw') { const x = find('sw'); if (x) name = x.name; if (name) return OTLoc.label(name); return tr('Переключатель') + ' ' + id; }
+    if (k === 'item') { const x = find('item'); if (x && x.name) return OTLoc.label(x.name) + ' ×'; return tr('Предмет') + ' ' + id; }
+    if (k === 'weapon') { const x = find('weapon'); if (x && x.name) return OTLoc.label(x.name) + ' ×'; return tr('Оружие') + ' ' + id; }
+    if (k === 'armor') { const x = find('armor'); if (x && x.name) return OTLoc.label(x.name) + ' ×'; return tr('Броня') + ' ' + id; }
     if (k === 'gold') return tr('Золото');
     if (k === 'px') return tr('Игрок X');
     if (k === 'py') return tr('Игрок Y');
     if (k.indexOf('actor_') === 0) {
-      const a = find(snap.actors);
+      const a = find('actor');
       const nm = a ? OTLoc.label(a.name) : (tr('Персонаж') + ' ' + id);
       const sfx = { actor_hp: 'HP', actor_mp: 'MP', actor_tp: 'TP', actor_level: tr('уровень'), actor_exp: tr('опыт') }[k] || '';
       return nm + (sfx ? ': ' + sfx : '');
@@ -5536,13 +5715,15 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     if (sc.results) {
       let rows = '';
       if (!sc.results.length) rows = '<tr><td colspan="3" class="hint">Ничего не найдено.</td></tr>';
-      for (const it of sc.results.slice(0, CC_MAX_ROWS)) {
+      const scanIdx = ccScanIndex(S.snap || {});
+      for (const it of ccPageSlice(sc.results, ccLimit('scanner'))) {
         const locked = locks.some(l => l.k === it.k && Number(l.id) === Number(it.id));
         const vv = (typeof it.v === 'string') ? it.v : JSON.stringify(it.v);
         rows += '<tr><td><label class="check"><input type="checkbox" data-cc="scan-lock" data-k="' + esc(it.k) + '" data-id="' + esc(it.id) + '" data-v="' + esc(vv) + '"' + (locked ? ' checked' : '') + '> Lock</label></td>' +
-          '<td>' + esc(ccScanLabel(it)) + '</td><td>' + esc(String(it.v)) + '</td></tr>';
+          '<td>' + esc(ccScanLabel(it, scanIdx)) + '</td><td>' + esc(String(it.v)) + '</td></tr>';
       }
       h += '<div class="table-wrap scroll-320"><table class="grid"><thead><tr><th>Lock</th><th>Что</th><th>Val</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+      h += ccMoreRow('scanner', sc.results.length);
     }
     return h;
   }
@@ -5557,12 +5738,17 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     return out;
   }
   async function ccScanSearch(val) {
+    const exe = S.exe;
     const sc = S.scan;
+    // 0.90 (F-07): seq-гард поиска — устаревший ответ при смене игры/новом
+    // запросе не затирает результаты.
+    const seq = (sc.seq = (sc.seq || 0) + 1);
     sc.value = String(val == null ? '' : val);
     sc.err = '';
     sc.results = null;
     ccMsg('… scan.search');
-    const r = await ccAct('scan.search', { value: sc.value }, { silent: true });
+    const r = await ccAct('scan.search', { value: sc.value }, { silent: true, exe: exe });
+    if (S.exe !== exe || sc !== S.scan || seq !== sc.seq) return;
     if (r && r.ok) {
       const res = r.result || {};
       sc.results = Array.isArray(res.matches) ? res.matches : [];
@@ -5597,8 +5783,8 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     h += '<input type="number" id="ccGoldVal" class="cc-num" value="' + esc(s.gold == null ? 0 : s.gold) + '" title="Золото (число)">';
     h += '<button type="button" class="btn small" data-cc="gold-set">Задать</button>';
     h += '<button type="button" class="btn small secondary" data-cc="gold-gain" data-n="1000">+1000</button>';
-    h += '<span class="hint">Карта:</span><b>' + esc(s.mapName || '—') + '</b>';
-    h += '<span class="hint">Время игры:</span><b>' + esc(ccPlaytime(s.playtime)) + '</b>';
+    h += '<span class="hint">Карта:</span><b id="ccMapName" title="' + esc(OTLoc.title(s.mapName || '')) + '">' + esc(OTLoc.label(s.mapName || '') || '—') + '</b>';
+    h += '<span class="hint">Время игры:</span><b id="ccPlaytime">' + esc(ccPlaytime(s.playtime)) + '</b>';
     h += '</div>';
 
     // (a) SceneManager.push / pop
@@ -5687,8 +5873,9 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
   function ccItemRows(kind, list) {
     if (!list.length) return '<div class="hint cc-pad">Ничего не найдено.</div>';
     const selId = ccItemsSelId(kind);
+    const lim = ccLimit(kind === 'item' ? 'items' : kind === 'weapon' ? 'weapons' : 'armors');
     let h = '';
-    for (const it of list.slice(0, CC_MAX_ROWS)) {
+    for (const it of ccPageSlice(list, lim)) {
       const key = kind + ':' + it.id;
       const locked = S.locks.items.has(key);
       // : Lock предметов — только kind='item' (у оружия/брони лок писал в
@@ -5729,8 +5916,9 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     const q = S.q[tab] || '';
     const list = ccFavFilter(kind, ccFilterArr(arr, q));
     const selId = ccItemsSelId(kind);
-    let h = '<div class="search-row"><input type="text" id="ccSearch" placeholder="Поиск по названию или id…" value="' + esc(q) + '">' + ccFavOnlyBox() + '<span class="hint" id="ccCount">' + esc(ccCountLabel(arr.length, Math.min(list.length, CC_MAX_ROWS))) + '</span></div>';
+    let h = '<div class="search-row"><input type="text" id="ccSearch" placeholder="Поиск по названию или id…" value="' + esc(q) + '">' + ccFavOnlyBox() + '<span class="hint" id="ccCount">' + esc(ccCountLabel(arr.length, Math.min(list.length, ccLimit(tab)))) + '</span></div>';
     h += '<div class="cc-panes"><div class="cc-list" id="ccList">' + ccItemRows(kind, list) + '</div>' + ccItemSideHtml(kind, selId) + '</div>';
+    h += '<div id="ccMore">' + ccMoreBtn(tab, list.length) + '</div>';
     return h;
   }
 
@@ -5738,7 +5926,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
   function ccSwitchRows(list) {
     if (!list.length) return '<tr><td colspan="4" class="hint">Ничего не найдено.</td></tr>';
     let h = '';
-    for (const sw of list.slice(0, CC_MAX_ROWS)) {
+    for (const sw of ccPageSlice(list, ccLimit('switches'))) {
       h += '<tr><td><input type="checkbox" data-cc="sw-toggle" data-id="' + esc(sw.id) + '"' + (sw.v ? ' checked' : '') + '></td>' +
         '<td title="' + esc(ccNmTitle(sw.name)) + '">' + esc(sw.id) + ': ' + esc(ccNm(sw.name)) + '</td>' +
         '<td>' + (sw.v ? 'вкл' : 'выкл') + '</td><td>' + ccFavBtn('sw:' + sw.id) +
@@ -5750,34 +5938,54 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     const arr = (S.snap && S.snap.switches) || [];
     const q = S.q.switches || '';
     const list = ccFavFilter('sw', ccFilterArr(arr, q));
-    let h = '<div class="search-row"><input type="text" id="ccSearch" placeholder="Поиск по номеру или имени…" value="' + esc(q) + '">' + ccFavOnlyBox() + '<span class="hint" id="ccCount">' + esc(ccCountLabel(arr.length, Math.min(list.length, CC_MAX_ROWS))) + '</span></div>';
+    let h = '<div class="search-row"><input type="text" id="ccSearch" placeholder="Поиск по номеру или имени…" value="' + esc(q) + '">' + ccFavOnlyBox() + '<span class="hint" id="ccCount">' + esc(ccCountLabel(arr.length, Math.min(list.length, ccLimit('switches')))) + '</span></div>';
     h += '<div class="actions">' +
       '<button type="button" class="btn small secondary" data-cc="locks-save" data-kind="switches" title="Запомнить включённые переключатели">Save Lock Status</button>' +
       '<button type="button" class="btn small secondary" data-cc="locks-load" data-kind="switches" title="Снова применить сохранённые значения"' + ccUnsupAttr('lock.apply') + '>Load Lock Status</button>' +
       '</div>';
     h += '<div class="table-wrap scroll-320"><table class="grid"><thead><tr><th></th><th>ID: имя</th><th>Значение</th><th></th></tr></thead><tbody id="ccTbody">' + ccSwitchRows(list) + '</tbody></table></div>';
+    h += '<div id="ccMore">' + ccMoreBtn('switches', list.length) + '</div>';
     return h;
   }
   function ccVarRows(list) {
     if (!list.length) return '<tr><td colspan="5" class="hint">Ничего не найдено.</td></tr>';
     let h = '';
-    for (const v of list.slice(0, CC_MAX_ROWS)) {
+    for (const v of ccPageSlice(list, ccLimit('variables'))) {
       // 0.86: тип значения сохраняем — строковая переменная правится текстом
       // (числовой input превращал строку в 0), числовая получает кнопки ±1/±10.
+      // 0.90 (F-04): объекты/массивы — JSON-предпросмотр + JSON-редактор
+      // инспектора (var.set для них запрещён), bool — select true/false.
       const isStr = typeof v.v === 'string';
+      const vtype = ccVarTypeName(v);
+      const isBool = vtype === 'bool';
+      const isJson = vtype === 'json';
+      const isNumLike = vtype === 'num' || vtype === 'empty';
       const val = (v.v == null) ? (isStr ? '' : 0) : v.v;
       const checked = S.varSel && S.varSel.has(String(v.id));
-      const steps = isStr ? '' :
+      const steps = isNumLike ?
         '<button type="button" class="btn small secondary" data-cc="var-gain" data-id="' + esc(v.id) + '" data-n="-10" title="−10">−10</button>' +
         '<button type="button" class="btn small secondary" data-cc="var-gain" data-id="' + esc(v.id) + '" data-n="-1" title="−1">−1</button>' +
         '<button type="button" class="btn small secondary" data-cc="var-gain" data-id="' + esc(v.id) + '" data-n="1" title="+1">+1</button>' +
-        '<button type="button" class="btn small secondary" data-cc="var-gain" data-id="' + esc(v.id) + '" data-n="10" title="+10">+10</button>';
+        '<button type="button" class="btn small secondary" data-cc="var-gain" data-id="' + esc(v.id) + '" data-n="10" title="+10">+10</button>' : '';
+      let valCell = '';
+      if (isJson) {
+        let jtxt = '';
+        try { jtxt = JSON.stringify(v.v); } catch (e) { jtxt = String(v.v); }
+        const prev = jtxt.length > 140 ? jtxt.slice(0, 140) + '…' : jtxt;
+        valCell = '<textarea class="cc-mono cc-var-json" data-cc="var-val" data-json="1" data-id="' + esc(v.id) + '" rows="2" readonly title="' + esc(prev) + '">' + esc(prev) + '</textarea>';
+      } else if (isBool) {
+        valCell = '<select data-cc="var-val" data-bool="1" data-str="0" data-id="' + esc(v.id) + '">' +
+          '<option value="true"' + (v.v ? ' selected' : '') + '>true</option>' +
+          '<option value="false"' + (!v.v ? ' selected' : '') + '>false</option></select>';
+      } else {
+        valCell = '<input type="' + (isStr ? 'text' : 'number') + '" class="cc-num" data-cc="var-val" data-str="' + (isStr ? '1' : '0') + '" data-id="' + esc(v.id) + '" value="' + esc(val) + '">';
+      }
       // 0.87: чекбокс выбора строки для пакетного редактирования.
       h += '<tr><td><input type="checkbox" data-cc="var-check" data-id="' + esc(v.id) + '"' + (checked ? ' checked' : '') + '></td>' +
         '<td title="' + esc(ccNmTitle(v.name)) + '">' + esc(v.id) + ': ' + esc(ccNm(v.name)) + '</td>' +
-        '<td><input type="' + (isStr ? 'text' : 'number') + '" class="cc-num" data-cc="var-val" data-str="' + (isStr ? '1' : '0') + '" data-id="' + esc(v.id) + '" value="' + esc(val) + '"></td>' +
-        '<td class="cc-var-btns"><button type="button" class="btn small" data-cc="var-set" data-id="' + esc(v.id) + '">Set</button>' + steps +
-        '<button type="button" class="btn small secondary" data-cc="var-inspect" data-id="' + esc(v.id) + '" title="' + esc(tr('Открыть в инспекторе')) + '">' + esc(tr('Инспектор')) + '</button></td>' +
+        '<td>' + valCell + '</td>' +
+        '<td class="cc-var-btns">' + (isJson ? '' : '<button type="button" class="btn small" data-cc="var-set" data-id="' + esc(v.id) + '">Set</button>') + steps +
+        '<button type="button" class="btn small secondary" data-cc="var-inspect" data-id="' + esc(v.id) + '" title="' + esc(tr(isJson ? 'Открыть JSON-редактор' : 'Открыть в инспекторе')) + '">' + esc(tr(isJson ? 'JSON-редактор' : 'Инспектор')) + '</button></td>' +
         '<td>' + ccFavBtn('var:' + v.id) + '</td></tr>';
     }
     return h;
@@ -5794,8 +6002,9 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
       '<option value="num"' + (type === 'num' ? ' selected' : '') + '>' + esc(tr('Числа')) + '</option>' +
       '<option value="str"' + (type === 'str' ? ' selected' : '') + '>' + esc(tr('Строки')) + '</option>' +
       '<option value="empty"' + (type === 'empty' ? ' selected' : '') + '>' + esc(tr('Пустые')) + '</option>' +
+      '<option value="json"' + (type === 'json' ? ' selected' : '') + '>' + esc(tr('Объекты/JSON')) + '</option>' +
       '</select>' +
-      '<span class="hint" id="ccCount">' + esc(ccCountLabel(arr.length, Math.min(list.length, CC_MAX_ROWS))) + '</span></div>';
+      '<span class="hint" id="ccCount">' + esc(ccCountLabel(arr.length, Math.min(list.length, ccLimit('variables')))) + '</span></div>';
     // 0.87: панель пакетного редактирования выбранных переменных.
     h += '<div class="actions cc-var-batch">' +
       '<span class="hint" id="ccVarSelCount">' + esc(tr('Выбрано') + ': ' + selN) + '</span>' +
@@ -5811,6 +6020,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
       '<button type="button" class="btn small secondary" data-cc="locks-load" data-kind="variables" title="Снова применить сохранённые значения"' + ccUnsupAttr('lock.apply') + '>Load Lock Status</button>' +
       '</div>';
     h += '<div class="table-wrap scroll-320"><table class="grid"><thead><tr><th></th><th>ID: имя</th><th>Значение</th><th></th><th></th></tr></thead><tbody id="ccTbody">' + ccVarRows(list) + '</tbody></table></div>';
+    h += '<div id="ccMore">' + ccMoreBtn('variables', list.length) + '</div>';
     return h;
   }
 
@@ -5844,7 +6054,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     const sel = ccActorSel();
     const sid = sel ? sel.id : null;
     let h = '';
-    for (const a of list.slice(0, CC_MAX_ROWS)) {
+    for (const a of ccPageSlice(list, ccLimit('actors'))) {
       h += '<div class="cc-item' + (a.id === sid ? ' sel' : '') + '" data-cc-sel="actor" data-id="' + esc(a.id) + '">' +
         '<input type="checkbox" data-cc="actor-party" data-id="' + esc(a.id) + '"' + (a.inParty ? ' checked' : '') + ' title="In team">' +
         '<span class="cc-nm" title="' + esc(OTLoc.title(a.name)) + '">' + esc(a.id) + ': ' + esc(OTLoc.label(a.name)) + '</span>' +
@@ -5890,8 +6100,9 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     const q = S.q.actors || '';
     const list = ccFavFilter('actor', ccFilterArr(actors, q));
     const sel = ccActorSel();
-    let h = '<div class="search-row"><input type="text" id="ccSearch" placeholder="Поиск персонажа…" value="' + esc(q) + '">' + ccFavOnlyBox() + '<span class="hint" id="ccCount">' + esc(ccCountLabel(actors.length, Math.min(list.length, CC_MAX_ROWS))) + '</span></div>';
+    let h = '<div class="search-row"><input type="text" id="ccSearch" placeholder="Поиск персонажа…" value="' + esc(q) + '">' + ccFavOnlyBox() + '<span class="hint" id="ccCount">' + esc(ccCountLabel(actors.length, Math.min(list.length, ccLimit('actors')))) + '</span></div>';
     h += '<div class="cc-panes"><div class="cc-list" id="ccList">' + ccActorRows(list) + '</div>' + ccActorSideHtml(sel) + '</div>';
+    h += '<div id="ccMore">' + ccMoreBtn('actors', list.length) + '</div>';
     return h;
   }
   function ccRenderActorInfo() {
@@ -5939,10 +6150,14 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
       name: s.mapName || '', loading: false, err: ''
     };
   }
+  // 0.90 (F-09): ключ карты включает exe — карта с тем же номером в другой
+  // игре не должна показываться как загруженная для текущей.
+  function ccMapViewKey(mid) { return String(S.exe || '') + '|' + String(mid); }
   function ccMapViewCur() {
     const mid = ccMapMapId();
     if (mid == null) return null;
-    if (S.mapView && Number(S.mapView.mapId) === Number(mid)) return S.mapView;
+    const key = ccMapViewKey(mid);
+    if (S.mapView && Number(S.mapView.mapId) === Number(mid) && S.mapViewKey === key) return S.mapView;
     const s = S.snap || {};
     if (Number(mid) === Number(s.mapId)) return ccLiveMapView();
     return null;
@@ -5953,19 +6168,21 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     if (mid == null) { S.mapView = null; S.mapViewKey = ''; return; }
     if (Number(mid) === Number(s.mapId)) {
       S.mapView = ccLiveMapView();
-      S.mapViewKey = 'live|' + mid;
+      S.mapViewKey = ccMapViewKey(mid);
       return;
     }
-    const key = S.exe + '|' + mid;
+    const key = ccMapViewKey(mid);
     if (S.mapViewKey === key && S.mapView) return;
+    const exe = S.exe;
     S.mapViewKey = key;
     S.mapView = { mapId: mid, live: false, width: 0, height: 0, pass: [], events: [], name: '', loading: true, err: '' };
     ccRenderBody();
+    const ctl = ccAbortNew('mapview');
     try {
-      const r = await api('/api/inspector/entity?gameExe=' + encodeURIComponent(S.exe) + '&type=map&id=' + encodeURIComponent(mid));
-      if (S.mapViewKey !== key) return;
+      const r = await api('/api/inspector/entity?gameExe=' + encodeURIComponent(exe) + '&type=map&id=' + encodeURIComponent(mid), ccSig(ctl));
+      if (S.mapViewKey !== key || S.exe !== exe) return;
       if (!r || r.ok === false || !r.entity) {
-        S.mapView = Object.assign({}, S.mapView, { loading: false, err: String((r && r.error) || 'карта не прочитана') });
+        S.mapView = Object.assign({}, S.mapView, { loading: false, err: String((r && r.error) || tr('Карта не прочитана')) });
       } else {
         const e = r.entity;
         const prms = Array.isArray(e.parameters) ? e.parameters : [];
@@ -5983,9 +6200,9 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
         };
       }
     } catch (err) {
-      if (S.mapViewKey === key) S.mapView = Object.assign({}, S.mapView, { loading: false, err: String(err && err.message || err) });
+      if (S.mapViewKey === key && S.exe === exe && !ccIsAbort(err)) S.mapView = Object.assign({}, S.mapView, { loading: false, err: String(err && err.message || err) });
     }
-    if (S.mapViewKey === key && (S.tab === 'map' || S.tab === 'mapex')) ccRenderBody();
+    if (S.mapViewKey === key && S.exe === exe && (S.tab === 'map' || S.tab === 'mapex')) ccRenderBody();
   }
   function ccSelEvent() {
     if (S.sel.event == null) return null;
@@ -6000,7 +6217,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     const sel = ccSelEvent();
     const sid = sel ? sel.id : null;
     let h = '';
-    for (const e of list.slice(0, CC_MAX_ROWS)) {
+    for (const e of ccPageSlice(list, ccLimit('map'))) {
       h += '<div class="cc-item' + (e.id === sid ? ' sel' : '') + '" data-cc-sel="event" data-id="' + esc(e.id) + '">' +
         '<span class="cc-nm" title="' + esc(OTLoc.title(e.name)) + '">' + esc(e.id) + ': ' + esc(OTLoc.label(e.name)) + '</span>' +
         '<span class="cc-cnt">' + esc(e.x) + ',' + esc(e.y) + '</span></div>';
@@ -6014,8 +6231,10 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     const pl = s.player || {};
     const view = ccMapViewCur();
     const liveSel = (s.mapId != null && Number(cur) === Number(s.mapId));
-    const mapBusy = (S.mapView && S.mapView.loading && Number(S.mapView.mapId) === Number(cur)) || (!view && !liveSel);
-    const mapErr = (S.mapView && Number(S.mapView.mapId) === Number(cur) && S.mapView.err) ? S.mapView.err : '';
+    const mvKey = ccMapViewKey(cur);
+    const mvCur = (S.mapView && Number(S.mapView.mapId) === Number(cur) && S.mapViewKey === mvKey) ? S.mapView : null;
+    const mapBusy = (mvCur && mvCur.loading) || (!view && !liveSel);
+    const mapErr = (mvCur && mvCur.err) ? mvCur.err : '';
     const evs = view ? (view.events || []) : [];
     const q = S.q.map || '';
     const list = ccFilterArr(evs, q);
@@ -6030,15 +6249,18 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     }
     if (!found && cur != null) h += '<option value="' + esc(cur) + '" selected>' + esc(ccPad4(cur)) + (s.mapName ? ': ' + esc(OTLoc.label(s.mapName)) : '') + '</option>';
     h += '</select></label>';
-    h += '<span class="hint">Текущая карта:</span><b title="' + esc(OTLoc.title(s.mapName)) + '">' + esc(OTLoc.label(s.mapName) || '—') + '</b>';
-    h += '<span class="hint">Игрок:</span><b>' + esc(pl.x == null ? '?' : pl.x) + ', ' + esc(pl.y == null ? '?' : pl.y) + '</b>';
+    h += '<span class="hint">Текущая карта:</span><b id="ccMapCurName" title="' + esc(OTLoc.title(s.mapName)) + '">' + esc(OTLoc.label(s.mapName) || '—') + '</b>';
+    h += '<span class="hint">Игрок:</span><b id="ccMapPlPos">' + esc(pl.x == null ? '?' : pl.x) + ', ' + esc(pl.y == null ? '?' : pl.y) + '</b>';
     h += '</div>';
     if (mapBusy) h += '<p class="hint">' + esc(tr('Загрузка карты…')) + '</p>';
-    if (mapErr) h += '<p class="hint cc-bad">' + esc(tr('Карта не прочитана') + ': ' + mapErr) + '</p>';
+    if (mapErr) {
+      const base = tr('Карта не прочитана');
+      h += '<p class="hint cc-bad">' + esc(String(mapErr) === base ? base : (base + ': ' + mapErr)) + '</p>';
+    }
     if (view && view.live === false && !view.loading && !view.err) {
       h += '<p class="hint">' + esc(tr('Выбрана не текущая карта — события и условия читаются статически из файлов игры; живое состояние и запуск недоступны.')) + '</p>';
     }
-    h += '<div class="search-row"><input type="text" id="ccSearch" placeholder="Поиск события…" value="' + esc(q) + '"><span class="hint" id="ccCount">' + esc(ccCountLabel(evs.length, Math.min(list.length, CC_MAX_ROWS))) + '</span></div>';
+    h += '<div class="search-row"><input type="text" id="ccSearch" placeholder="Поиск события…" value="' + esc(q) + '"><span class="hint" id="ccCount">' + esc(ccCountLabel(evs.length, Math.min(list.length, ccLimit('map')))) + '</span></div>';
     h += '<div class="cc-panes">';
     h += '<div class="cc-list" id="ccList">' + ccEventRows(list) + '</div>';
     h += '<div class="cc-side">';
@@ -6056,8 +6278,9 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     h += '<div class="sub-head">Событие</div>';
     if (ev) h += '<p class="hint">' + esc(ev.id) + ': ' + esc(OTLoc.label(ev.name)) + ' — x: ' + esc(ev.x) + ', y: ' + esc(ev.y) + '</p>';
     else h += '<p class="hint">Выберите событие в списке слева.</p>';
-    h += ccEventActionsHtml();
+    h += '<div id="ccEvActions">' + ccEventActionsHtml() + '</div>';
     h += '</div></div>';
+    h += '<div id="ccMore">' + ccMoreBtn('map', list.length) + '</div>';
     return h;
   }
 
@@ -6257,22 +6480,37 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     return h;
   }
   async function ccEvAct(act, args, id) {
-    const r = await ccAct(act, args, {});
+    // 0.90 (F-05): фиксируем игру на время действия события.
+    const exe = S.exe;
+    const r = await ccAct(act, args, { exe: exe });
+    if (S.exe !== exe) return r;
     await ccLoadState();
+    if (S.exe !== exe) return r;
     if (id != null) await ccLoadEventInfo(id); else ccRenderBody(true);
     return r;
   }
   async function ccLoadEventInfo(id) {
+    // 0.90 (F-08): seq-гард + привязка к exe/выбранному событию — устаревший
+    // ответ (событие A после выбора B) не перезаписывает S.ev. Предыдущая
+    // загрузка отменяется (AbortController).
+    const exe = S.exe;
+    // Устаревший вызов (событие уже другое — пользователь кликнул B, пока
+    // завершался ccEvAct для A) не должен даже начинать загрузку/менять S.ev.
+    if (S.sel.event != null && Number(S.sel.event) !== Number(id)) return;
+    const seq = ++S.evSeq;
     const s = S.snap || {};
     const mid = ccMapMapId();
     const liveMap = (mid != null && Number(mid) === Number(s.mapId));
+    const ctl = ccAbortNew('ev');
+    const stale = () => (seq !== S.evSeq || S.exe !== exe || (S.sel.event != null && Number(S.sel.event) !== Number(id)));
     if (!liveMap) {
       S.ev = { id: id, data: null, err: '', liveMap: false };
       ccRenderBody(true);
       try {
-        const r = await api('/api/inspector/preview?gameExe=' + encodeURIComponent(S.exe) + '&mapId=' + encodeURIComponent(mid) + '&eventId=' + encodeURIComponent(id));
+        const r = await api('/api/inspector/preview?gameExe=' + encodeURIComponent(exe) + '&mapId=' + encodeURIComponent(mid) + '&eventId=' + encodeURIComponent(id), ccSig(ctl));
+        if (stale()) return;
         if (!r || r.ok === false) {
-          S.ev = { id: id, data: null, err: String((r && r.error) || 'нет данных'), liveMap: false };
+          S.ev = { id: id, data: null, err: String((r && r.error) || tr('нет данных')), liveMap: false };
         } else {
           const m = r.map || {};
           S.ev = { id: id, liveMap: false, err: '', data: {
@@ -6286,13 +6524,18 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
             }))
           } };
         }
-      } catch (e) { S.ev = { id: id, data: null, err: String(e && e.message || e), liveMap: false }; }
+      } catch (e) {
+        if (ccIsAbort(e) || stale()) return;
+        S.ev = { id: id, data: null, err: String(e && e.message || e), liveMap: false };
+      }
+      if (stale()) return;
       ccRenderBody(true);
       return;
     }
     S.ev = { id: id, data: null, err: '', liveMap: true };
     ccRenderBody(true);
-    const r = await ccAct('map.event', { id: id }, { silent: true });
+    const r = await ccAct('map.event', { id: id }, { silent: true, exe: exe });
+    if (stale()) return;
     if (r && r.ok) {
       const res = r.result || {};
       if (res && res.ok === false) S.ev = { id: id, data: null, err: res.error || 'ошибка', liveMap: true };
@@ -6307,7 +6550,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
   function ccCommonRows(list) {
     if (!list.length) return '<tr><td colspan="3" class="hint">Ничего не найдено.</td></tr>';
     let h = '';
-    for (const e of list.slice(0, CC_MAX_ROWS)) {
+    for (const e of ccPageSlice(list, ccLimit('common'))) {
       h += '<tr><td title="' + esc(OTLoc.title(e.name)) + '">' + esc(e.id) + ': ' + esc(OTLoc.label(e.name)) + '</td>' +
         '<td>' + esc(e.len == null ? '—' : e.len) + '</td>' +
         '<td><button type="button" class="btn small" data-cc="common-run" data-id="' + esc(e.id) + '">EvInterpreter</button></td></tr>';
@@ -6318,8 +6561,9 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     const arr = (S.snap && S.snap.commonEvents) || [];
     const q = S.q.common || '';
     const list = ccFilterArr(arr, q);
-    let h = '<div class="search-row"><input type="text" id="ccSearch" placeholder="Поиск общего события…" value="' + esc(q) + '"><span class="hint" id="ccCount">' + esc(ccCountLabel(arr.length, Math.min(list.length, CC_MAX_ROWS))) + '</span></div>';
+    let h = '<div class="search-row"><input type="text" id="ccSearch" placeholder="Поиск общего события…" value="' + esc(q) + '"><span class="hint" id="ccCount">' + esc(ccCountLabel(arr.length, Math.min(list.length, ccLimit('common')))) + '</span></div>';
     h += '<div class="table-wrap scroll-320"><table class="grid"><thead><tr><th>Общее событие</th><th>Event Length</th><th></th></tr></thead><tbody id="ccTbody">' + ccCommonRows(list) + '</tbody></table></div>';
+    h += '<div id="ccMore">' + ccMoreBtn('common', list.length) + '</div>';
     return h;
   }
 
@@ -6351,8 +6595,10 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     const cur = S.sel.map != null ? S.sel.map : (s.mapId != null ? s.mapId : null);
     const view = ccMapViewCur();
     const liveSel = (s.mapId != null && Number(cur) === Number(s.mapId));
-    const mapBusy = (S.mapView && S.mapView.loading && Number(S.mapView.mapId) === Number(cur)) || (!view && !liveSel);
-    const mapErr = (S.mapView && Number(S.mapView.mapId) === Number(cur) && S.mapView.err) ? S.mapView.err : '';
+    const mvKey = ccMapViewKey(cur);
+    const mvCur = (S.mapView && Number(S.mapView.mapId) === Number(cur) && S.mapViewKey === mvKey) ? S.mapView : null;
+    const mapBusy = (mvCur && mvCur.loading) || (!view && !liveSel);
+    const mapErr = (mvCur && mvCur.err) ? mvCur.err : '';
     const W = view ? Number(view.width) || 0 : 0;
     const H = view ? Number(view.height) || 0 : 0;
     const pl = (view && view.live) ? (s.player || {}) : {};
@@ -6374,7 +6620,10 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     h += '<span class="cc-legend"><span><i class="cc-lg-nopass"></i>No Pass</span><span><i class="cc-lg-you"></i>You</span><span><i class="cc-lg-event"></i>Event</span></span>';
     h += '</div>';
     if (mapBusy) h += '<p class="hint">' + esc(tr('Загрузка карты…')) + '</p>';
-    if (mapErr) h += '<p class="hint cc-bad">' + esc(tr('Карта не прочитана') + ': ' + mapErr) + '</p>';
+    if (mapErr) {
+      const base = tr('Карта не прочитана');
+      h += '<p class="hint cc-bad">' + esc(String(mapErr) === base ? base : (base + ': ' + mapErr)) + '</p>';
+    }
     h += '<div class="cc-canvas-wrap" id="ccCanvasWrap"><canvas id="ccMapCanvas"></canvas></div>';
     {
       const passTxt = (view && view.live && Array.isArray(view.pass) && view.pass.length) ? tr('проходимость из снимка') : tr('проходимость недоступна');
@@ -6476,53 +6725,78 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
       const list = ccFavFilter(kind, ccFilterArr(arr, q)); // : фильтр «★ только избранное» и при поиске
       const box = $('#ccList');
       if (box) box.innerHTML = ccItemRows(kind, list);
-      if (c) c.textContent = ccCountLabel(arr.length, Math.min(list.length, CC_MAX_ROWS));
+      if (c) c.textContent = ccCountLabel(arr.length, Math.min(list.length, ccLimit(tab)));
+      ccSetMore(tab, list.length);
     } else if (tab === 'switches') {
       const arr = (S.snap.switches || []);
       const list = ccFavFilter('sw', ccFilterArr(arr, q));
       const tb = $('#ccTbody');
       if (tb) tb.innerHTML = ccSwitchRows(list);
-      if (c) c.textContent = ccCountLabel(arr.length, Math.min(list.length, CC_MAX_ROWS));
+      if (c) c.textContent = ccCountLabel(arr.length, Math.min(list.length, ccLimit('switches')));
+      ccSetMore('switches', list.length);
     } else if (tab === 'variables') {
       const arr = (S.snap.variables || []);
       const list = ccVarVisible();
       const tb = $('#ccTbody');
       if (tb) tb.innerHTML = ccVarRows(list);
-      if (c) c.textContent = ccCountLabel(arr.length, Math.min(list.length, CC_MAX_ROWS));
+      if (c) c.textContent = ccCountLabel(arr.length, Math.min(list.length, ccLimit('variables')));
+      ccSetMore('variables', list.length);
     } else if (tab === 'actors') {
       const arr = (S.snap.actors || []);
       const list = ccFavFilter('actor', ccFilterArr(arr, q));
       const box = $('#ccList');
       if (box) box.innerHTML = ccActorRows(list);
-      if (c) c.textContent = ccCountLabel(arr.length, Math.min(list.length, CC_MAX_ROWS));
+      if (c) c.textContent = ccCountLabel(arr.length, Math.min(list.length, ccLimit('actors')));
+      ccSetMore('actors', list.length);
     } else if (tab === 'common') {
       const arr = (S.snap.commonEvents || []);
       const list = ccFilterArr(arr, q);
       const tb = $('#ccTbody');
       if (tb) tb.innerHTML = ccCommonRows(list);
-      if (c) c.textContent = ccCountLabel(arr.length, Math.min(list.length, CC_MAX_ROWS));
+      if (c) c.textContent = ccCountLabel(arr.length, Math.min(list.length, ccLimit('common')));
+      ccSetMore('common', list.length);
     } else if (tab === 'map') {
-      const arr = (S.snap.mapEvents || []);
+      // 0.90 (F-03): поиск фильтрует выбранную карту (ccMapViewCur), а не
+      // S.snap.mapEvents текущей карты (как и ccMapHtml).
+      const view = ccMapViewCur();
+      const arr = view ? (view.events || []) : [];
       const list = ccFilterArr(arr, q);
       const box = $('#ccList');
       if (box) box.innerHTML = ccEventRows(list);
-      if (c) c.textContent = ccCountLabel(arr.length, Math.min(list.length, CC_MAX_ROWS));
+      if (c) c.textContent = ccCountLabel(arr.length, Math.min(list.length, ccLimit('map')));
+      ccSetMore('map', list.length);
     } else if (tab === 'loc') {
-      // : поиск в таблице локализации (раньше #ccSearch здесь не фильтровал).
-      ccRenderBody(true);
-      const inp = $('#ccSearch');
-      if (inp) { inp.focus(); try { inp.setSelectionRange(inp.value.length, inp.value.length); } catch (e) { /* noop */ } }
+      // 0.90 (F-11): поиск в таблице локализации обновляет только <tbody> и
+      // счётчик — input не пересоздаётся, курсор больше не прыгает в конец.
+      const f = ccLocFiltered();
+      const tb = $('#ccLocTbody');
+      if (tb) tb.innerHTML = ccLocBodyHtml(f.list);
+      if (c) c.textContent = ccCountLabel(f.rows.length, Math.min(f.list.length, ccLimit('loc')));
+      ccSetMore('loc', f.list.length);
     }
   }
 
   // --- действия: POST /api/cheat/act -> повторный GET state -> статус в #ccMsg ---
+  // 0.90 (P0-1): confirm:true для всех мутирующих действий читов. Чтение
+  // состояния игры (doc.get/scan.search) подтверждения не требует; map.event
+  // входит в map.* и тоже отправляется с confirm (безвредно для чтения);
+  // пути с dryRun:true не трогаем.
+  const CC_ACT_READONLY = { 'doc.get': 1, 'scan.search': 1 };
+  function ccActNeedsConfirm(act) {
+    const k = String(act == null ? '' : act).trim();
+    if (!k) return false;
+    return !CC_ACT_READONLY[k];
+  }
   async function ccAct(act, args, opts) {
     opts = opts || {};
-    if (!S.exe) {
+    const exe = String(opts.exe || S.exe || '');
+    if (!exe) {
       if (!opts.silent) ccMsg('Живая игра не выбрана.', true);
       return { ok: false, error: 'нет игры' };
     }
-    const payload = Object.assign({ gameExe: S.exe, act: act }, args || {});
+    const a = Object.assign({}, args || {});
+    if (ccActNeedsConfirm(act) && a.confirm === undefined && a.dryRun !== true) a.confirm = true;
+    const payload = Object.assign({ gameExe: exe, act: act }, a);
     if (!opts.silent) ccMsg('… ' + act);
     let r;
     try {
@@ -6561,9 +6835,12 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     if (!exe) return;
     if (stateBusy) { S.stateAgain = true; return; }
     stateBusy = true;
+    // 0.90 (F-07): seq-гард + отмена предыдущего запроса при смене игры.
+    const seq = ++stateSeq;
+    const ctl = ccAbortNew('state');
     try {
-      const r = await api('/api/cheat/state?gameExe=' + encodeURIComponent(exe));
-      if (S.exe !== exe) { S.stateAgain = true; return; }
+      const r = await api('/api/cheat/state?gameExe=' + encodeURIComponent(exe), ccSig(ctl));
+      if (seq !== stateSeq || S.exe !== exe) { if (S.exe !== exe) S.stateAgain = true; return; }
       if (r && r.ok && r.snapshot) {
         S.stateErr = '';
         ccApplySnapshot(r.snapshot);
@@ -6572,21 +6849,70 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
         if (!S.snap) ccRenderBody();
       }
     } catch (e) {
+      if (seq !== stateSeq || S.exe !== exe) { if (S.exe !== exe) S.stateAgain = true; return; }
+      if (ccIsAbort(e)) return;
       S.stateErr = e.message || 'нет ответа';
       if (!S.snap) ccRenderBody();
     } finally {
-      stateBusy = false;
-      if (S.stateAgain) { S.stateAgain = false; ccLoadState(); }
+      if (seq === stateSeq) {
+        stateBusy = false;
+        if (S.stateAgain) { S.stateAgain = false; ccLoadState(); }
+      }
     }
   }
 
+  // 0.90 (F-01): стабильная часть снимка — без полей, меняющихся каждую
+  // секунду (playtime, позиция игрока, таймеры). Полный ререндер вкладки
+  // запускается только при изменении стабильной части; изменчивые поля
+  // обновляются точечно (ccSyncVolatile).
+  function ccSnapStable(snap) {
+    if (!snap || typeof snap !== 'object') return '';
+    const out = {};
+    for (const k of Object.keys(snap)) {
+      if (k === 'playtime') continue;
+      if (k === 'player' && snap.player && typeof snap.player === 'object') {
+        const p = Object.assign({}, snap.player);
+        delete p.x; delete p.y;
+        out.player = p;
+        continue;
+      }
+      out[k] = snap[k];
+    }
+    try { return JSON.stringify(out); } catch (e) { return ''; }
+  }
+  // Точечное обновление изменчивых полей (playtime, позиция игрока) без
+  // перестройки DOM вкладки.
+  function ccSyncVolatile(snap) {
+    const s = snap || {};
+    const pt = $('#ccPlaytime');
+    if (pt) pt.textContent = ccPlaytime(s.playtime);
+    const pl = s.player || {};
+    const mapPos = $('#ccMapPlPos');
+    if (mapPos) mapPos.textContent = (pl.x == null ? '?' : pl.x) + ', ' + (pl.y == null ? '?' : pl.y);
+    const mapexPos = $('#ccMapPos');
+    if (mapexPos) mapexPos.textContent = (pl.x == null ? '?' : pl.x) + ',' + (pl.y == null ? '?' : pl.y);
+    if (S.tab === 'mapex') {
+      const v = ccMapViewCur();
+      if (v && v.live) { try { ccDrawMapEx(); } catch (e) { /* noop */ } }
+    }
+  }
   function ccApplySnapshot(snap) {
     if (!snap || typeof snap !== 'object') return;
-    const str = JSON.stringify(snap);
+    const stable = ccSnapStable(snap);
     // Снимок мог не измениться, но подписи (локализация) нужно дослать.
-    if (str === S.snapStr) { ccLocSync(); return; }
+    if (stable === S.snapStr) {
+      // 0.90 (F-01): обновились только изменчивые поля (playtime/позиция) —
+      // DOM вкладки не перестраиваем, правим значения точечно.
+      S.snap = snap;
+      ccSyncVolatile(snap);
+      ccLocSync();
+      // Отложенная перерисовка (S.pending) после паузы ввода — выполняем,
+      // когда ввод завершён и фокус не в поле (F-01).
+      if (S.pending && ccCanRerender()) ccRenderBody();
+      return;
+    }
     S.snap = snap;
-    S.snapStr = str;
+    S.snapStr = stable;
     if (!S.engine && snap.engine) { S.engine = String(snap.engine); ccRenderHead(); }
     if (S.exe && (!OTLoc.exe || OTLoc.lang !== OTLoc.uiLang())) OTLoc.resetFor(S.exe);
     ccLocSync();
@@ -6622,8 +6948,12 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
   async function ccPollLive() {
     if (liveBusy || document.hidden) return;
     liveBusy = true;
+    // 0.90 (F-07): seq-гард — устаревший ответ не применяется после смены состояния.
+    const seq = ++liveSeq;
+    const ctl = ccAbortNew('live');
     try {
-      const r = await api('/api/cheat/live');
+      const r = await api('/api/cheat/live', ccSig(ctl));
+      if (seq !== liveSeq || document.hidden) return;
       const games = (r && Array.isArray(r.games)) ? r.games : [];
       ccSetLive(games);
     } catch (e) { /* тихо: маршрута/сервера нет — баннер уже показывает «нет игр» */ }
@@ -6655,11 +6985,23 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     const g = S.games.find(x => x.exe === exe) || null;
     S.engine = (g && g.engine) || '';
     S.snap = null; S.snapStr = ''; S.stateErr = ''; S.stateAgain = false;
-    S.tab = 'mcenter';
+    // 0.90 (F-07): отменяем незавершённые серии запросов прошлой игры.
+    ccAbortKey('state'); ccAbortKey('ev'); ccAbortKey('mapview');
+    ccAbortKey('hist'); ccAbortKey('docfind'); ccAbortKey('live'); ccAbortKey('scan');
+    stateSeq++; stateBusy = false;
+    S.evSeq = (S.evSeq || 0) + 1;
+    // 0.90 (F-18): при смене игры восстанавливаем сохранённую подвкладку движка.
+    S.tab = ccTabLoad(ccKind()) || 'mcenter';
     S.q = {};
+    S.limit = {};
     S.sel = { item: null, actor: null, event: null, map: null };
     S.doc = { which: 'system', text: '' };
     S.actorInfo = '';
+    // 0.90 (F-09): полный сброс привязанных к игре буферов карты/события/пресетов.
+    S.mapView = null; S.mapViewKey = ''; S.cellPick = null;
+    S.ev = { id: null, data: null, err: '' };
+    S.presets.list = [];
+    S.scanIdx = null;
     S.god = freshGod();
     S.autosave = { enable: false, min: 5 };
     S.locks.switches.clear(); S.locks.variables.clear(); S.locks.items.clear();
@@ -6713,22 +7055,26 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
   }
 
   async function ccLocksLoad(kind) {
-    if (!S.exe) { ccMsg('Живая игра не выбрана.', true); return; }
+    const exe = S.exe;
+    if (!exe) { ccMsg('Живая игра не выбрана.', true); return; }
     ccMsg('… locks ' + kind);
     let values = {};
     try {
-      const r = await api('/api/cheat/locks?gameExe=' + encodeURIComponent(S.exe));
+      const r = await api('/api/cheat/locks?gameExe=' + encodeURIComponent(exe));
+      if (S.exe !== exe) return;
       const locks = (r && r.locks) || {};
       values = locks[kind] || {};
     } catch (e) {
+      if (S.exe !== exe) return;
       ccMsg('Ошибка загрузки статуса: ' + e.message, true);
       return;
     }
     const ids = Object.keys(values || {});
     if (!ids.length) { ccMsg('Сохранённых значений нет.', true); return; }
     // Сначала пробуем одним действием lock.apply; если движок его не знает —
-    // по одному switch.set/var.set.
-    const res = await ccAct('lock.apply', { kind: kind, values: values }, { silent: true });
+    // пачками по 4 через ccBatchRun (0.90 F-13: раньше до 300 последовательных POST).
+    const res = await ccAct('lock.apply', { kind: kind, values: values }, { silent: true, exe: exe });
+    if (S.exe !== exe) return;
     if (res.ok) {
       ccMsg('Загружено значений: ' + ids.length, false);
       await ccLoadState();
@@ -6736,13 +7082,13 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     }
     const actName = kind === 'switches' ? 'switch.set' : 'var.set';
     let done = 0, fail = 0;
-    const slice = ids.slice(0, 300);
-    for (const id of slice) {
+    const slice = ids.slice(0, 300).map(id => {
       const raw = values[id];
-      const v = kind === 'switches' ? !!raw : (Number(raw) || 0);
-      const rr = await ccAct(actName, { id: Number(id), v: v }, { silent: true });
-      if (rr.ok) done++; else fail++;
-    }
+      return { id: id, v: kind === 'switches' ? !!raw : (Number(raw) || 0) };
+    });
+    const results = await ccBatchRun(slice, (x) => ccAct(actName, { id: Number(x.id), v: x.v }, { silent: true, exe: exe }), { exe: exe });
+    if (S.exe !== exe) return;
+    for (const rr of results) { if (rr && rr.ok) done++; else fail++; }
     ccMsg('Загружено: ' + done + (fail ? ', ошибок: ' + fail : ''), fail > 0);
     await ccLoadState();
   }
@@ -6814,17 +7160,23 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     const lines = text.split('\n').length || 1;
     const line = text.slice(0, idx).split('\n').length;
     ta.scrollTop = Math.max(0, Math.round((ta.scrollHeight * (line - 1)) / lines - ta.clientHeight / 3));
-    if (info) info.textContent = 'совпадение ' + num + ' из ' + total + ' (строка ' + line + ')';
+    if (info) info.textContent = tr('совпадение') + ' ' + num + ' / ' + total + ' ' + tr('(строка') + ' ' + line + ')';
   }
   async function ccDocFindAll() {
     const q = String(S.doc.search || '').trim();
     if (!q) { ccMsg('Введите строку поиска.', true); return; }
+    // 0.90 (F-05/F-07): фиксируем игру и seq — смена игры/новый поиск
+    // прерывает серию doc.get, устаревший ответ не применяется.
+    const exe = S.exe;
+    const seq = (S.doc.findAllSeq = (S.doc.findAllSeq || 0) + 1);
     const targets = ['system', 'screen', 'party', 'player', 'map', 'temp', 'message', 'variables', 'switches'];
-    ccMsg('… поиск «' + q + '» по всем объектам…');
+    ccMsg(tr('… поиск по всем объектам…') + ' «' + q + '»');
     let found = null;
     for (const w of targets) {
+      if (S.exe !== exe || seq !== S.doc.findAllSeq) return;
       let r = null;
-      try { r = await ccAct('doc.get', { which: w }, { silent: true }); } catch (e) { r = null; }
+      try { r = await ccAct('doc.get', { which: w }, { silent: true, exe: exe }); } catch (e) { r = null; }
+      if (S.exe !== exe || seq !== S.doc.findAllSeq) return;
       if (!r || !r.ok) continue;
       const res = r.result || {};
       let txt = '';
@@ -6834,7 +7186,8 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
       else txt = JSON.stringify(res);
       if (String(txt).toLowerCase().indexOf(q.toLowerCase()) >= 0) { found = { w: w, txt: txt }; break; }
     }
-    if (!found) { ccMsg('«' + q + '» не найдено ни в одном объекте', true); return; }
+    if (S.exe !== exe || seq !== S.doc.findAllSeq) return;
+    if (!found) { ccMsg(tr('Не найдено ни в одном объекте') + ': «' + q + '»', true); return; }
     S.doc.which = found.w;
     let pretty = found.txt;
     try { pretty = JSON.stringify(JSON.parse(found.txt), null, 2); } catch (e) { /* как есть */ }
@@ -6867,7 +7220,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     const valEl = $('#ccGodVal_' + mode);
     const cur = S.god[mode] || { on: false, value: 0, max: false };
     const v = ccInt(valEl ? valEl.value : cur.value);
-    if (isNaN(v)) { ccMsg('GodMode ' + mode.toUpperCase() + ': введите число.', true); ccRenderBody(true); return; }
+    if (isNaN(v)) { ccMsg('GodMode ' + mode.toUpperCase() + tr(': введите число.'), true); ccRenderBody(true); return; }
     const on = !!(onEl && onEl.checked);
     const max = !!(maxEl && maxEl.checked);
     S.god[mode] = { on: on, value: v, max: max };
@@ -6930,7 +7283,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     const rows = ccLocNames();
     const need = rows.filter(r => { const e = OTLoc.entry(r.name); return !e || !e.label; }).slice(0, 8);
     if (!need.length) { S.loc.msg = 'Неизвестных имён нет — всё уже переведено словарём.'; ccRenderBody(true); return; }
-    S.loc.msg = '… перевод через движок (' + need.length + ')';
+    S.loc.msg = tr('… перевод через движок (') + need.length + ')';
     ccRenderBody(true);
     try {
       const r = await api('/api/varloc/translate', {
@@ -6941,7 +7294,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
       S.loc.msg = (r && r.ok)
         ? ('Переведено: ' + ((r.done || []).length) + ((r.errors && r.errors.length) ? ', ошибок: ' + r.errors.length : ''))
         : ('Ошибка: ' + ((r && r.error) || 'движок недоступен'));
-    } catch (e) { S.loc.msg = 'Движок недоступен — показаны оригинальные имена (' + e.message + ')'; }
+    } catch (e) { S.loc.msg = tr('Движок недоступен — показаны оригинальные имена (') + e.message + ')'; }
     ccRenderBody(true);
   }
   async function ccLocExport() {
@@ -7073,13 +7426,22 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     return out;
   }
   async function ccHistLoad() {
-    if (!S.exe || S.hist.busy) return;
+    if (!S.exe) return;
     const h = S.hist; // при смене игры S.hist заменяется новым объектом
+    const exe = S.exe;
+    // 0.90 (F-07): отменяем предыдущую загрузку истории (seq-гард).
+    const seq = ++histLoadSeq;
     h.busy = true;
+    const ctl = ccAbortNew('hist');
     try {
-      const r = await api('/api/cheat/history?gameExe=' + encodeURIComponent(S.exe));
+      const r = await api('/api/cheat/history?gameExe=' + encodeURIComponent(exe), ccSig(ctl));
+      if (seq !== histLoadSeq || h !== S.hist || S.exe !== exe) return;
       if (r && r.ok) { h.entries = r.entries || []; h.snaps = r.snaps || []; h.loaded = true; }
-    } catch (e) { h.msg = 'История недоступна: ' + e.message; }
+    } catch (e) {
+      if (seq !== histLoadSeq || h !== S.hist || S.exe !== exe) return;
+      if (!ccIsAbort(e)) h.msg = 'История недоступна: ' + e.message;
+    }
+    if (seq !== histLoadSeq) return;
     h.busy = false;
     if (h !== S.hist) return;
     if (S.tab === 'history' && ccCanRerender()) ccRenderBody(true);
@@ -7127,7 +7489,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     S.hist.msg = tr('… восстановление') + ' 0/' + plan.total;
     S.hist.loaded = false;
     try {
-      const r = await api('/api/cheat/snapshot/restore', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gameExe: S.exe, id: id, async: true }) });
+      const r = await api('/api/cheat/snapshot/restore', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gameExe: S.exe, id: id, async: true, confirm: true }) });
       if (!r || !r.ok) { S.hist.msg = tr('Ошибка восстановления: ') + ((r && r.error) || 'нет ответа'); ccRenderBody(true); return; }
       if (!r.job) {
         // Сервер ответил синхронно (старая версия) — показываем как раньше.
@@ -7153,23 +7515,29 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     } catch (e) { toast(tr('Ошибка: ') + e.message, 'bad'); }
   }
   function ccHistPollJob(id, already) {
-    if (S.hist.jobTimer) clearInterval(S.hist.jobTimer);
-    const job = S.hist.job;
+    // 0.90 (F-10): тик привязан к объекту истории и exe — при смене игры
+    // опрос останавливается и не пишет сообщения в чужую игру.
+    const h = S.hist;
+    const exe = S.exe;
+    if (h.jobTimer) clearInterval(h.jobTimer);
+    const job = h.job;
     const tick = async () => {
+      if (h !== S.hist || S.exe !== exe) { if (h.jobTimer) { clearInterval(h.jobTimer); h.jobTimer = null; } return; }
       try {
         const st = await api('/api/cheat/snapshot/restore/status?job=' + encodeURIComponent(job));
+        if (h !== S.hist || S.exe !== exe) { if (h.jobTimer) { clearInterval(h.jobTimer); h.jobTimer = null; } return; }
         // : чужой/неизвестный job — гасим таймер (раньше интервал крутился вечно)
-        if (!st || st.job !== job) { clearInterval(S.hist.jobTimer); S.hist.jobTimer = null; return; }
-        S.hist.pollFails = 0;
+        if (!st || st.job !== job) { clearInterval(h.jobTimer); h.jobTimer = null; return; }
+        h.pollFails = 0;
         if (st.running) {
-          S.hist.msg = tr('… восстановление') + ' ' + st.done + '/' + st.total + ' (' + tr('выполнено') + ': ' + st.applied + ', ' + tr('ошибок') + ': ' + st.failed + ')';
+          h.msg = tr('… восстановление') + ' ' + st.done + '/' + st.total + ' (' + tr('выполнено') + ': ' + st.applied + ', ' + tr('ошибок') + ': ' + st.failed + ')';
           // 0.87-фикс (аудит): тик раз в 600 мс перерисовывал тело целиком даже
           // на чужой вкладке (сбрасывал поля ввода других панелей). Теперь —
           // только на вкладке «История», где эта строка и показывается.
           if (S.tab === 'history' && ccCanRerender()) ccRenderBody(true);
           return;
         }
-        clearInterval(S.hist.jobTimer); S.hist.jobTimer = null; S.hist.job = '';
+        clearInterval(h.jobTimer); h.jobTimer = null; h.job = '';
         const res = st.result || {};
         let msg;
         if (res.ok) {
@@ -7183,24 +7551,27 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
             ' · ' + tr('ошибок') + ': ' + (res.failed || (res.errors && res.errors.length) || 0) +
             (res.errors && res.errors.length ? ' (' + String(res.errors[0]).slice(0, 120) + ')' : '');
         }
-        S.hist.msg = msg;
-        S.hist.loaded = false;
+        h.msg = msg;
+        h.loaded = false;
         if (res.applied) { try { await ccLoadState(); } catch (e) { /* noop */ } }
+        if (h !== S.hist || S.exe !== exe) return;
         await ccHistLoad();
       } catch (e) {
+        if (h !== S.hist || S.exe !== exe) return;
+        if (ccIsAbort(e)) return;
         // 0.87-фикс (аудит): при 404 (задание потеряно после перезапуска сервера)
         // интервал крутился вечно. Останавливаемся после 5 ошибок подряд.
-        S.hist.pollFails = (S.hist.pollFails || 0) + 1;
-        if (S.hist.pollFails >= 5) {
-          clearInterval(S.hist.jobTimer); S.hist.jobTimer = null; S.hist.job = '';
-          S.hist.msg = tr('Ошибка: ') + String(e && e.message || e);
+        h.pollFails = (h.pollFails || 0) + 1;
+        if (h.pollFails >= 5) {
+          clearInterval(h.jobTimer); h.jobTimer = null; h.job = '';
+          h.msg = tr('Ошибка: ') + String(e && e.message || e);
           if (S.tab === 'history') ccRenderBody(true);
         }
       }
     };
-    if (!already) S.hist.msg = tr('… восстановление');
+    if (!already) h.msg = tr('… восстановление');
     ccRenderBody(true);
-    S.hist.jobTimer = setInterval(tick, 600);
+    h.jobTimer = setInterval(tick, 600);
     tick();
   }
   async function ccHistDel(id) {
@@ -7360,7 +7731,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     S.presets.msg = tr('… применение');
     ccRenderBody(true);
     try {
-      const r = await api('/api/cheat/presets/apply', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gameExe: S.exe, id: id }) });
+      const r = await api('/api/cheat/presets/apply', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gameExe: S.exe, id: id, confirm: true }) });
       S.presets.msg = (r && r.ok) ? (tr('Пресет применён, команд: ') + ((r.commands || []).length)) : (tr('Ошибка: ') + ((r && r.error) || '?'));
     } catch (e) { S.presets.msg = tr('Ошибка: ') + e.message; }
     ccRenderBody(true);
@@ -7412,7 +7783,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     if (!file) return;
     try {
       const doc = JSON.parse(await file.text());
-      const r = await api('/api/cheat/presets/import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data: doc }) });
+      const r = await api('/api/cheat/presets/import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data: doc, confirm: true }) });
       S.presets.msg = (r && r.ok) ? (tr('Импортировано пресетов: ') + r.imported) : (tr('Ошибка: ') + ((r && r.error) || tr('неверный файл')));
     } catch (e) { S.presets.msg = tr('Ошибка импорта: ') + e.message; }
     S.presets.loaded = false;
@@ -7423,6 +7794,9 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
   function ccOnClick(ev) {
     const t = ev.target;
     if (!t || !t.closest) return;
+    // 0.90 (F-01): клик по кнопке/фону завершает ввод — снимаем паузу рендера
+    // (клик по самому полю ввода паузу не снимает).
+    if (!t.closest('input,textarea,select')) S.inputAt = 0;
     if (t.id === 'ccMapCanvas') {
       const cv = t;
       const rect = cv.getBoundingClientRect();
@@ -7511,6 +7885,14 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
       case 'hist-diff': ccHistDiff(el.dataset.id); break;
       case 'hist-diff-close': S.hist.diff = null; S.hist.msg = ''; ccRenderBody(true); break;
       case 'fav': ccFavToggle(el.dataset.key); break;
+      // 0.90 (F-02): «Показать ещё» — поднять лимит строк вкладки (фильтр S.q
+      // сохраняется, бэкенд не перезапрашивается).
+      case 'show-more': {
+        const tb = el.dataset.tab || S.tab;
+        S.limit[tb] = Math.min(20000, ccLimit(tb) + CC_PAGE_ROWS);
+        ccRenderBody(true);
+        break;
+      }
       // 0.87: пакетное редактирование переменных и переход в инспектор.
       case 'var-check': break; /* чекбокс выбора — обработка в ccOnChange */
       case 'var-sel-all': ccVarSelAll(); break;
@@ -7532,7 +7914,18 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
       case 'preset-import': { const f = $('#ccPresetFile'); if (f) f.click(); break; }
       case 'var-set': {
         const row = el.closest('tr');
-        const inp = row && row.querySelector('input[data-cc="var-val"]');
+        const inp = row && row.querySelector('[data-cc="var-val"]');
+        // 0.90 (F-04): объектную переменную нельзя писать через var.set —
+        // открываем JSON-редактор инспектора; bool шлём булевым значением.
+        if (inp && inp.dataset.json === '1') {
+          ccMsg(tr('Объектную переменную правьте в JSON-редакторе инспектора.'), true);
+          ccOpenInspect('variable', Number(el.dataset.id));
+          break;
+        }
+        if (inp && inp.dataset.bool === '1') {
+          ccDo('var.set', { id: Number(el.dataset.id), v: String(inp.value) !== 'false' });
+          break;
+        }
         if (inp && inp.dataset.str === '1') {
           ccDo('var.set', { id: Number(el.dataset.id), v: String(inp.value == null ? '' : inp.value) });
           break;
@@ -7548,9 +7941,12 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
         const id = Number(el.dataset.id);
         const dn = Number(el.dataset.n) || 0;
         const row = el.closest('tr');
-        const inp = row && row.querySelector('input[data-cc="var-val"]');
+        const inp = row && row.querySelector('[data-cc="var-val"]');
         let cur = NaN;
         const src = Array.isArray(S.snap && S.snap.variables) ? S.snap.variables.find(x => Number(x.id) === id) : null;
+        // 0.90 (F-04): объектные/bool-переменные не затираем числом (0 + dn).
+        const vt = src ? ccVarTypeName(src) : '';
+        if (vt === 'json' || vt === 'bool') { ccMsg(tr('Это не число — откройте JSON-редактор в инспекторе.'), true); break; }
         if (src && typeof src.v === 'number') cur = src.v;
         if (isNaN(cur) && inp && inp.dataset.str !== '1') cur = ccNum(inp.value);
         if (isNaN(cur)) cur = 0;
@@ -7621,6 +8017,8 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     if (!el || !el.dataset) return;
     const a = el.dataset.cc;
     if (!a) return;
+    // 0.90 (F-01): переключатели/списки завершают ввод — не держим паузу рендера.
+    if (el.tagName === 'SELECT' || (el.tagName === 'INPUT' && /^(checkbox|radio|range|color)$/i.test(String(el.type || '')))) S.inputAt = 0;
     switch (a) {
       case 'enable': ccDo('enable', { name: el.dataset.name, on: !!el.checked }); break;
       case 'god-lock':
@@ -7638,6 +8036,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
         S.sel.map = Number(el.value);
         S.sel.event = null;
         S.ev = { id: null, data: null, err: '' };
+        S.evSeq = (S.evSeq || 0) + 1; ccAbortKey('ev');
         S.cellPick = null;
         if (S.mapView && Number(S.mapView.mapId) !== Number(S.sel.map)) { S.mapView = null; S.mapViewKey = ''; }
         ccRenderBody(true);
@@ -7665,7 +8064,11 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
 
   function ccOnInput(ev) {
     const el = ev.target;
-    if (!el || !el.id) return;
+    if (!el) return;
+    // 0.90 (F-01): запоминаем время ввода — ccCanRerender не перестраивает
+    // DOM, пока пользователь набирает (даже в полях без id).
+    S.inputAt = Date.now();
+    if (!el.id) return;
     if (el.id === 'ccSearch') { S.q[S.tab] = el.value; ccRefreshList(); }
     else if (el.id === 'ccVarBatchVal') { S.varBatch.val = el.value; }
     else if (el.id === 'ccVarBatchDelta') { S.varBatch.delta = el.value; }
@@ -7713,12 +8116,82 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
   });
   body.addEventListener('input', ccOnInput);
   body.addEventListener('keydown', ccOnKey);
-  // : обновление подписей (словарь/движок/смена языка) — перерисовать панель,
-  // не мешая активному полю правки.
+  // 0.90 (F-06): точечное обновление подписей при изменении словаря
+  // локализации (OTLoc._notify). Полный ccRenderBody не вызываем: на вкладке
+  // «Инспектор» — onSnapshot ядра без remount, на списках — только строки
+  // списка/счётчик (ввод и прокрутка не теряются).
+  function ccRefreshLabels() {
+    if (!S.snap) return;
+    if (!ccCanRerender()) { S.pending = true; return; }
+    const tab = S.tab;
+    const s = S.snap || {};
+    if (tab === 'mcenter') {
+      const el = $('#ccMapName');
+      if (el) { el.textContent = OTLoc.label(s.mapName || '') || '—'; el.title = OTLoc.title(s.mapName || ''); }
+      return;
+    }
+    if (tab === 'loc') {
+      const f = ccLocFiltered();
+      const tb = $('#ccLocTbody');
+      if (tb) tb.innerHTML = ccLocBodyHtml(f.list);
+      const c2 = $('#ccCount');
+      if (c2) c2.textContent = ccCountLabel(f.rows.length, Math.min(f.list.length, ccLimit('loc')));
+      ccSetMore('loc', f.list.length);
+      return;
+    }
+    if (tab === 'items' || tab === 'weapons' || tab === 'armors') {
+      ccRefreshList();
+      const kind = tab === 'items' ? 'item' : tab === 'weapons' ? 'weapon' : 'armor';
+      const selId = ccItemsSelId(kind);
+      const it = selId != null ? ccArr(kind).find(x => x.id === selId) : null;
+      const side = body.querySelector('.cc-side');
+      if (it && side) {
+        const inp = side.querySelector('label.field.wide input[type="text"]');
+        if (inp) { inp.value = OTLoc.label(it.name) || ''; inp.title = OTLoc.title(it.name); }
+        const desc = side.querySelector('label.field.wide textarea');
+        if (desc) desc.value = it.desc || '';
+      }
+      return;
+    }
+    if (tab === 'map') {
+      ccRefreshList();
+      const curName = $('#ccMapCurName');
+      if (curName) { curName.textContent = OTLoc.label(s.mapName || '') || '—'; curName.title = OTLoc.title(s.mapName || ''); }
+      const evBox = $('#ccEvActions');
+      if (evBox && ccSelEvent()) evBox.innerHTML = ccEventActionsHtml();
+      return;
+    }
+    if (tab === 'mapex') {
+      const box = $('#ccEvActions');
+      if (box && ccSelEvent()) box.innerHTML = ccEventActionsHtml();
+      ccDrawMapEx();
+      return;
+    }
+    if (tab === 'switches' || tab === 'variables' || tab === 'common' || tab === 'actors') {
+      ccRefreshList();
+      if (tab === 'actors') {
+        const a = ccActorSel();
+        const head = body.querySelector('.cc-side .sub-head');
+        if (a && head) head.textContent = 'Персонаж ' + a.id + ': ' + OTLoc.label(a.name);
+      }
+    }
+  }
+  // : обновление подписей (словарь/движок/смена языка) — не мешая активному
+  // полю правки. 0.90 (F-06): на «Инспекторе» — onSnapshot ядра без пересборки.
   OTLoc.onChange(() => {
     if (!S.snap) return;
     if (S.tab === 'loc' && S.loc && S.loc.edit) return;
-    if (ccCanRerender()) ccRenderBody(true); else S.pending = true;
+    if (S.tab === 'inspect') {
+      let mounted = false;
+      try { mounted = !!(window.OTInspector && window.OTInspector.state && window.OTInspector.state().mounted); } catch (e) { mounted = false; }
+      if (mounted) {
+        try { if (typeof window.OTInspector.onSnapshot === 'function') window.OTInspector.onSnapshot(S.snap); } catch (e) { /* noop */ }
+        return;
+      }
+      if (ccCanRerender()) ccRenderBody(true); else S.pending = true;
+      return;
+    }
+    ccRefreshLabels();
   });
   body.addEventListener('mousedown', () => { S.ptrAt = Date.now(); });
   body.addEventListener('focusout', () => {
@@ -7727,15 +8200,42 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
       if (S.pending && Date.now() - S.ptrAt > 600 && ccCanRerender()) ccRenderBody();
     }, 60);
   });
+  // 0.90 (F-18): переключение подвкладки с сохранением фокуса/выбора.
+  function ccSwitchTab(id) {
+    if (!id || id === S.tab) return;
+    const hadFocus = !!(document.activeElement && tabsEl.contains(document.activeElement));
+    S.tab = id;
+    S.pending = false;
+    ccTabSave();
+    ccRenderTabs();
+    ccRenderBody(true);
+    if (hadFocus) {
+      const nb = tabsEl.querySelector('[data-cc-tab="' + String(id) + '"]');
+      if (nb) { try { nb.focus(); } catch (e) { /* noop */ } }
+    }
+  }
   tabsEl.addEventListener('click', ev => {
     const b = ev.target.closest('[data-cc-tab]');
     if (!b) return;
-    const id = b.dataset.ccTab;
-    if (!id || id === S.tab) return;
-    S.tab = id;
-    S.pending = false;
-    ccRenderTabs();
-    ccRenderBody(true);
+    ccSwitchTab(b.dataset.ccTab);
+  });
+  // 0.90 (F-18): стрелки ←/→/Home/End + roving tabindex для #ccTabs.
+  tabsEl.addEventListener('keydown', ev => {
+    const key = ev.key;
+    if (key !== 'ArrowLeft' && key !== 'ArrowRight' && key !== 'Home' && key !== 'End') return;
+    const btns = Array.from(tabsEl.querySelectorAll('[data-cc-tab]'));
+    if (!btns.length) return;
+    const i = btns.indexOf(document.activeElement);
+    if (i < 0) return;
+    let n = i;
+    if (key === 'ArrowRight') n = (i + 1) % btns.length;
+    else if (key === 'ArrowLeft') n = (i + btns.length - 1) % btns.length;
+    else if (key === 'Home') n = 0;
+    else if (key === 'End') n = btns.length - 1;
+    ev.preventDefault();
+    for (let j = 0; j < btns.length; j++) btns[j].tabIndex = (j === n) ? 0 : -1;
+    try { btns[n].focus(); } catch (e) { /* noop */ }
+    ccSwitchTab(btns[n].dataset.ccTab);
   });
   const gameSel = $('#ccGame');
   if (gameSel) gameSel.addEventListener('change', () => { ccSelectGame(gameSel.value || ''); });

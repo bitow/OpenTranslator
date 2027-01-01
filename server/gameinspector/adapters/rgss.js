@@ -173,6 +173,62 @@ function nameFromList(list, id) {
   return '';
 }
 
+// Имя навыка/элемента каталога по имени (для сопоставления снимка RGSS,
+// где навыки хранятся именами).
+function idByNameInList(list, name) {
+  const nm = str(name).trim();
+  if (!nm || !Array.isArray(list)) return 0;
+  for (const it of list) {
+    if (!isObj(it)) continue;
+    if (str(it.name).trim() === nm) return posInt(it.id);
+  }
+  return 0;
+}
+
+// Особенности (traits/features) RGSS-объектов (VX Ace features).
+function rgssTraits(d) {
+  if (!isObj(d)) return [];
+  const a = Array.isArray(d.features) ? d.features : (Array.isArray(d.traits) ? d.traits : []);
+  return entityLib.traitsOfData({ traits: a });
+}
+function rgssTraitRows(d, origin, originName) {
+  const src = rgssTraits(d);
+  if (!src.length) return [];
+  return src.map(t => {
+    const dataId = t.dataId !== undefined ? t.dataId : t.data_id;
+    return entityLib.pruneEmpty({
+      code: t.code, dataId: dataId, value: t.value,
+      text: entityLib.traitText(t.code, dataId, t.value),
+      origin: origin || '', originName: originName ? String(originName) : undefined
+    });
+  });
+}
+function rgssImmunities(d, cat, origin, originId, originName) {
+  const src = rgssTraits(d);
+  if (!src.length) return [];
+  const nameOf = (sid) => nameFromList(cat && cat.states, sid);
+  const out = [];
+  for (const t of src) {
+    if (Number(t.code) !== 14) continue;
+    out.push.apply(out, entityLib.immunitiesOfTraits([t], origin, originId, originName, nameOf));
+  }
+  return out;
+}
+const RGSS_SKILL_SCALARS = ['id', 'name', 'description', 'iconIndex', 'mpCost', 'mp_cost', 'sp_cost',
+  'tpCost', 'tp_cost', 'stypeId', 'stype_id', 'scope', 'occasion', 'hitType', 'hit_type',
+  'successRate', 'success_rate', 'repeats', 'speed', 'tpGain', 'tp_gain'];
+const RGSS_STATE_SCALARS = ['id', 'name', 'description', 'iconIndex', 'restriction', 'priority',
+  'minTurns', 'min_turns', 'maxTurns', 'max_turns', 'autoRemovalTiming', 'auto_removal_timing',
+  'removeAtBattleEnd', 'remove_at_battle_end', 'removeByDamage', 'remove_by_damage',
+  'chanceByDamage', 'chance_by_damage', 'removeByWalking', 'remove_by_walking',
+  'stepsToRemove', 'steps_to_remove', 'motion'];
+const RGSS_ITEM_SCALARS = ['id', 'name', 'description', 'iconIndex', 'price', 'scope', 'occasion',
+  'hitType', 'hit_type', 'successRate', 'success_rate', 'repeats', 'speed', 'tpGain', 'tp_gain',
+  'etype_id', 'etypeId', 'atype_id', 'atypeId', 'wtype_id', 'wtypeId', 'kind', 'consumable',
+  'animation_id', 'animationId', 'price'];
+const RGSS_CLASS_SCALARS = ['id', 'name', 'description', 'iconIndex', 'expParams'];
+const RGSS_CE_SCALARS = ['id', 'name', 'trigger', 'switchId', 'switch_id'];
+
 function makeNames(ctx, cat) {
   const snap = snapshotOf(ctx);
   return {
@@ -386,6 +442,7 @@ const rgssAdapter = {
       'RGSS (XP/VX/VX Ace, mkxp-z): данные читаются read-only запросами inspectCode к запущенной игре; вне игры недоступны.',
       'Предпросмотр и активная страница — для текущей карты; события других карт читаются статически через inspectCode(map).',
       'XP/VX: нет TP и параметров param(i) — доступны только базовые значения; VX Ace даёт полные параметры и экипировку.',
+      'Полная поддержка (параметры с base/plus, экипировка, TP, особенности) подтверждена только для VX Ace; для XP/VX адаптер пропускает отсутствующие поля и пишет предупреждения, живой прогон XP/VX не выполнялся — считайте поддержку XP/VX частичной.',
       'Скрипты (355/655) не исполняются; активация условий и запуск события — только штатными act-действиями, с подтверждением и снимком.',
       'Переопределение страниц: активная страница — последняя, все условия которой выполнены; самопереключатели — только текущая карта.'
     ]
@@ -563,6 +620,7 @@ const rgssAdapter = {
         inspect: ins,
         terms: terms,
         classId: classId,
+        classData: catClass || null,
         className: (catClass && catClass.name) || (snapActor && snapActor.className) || '',
         classLearnings: learnings,
         skillsList: cat ? cat.skills : null,
@@ -650,8 +708,21 @@ const rgssAdapter = {
         source: {
           static: (mapRes || catMap) ? 'game' : '',
           live: isCurrent && (snap || mapLive) ? 'game' : '',
-          calculated: false
+          calculated: false,
+          fields: {
+            name: ((mapRes && mapRes.name) || (catMap && catMap.name)) ? 'game' : 'unknown',
+            parameters: mapRes ? 'game' : 'unknown',
+            children: mapRes ? 'game' : 'unknown',
+            currentState: isCurrent ? 'game' : 'unknown',
+            originalData: (mapRes || catMap) ? 'game' : 'unknown'
+          }
         },
+        originalData: entityLib.pickOriginal(Object.assign({}, mapRes || {}, catMap || {}, {
+          id: mapId,
+          name: origName
+        }), ['id', 'name', 'width', 'height', 'tilesetId', 'order', 'parentId'], [], {
+          eventCount: mapRes ? mapRes.events.length : undefined
+        }),
         supported: !!mapRes || isCurrent,
         warnings: warnings
       });
@@ -819,11 +890,41 @@ const rgssAdapter = {
       if (type === 'actor') {
         const sa = findIn(snapArr(ctx, 'actors'), id);
         if (sa && Array.isArray(sa.skills)) {
+          // 0.90-фикс (P1-10): снимок RGSS хранит навыки ИМЕНАМИ — резолвим
+          // id по каталогу (refMatchesIdOrName), а не posInt(ref).
+          // Совпадение по имени — эвристика (certainty:'assumed').
+          const seen = new Set();
           for (const ref of sa.skills) {
-            const sid = posInt(ref);
-            if (!sid) continue;
+            let sid = 0;
+            let cert = 'exact';
+            if (isObj(ref)) {
+              const rid = posInt(ref.id !== undefined ? ref.id : ref.skillId);
+              if (rid) sid = rid;
+              else if (ref.name) {
+                sid = idByNameInList(cat && cat.skills, ref.name);
+                if (sid) cert = 'assumed';
+              }
+            } else if (typeof ref === 'number' || (typeof ref === 'string' && /^\d+$/.test(ref))) {
+              sid = posInt(ref);
+            } else if (typeof ref === 'string') {
+              sid = idByNameInList(cat && cat.skills, ref);
+              if (!sid && cat && Array.isArray(cat.skills)) {
+                // резерв: сверка через refMatchesIdOrName по каждому навыку
+                for (const sk of cat.skills) {
+                  const cid = posInt(sk && sk.id);
+                  if (cid && refMatchesIdOrName(ref, cid, cat, 'skills')) { sid = cid; break; }
+                }
+              }
+              if (sid) cert = 'assumed';
+            }
+            if (!sid || seen.has(sid)) continue;
+            seen.add(sid);
             const si = info('skill', sid);
-            if (si) { graph.node(si.key, si); graph.edge(rootKey, si.key, 'uses_skill', 'exact', 'знает навык'); }
+            if (si) {
+              graph.node(si.key, si);
+              graph.edge(rootKey, si.key, 'uses_skill', cert,
+                cert === 'assumed' ? 'знает навык (сопоставление по имени)' : 'знает навык');
+            }
           }
         }
       }
@@ -880,6 +981,7 @@ const rgssAdapter = {
     };
     const pages = [];
     let activePageIndex = null;
+    let activePageUncertain = false; // 0.90-фикс (P2-24): честная неопределённость
     let liveOut = null;
     let ev = null;
     if (eventId) {
@@ -896,14 +998,22 @@ const rgssAdapter = {
       let liveEv = isCurrent && idx ? (idx.events.get(eventId) || null) : null;
       if (isCurrent) {
         const mlEv = idx ? idx.events.get(eventId) : null;
-        if (mlEv && mlEv.pageIndex !== null && mlEv.pageIndex !== undefined && mlEv.pageIndex >= 0) activePageIndex = mlEv.pageIndex;
-        else activePageIndex = pages.length ? previewLib.activePageIndex(pages, live) : 0;
+        if (mlEv && mlEv.pageIndex !== null && mlEv.pageIndex !== undefined && mlEv.pageIndex >= 0) {
+          activePageIndex = mlEv.pageIndex;
+        } else if (pages.length) {
+          const stp = previewLib.activePageState(pages, live);
+          activePageIndex = stp.index;
+          activePageUncertain = !!stp.uncertain;
+        } else {
+          activePageIndex = 0;
+        }
         for (const pg of pages) pg.isActive = pg.index === activePageIndex;
         const snapEv = snapArr(ctx, 'mapEvents').find(e => e && posInt(e.id) === eventId);
         const lx = liveEv && liveEv.x !== null && liveEv.x !== undefined ? liveEv.x : (snapEv && snapEv.x !== undefined ? numOrNull(snapEv.x) : ev.x);
         const ly = liveEv && liveEv.y !== null && liveEv.y !== undefined ? liveEv.y : (snapEv && snapEv.y !== undefined ? numOrNull(snapEv.y) : ev.y);
         liveOut = {
           pageIndex: activePageIndex,
+          pageUncertain: activePageUncertain,
           x: lx, y: ly,
           direction: liveEv && liveEv.direction !== undefined ? liveEv.direction : null,
           erased: liveEv && liveEv.erased !== undefined && liveEv.erased !== null ? !!liveEv.erased
@@ -1077,7 +1187,15 @@ async function shallowEntity(ctx, cat, snap, names, type, id) {
       availableActions: [type === 'switch'
         ? { act: 'switch.set', label: 'Установить переключатель', argsTemplate: { id: id, v: true }, supported: true }
         : { act: 'var.set', label: 'Установить переменную', argsTemplate: { id: id, v: 0 }, supported: true }],
-      source: { static: nameFromList(list, id) ? 'game' : '', live: sn ? 'game' : '', calculated: false },
+      source: {
+        static: nameFromList(list, id) ? 'game' : '', live: sn ? 'game' : '', calculated: false,
+        fields: {
+          name: nameFromList(list, id) || (sn && sn.name) ? 'game' : 'unknown',
+          currentState: sn ? 'game' : 'unknown',
+          originalData: nameFromList(list, id) ? 'game' : 'unknown'
+        }
+      },
+      originalData: entityLib.pickOriginal({ id: id, name: orig }, ['id', 'name'], []),
       supported: true, warnings: []
     });
   }
@@ -1095,6 +1213,10 @@ async function shallowEntity(ctx, cat, snap, names, type, id) {
         value1: e.value1, value2: e.value2, text: entityLib.effectText(e.code, e.dataId !== undefined ? e.dataId : e.data_id)
       }));
     }
+    const trSkill = rgssTraitRows(d, 'skill', d.name);
+    if (trSkill.length) children.traits = trSkill;
+    const immSkill = rgssImmunities(d, cat, 'skill', id, d.name);
+    if (immSkill.length) children.immunities = immSkill;
     const learners = [];
     if (cat) {
       for (const c of cat.classes) {
@@ -1150,7 +1272,17 @@ async function shallowEntity(ctx, cat, snap, names, type, id) {
         { act: 'skill.learn', label: 'Изучить навык у персонажа', argsTemplate: { id: 0, skillId: id }, supported: true },
         { act: 'skill.forget', label: 'Забыть навык у персонажа', argsTemplate: { id: 0, skillId: id }, supported: true }
       ],
-      source: { static: 'game', live: '', calculated: conditions.length > 0 },
+      source: {
+        static: 'game', live: '', calculated: conditions.length > 0,
+        fields: {
+          name: 'game', description: 'game', parameters: 'game', children: 'game',
+          conditions: 'calculated', currentState: 'game', originalData: 'game'
+        }
+      },
+      originalData: entityLib.pickOriginal(d, RGSS_SKILL_SCALARS, [], {
+        effectCount: arr(d.effects).length,
+        traitCount: rgssTraits(d).length
+      }),
       supported: true, warnings: []
     });
   }
@@ -1162,13 +1294,10 @@ async function shallowEntity(ctx, cat, snap, names, type, id) {
     const keys = ['restriction', 'priority', 'minTurns', 'min_turns', 'maxTurns', 'max_turns', 'autoRemovalTiming', 'auto_removal_timing', 'removeAtBattleEnd', 'remove_by_damage', 'chanceByDamage', 'removeByWalking', 'stepsToRemove', 'motion'];
     for (const k of keys) if (d[k] !== undefined) parameters.push(entityLib.param(k, k, d[k], 'basic'));
     const children = {};
-    const traits = Array.isArray(d.features) ? d.features : (Array.isArray(d.traits) ? d.traits : []);
-    if (traits.length) {
-      children.traits = traits.filter(isObj).map(t => ({
-        code: t.code, dataId: t.dataId !== undefined ? t.dataId : t.data_id, value: t.value,
-        text: entityLib.traitText(t.code, t.dataId !== undefined ? t.dataId : t.data_id, t.value)
-      }));
-    }
+    const stateTraits = rgssTraitRows(d, 'state', d.name);
+    if (stateTraits.length) children.traits = stateTraits;
+    const immState = rgssImmunities(d, cat, 'state', id, d.name);
+    if (immState.length) children.immunities = immState;
     const activeOn = [];
     for (const a of snapArr(ctx, 'actors')) {
       if (!a || !Array.isArray(a.states)) continue;
@@ -1187,7 +1316,16 @@ async function shallowEntity(ctx, cat, snap, names, type, id) {
         { act: 'state.add', label: 'Наложить состояние на персонажа', argsTemplate: { id: 0, stateId: id }, supported: true },
         { act: 'state.remove', label: 'Снять состояние с персонажа', argsTemplate: { id: 0, stateId: id }, supported: true }
       ],
-      source: { static: 'game', live: snapArr(ctx, 'actors').length ? 'game' : '', calculated: false },
+      source: {
+        static: 'game', live: snapArr(ctx, 'actors').length ? 'game' : '', calculated: false,
+        fields: {
+          name: 'game', description: 'game', parameters: 'game', children: 'game',
+          currentState: snapArr(ctx, 'actors').length ? 'game' : 'unknown', originalData: 'game'
+        }
+      },
+      originalData: entityLib.pickOriginal(d, RGSS_STATE_SCALARS, [], {
+        traitCount: rgssTraits(d).length
+      }),
       supported: true, warnings: []
     });
   }
@@ -1214,6 +1352,10 @@ async function shallowEntity(ctx, cat, snap, names, type, id) {
         value1: e.value1, value2: e.value2, text: entityLib.effectText(e.code, e.dataId !== undefined ? e.dataId : e.data_id)
       }));
     }
+    const trItem = rgssTraitRows(d, type, d.name);
+    if (trItem.length) children.traits = trItem;
+    const immItem = rgssImmunities(d, cat, type, id, d.name);
+    if (immItem.length) children.immunities = immItem;
     return entityLib.makeEntity({
       id: id, type: type, engine: 'rgss',
       originalName: nm.originalName, localizedName: nm.localizedName, description: nm.description,
@@ -1222,7 +1364,17 @@ async function shallowEntity(ctx, cat, snap, names, type, id) {
       conditions: [], unlockRequirements: [],
       currentState: currentState,
       availableActions: [{ act: 'item.set', label: 'Установить количество', argsTemplate: { kind: type, id: id, n: 1 }, supported: true }],
-      source: { static: 'game', live: sn ? 'game' : '', calculated: false },
+      source: {
+        static: 'game', live: sn ? 'game' : '', calculated: false,
+        fields: {
+          name: 'game', description: 'game', parameters: 'game', children: 'game',
+          currentState: sn ? 'game' : 'unknown', originalData: 'game'
+        }
+      },
+      originalData: entityLib.pickOriginal(d, RGSS_ITEM_SCALARS, [], {
+        effectCount: arr(d.effects).length,
+        traitCount: rgssTraits(d).length
+      }),
       supported: true, warnings: []
     });
   }
@@ -1244,12 +1396,24 @@ async function shallowEntity(ctx, cat, snap, names, type, id) {
       });
     }
     if (learnings.length) children.learnings = learnings;
+    const trClass = rgssTraitRows(d, 'class', d.name);
+    if (trClass.length) children.traits = trClass;
+    const immClass = rgssImmunities(d, cat, 'class', id, d.name);
+    if (immClass.length) children.immunities = immClass;
     return entityLib.makeEntity({
       id: id, type: 'class', engine: 'rgss',
       originalName: nm.originalName, localizedName: nm.localizedName, description: '',
       icon: null, image: null, parameters: [], children: children,
       conditions: [], unlockRequirements: [], currentState: {},
-      availableActions: [], source: { static: 'game', live: '', calculated: false },
+      availableActions: [],
+      source: {
+        static: 'game', live: '', calculated: false,
+        fields: { name: 'game', children: 'game', originalData: 'game' }
+      },
+      originalData: entityLib.pickOriginal(d, RGSS_CLASS_SCALARS, ['expParams'], {
+        learningCount: arr(d.learnings).length,
+        traitCount: rgssTraits(d).length
+      }),
       supported: true, warnings: []
     });
   }
@@ -1267,13 +1431,37 @@ async function shallowEntity(ctx, cat, snap, names, type, id) {
     const commands = list.slice(0, 500).map(c => previewLib.decodeCommand(normalizeCommand(c), { engine: 'rgss' }));
     const children = { commands: commands };
     if (list.length > 500) children.commandsTruncated = true;
+    // 0.90-фикс (P2-24): условия запуска общего события (как в MV).
+    const conditions = [];
+    if (trigger !== 0 && switchId) {
+      const live = liveOf(ctx, {});
+      const nmSw = conditionsLib.named({ label: ctx && ctx.label }, names.switchName(switchId), 'Переключатель #' + switchId);
+      const c = conditionsLib.makeCondition(Object.assign({
+        id: 'c1', type: 'switch', idRef: switchId, operator: 'on', required: { value: true },
+        activatable: true, action: { act: 'switch.set', args: { id: switchId, v: true } },
+        reason: '', source: 'game', raw: { commonEventId: id, trigger: trigger, switchId: switchId }
+      }, nmSw));
+      const ev = conditionsLib.evalCondition(c, live);
+      c.current = ev.current; c.met = ev.met;
+      conditions.push(c);
+    }
     return entityLib.makeEntity({
       id: id, type: 'common_event', engine: 'rgss',
       originalName: nm.originalName, localizedName: nm.localizedName, description: '',
       icon: null, image: null, parameters: parameters, children: children,
-      conditions: [], unlockRequirements: [], currentState: {},
+      conditions: conditions, unlockRequirements: conditions, currentState: {},
       availableActions: [{ act: 'common.run', label: 'Запустить общее событие', argsTemplate: { id: id }, supported: true }],
-      source: { static: d ? 'game' : '', live: snapCe ? 'game' : '', calculated: false },
+      source: {
+        static: d ? 'game' : '', live: snapCe ? 'game' : '', calculated: false,
+        fields: {
+          name: 'game', parameters: 'game', children: 'game',
+          conditions: conditions.length ? 'calculated' : 'unknown',
+          currentState: 'game', originalData: (d || snapCe) ? 'game' : 'unknown'
+        }
+      },
+      originalData: entityLib.pickOriginal(base, RGSS_CE_SCALARS, [], {
+        commandCount: list.length
+      }),
       supported: true, warnings: []
     });
   }

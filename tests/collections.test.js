@@ -304,9 +304,9 @@ app.server.on('listening', async () => {
     assert.strictEqual(r.code, 400, 'export без id — 400');
     r = await req(port, 'GET', '/api/collections/export?id=nope');
     assert.strictEqual(r.code, 404);
-    r = await req(port, 'POST', '/api/collections/apply', { id: trsId });
+    r = await req(port, 'POST', '/api/collections/apply', { confirm: true,  id: trsId });
     assert.strictEqual(r.code, 400, 'apply без gameExe — 400');
-    r = await req(port, 'POST', '/api/collections/apply', { id: 'nope', gameExe: exe });
+    r = await req(port, 'POST', '/api/collections/apply', { confirm: true,  id: 'nope', gameExe: exe });
     assert.strictEqual(r.code, 404, 'apply неизвестной — 404');
     r = await req(port, 'POST', '/api/collections/analyze', { id: 'nope', gameExe: exe });
     assert.strictEqual(r.code, 404);
@@ -359,7 +359,7 @@ app.server.on('listening', async () => {
     assert.ok(!app.trs.get(exe)['新しい'], 'новая строка не добавлена dry-run-ом');
 
     // apply trs
-    r = await req(port, 'POST', '/api/collections/apply', { id: trsId, gameExe: exe });
+    r = await req(port, 'POST', '/api/collections/apply', { confirm: true,  id: trsId, gameExe: exe });
     assert.strictEqual(r.code, 200, JSON.stringify(r.json));
     assert.strictEqual(r.json.applied, 3);
     assert.strictEqual(r.json.changed, 3);
@@ -375,7 +375,7 @@ app.server.on('listening', async () => {
     assert.strictEqual(cache['始める'].to, 'ru');
     assert.strictEqual(cache['新しい'].from, 'ja', 'новая строка получила языки из конфига');
     // повторный apply: changed=0
-    r = await req(port, 'POST', '/api/collections/apply', { id: trsId, gameExe: exe });
+    r = await req(port, 'POST', '/api/collections/apply', { confirm: true,  id: trsId, gameExe: exe });
     assert.strictEqual(r.json.changed, 0, 'повторный apply — без изменений');
     assert.strictEqual(r.json.applied, 3);
 
@@ -389,7 +389,7 @@ app.server.on('listening', async () => {
     assert.strictEqual(r.json.changes, 1);
     assert.ok(r.json.preview[0].after.includes('100 проц. готово'), JSON.stringify(r.json.preview));
     assert.strictEqual(app.trs.get(exe)['прогресс'].dst, '100% готово', 'analyze replace не пишет');
-    r = await req(port, 'POST', '/api/collections/apply', { id: repId, gameExe: exe });
+    r = await req(port, 'POST', '/api/collections/apply', { confirm: true,  id: repId, gameExe: exe });
     assert.strictEqual(r.code, 200, JSON.stringify(r.json));
     assert.strictEqual(r.json.applied, 1);
     assert.strictEqual(r.json.changed, 1);
@@ -401,7 +401,7 @@ app.server.on('listening', async () => {
     const rep2 = r.json.id;
     r = await req(port, 'POST', '/api/collections/analyze', { id: rep2, gameExe: exe });
     assert.strictEqual(r.json.affected, 1, 'строка «стартовать» будет изменена');
-    r = await req(port, 'POST', '/api/collections/apply', { id: rep2, gameExe: exe });
+    r = await req(port, 'POST', '/api/collections/apply', { confirm: true,  id: rep2, gameExe: exe });
     assert.strictEqual(r.json.changed, 1);
     assert.strictEqual(app.trs.get(exe)['始める'].dst, 'начинать');
 

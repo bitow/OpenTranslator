@@ -108,6 +108,7 @@ function tokenFor(tmp, exe) {
   const exeMv = path.join(tmp, 'mvgame', 'Game.exe');
   fs.mkdirSync(path.join(tmp, 'mvgame', 'www', 'js'), { recursive: true });
   fs.writeFileSync(path.join(tmp, 'mvgame', 'www', 'js', 'rpg_objects.js'), '// stub', 'utf8');
+  fs.writeFileSync(path.join(tmp, 'mvgame', 'www', 'index.html'), '<html><body></body></html>', 'utf8');
   fs.writeFileSync(exeMv, 'MZ', 'utf8');
   const exeRp = path.join(tmp, 'rpgame', 'Game.exe');
   fs.mkdirSync(path.join(tmp, 'rpgame', 'game'), { recursive: true });
@@ -135,7 +136,7 @@ function tokenFor(tmp, exe) {
     // --- B. Ren'Py: результат без gameExe -----------------------------------
     r = await req(port, 'POST', '/api/renpy/vars/snapshot', { gameExe: exeRp, vars: { money: '5' } }, { 'X-OT-Hook': TOK_R });
     assert.strictEqual(r.code, 200, 'B: snapshot Ren\'Py с токеном → 200');
-    r = await req(port, 'POST', '/api/renpy/vars/set', { gameExe: exeRp, name: 'money', value: 100 }, { Origin: ownOrigin });
+    r = await req(port, 'POST', '/api/renpy/vars/set', { confirm: true,  gameExe: exeRp, name: 'money', value: 100 }, { Origin: ownOrigin });
     assert.strictEqual(r.code, 200, 'B: vars/set из UI → 200: ' + (r.raw || ''));
     const cmdId = r.json && r.json.id;
     assert.ok(cmdId, 'B: получен id команды');
@@ -146,7 +147,7 @@ function tokenFor(tmp, exe) {
     r = await req(port, 'POST', '/api/renpy/commands/result', { id: cmdId, ok: true, value: 100 }, { 'X-OT-Hook': TOK_R });
     assert.strictEqual(r.code, 200, 'B: результат без gameExe (токен верный) → 200, не 403');
     // Без токена тот же контракт — 403 (игра найдена по id → проверка токена работает).
-    r = await req(port, 'POST', '/api/renpy/vars/set', { gameExe: exeRp, name: 'money', value: 7 }, { Origin: ownOrigin });
+    r = await req(port, 'POST', '/api/renpy/vars/set', { confirm: true,  gameExe: exeRp, name: 'money', value: 7 }, { Origin: ownOrigin });
     const cmdId2 = r.json && r.json.id;
     r = await req(port, 'POST', '/api/renpy/commands/result', { id: cmdId2, ok: true, value: 7 });
     assert.strictEqual(r.code, 403, 'B: результат без gameExe и без токена → 403');
@@ -159,7 +160,7 @@ function tokenFor(tmp, exe) {
     assert.strictEqual(r.code, 200, 'E: пресет создан: ' + (r.raw || ''));
     const prId = r.json.preset && r.json.preset.id;
     assert.ok(prId, 'E: id пресета');
-    r = await req(port, 'POST', '/api/cheat/presets/apply', { gameExe: exeMv, id: prId }, { Origin: ownOrigin });
+    r = await req(port, 'POST', '/api/cheat/presets/apply', { confirm: true,  gameExe: exeMv, id: prId }, { Origin: ownOrigin });
     assert.strictEqual(r.code, 200, 'E: apply пресета → 200: ' + (r.raw || ''));
     assert.strictEqual(r.json.ok, true, 'E: apply ok');
     assert.ok(Array.isArray(r.json.commands) && r.json.commands.length === 2, 'E: 2 команды собраны из actions');
@@ -169,7 +170,7 @@ function tokenFor(tmp, exe) {
       name: 'Тест renpy-actions', engine: 'renpy', actions: [{ act: 'switch.set', args: { id: 1, v: true } }]
     }, { Origin: ownOrigin });
     const prRp = r.json.preset && r.json.preset.id;
-    r = await req(port, 'POST', '/api/cheat/presets/apply', { gameExe: exeRp, id: prRp }, { Origin: ownOrigin });
+    r = await req(port, 'POST', '/api/cheat/presets/apply', { confirm: true,  gameExe: exeRp, id: prRp }, { Origin: ownOrigin });
     assert.strictEqual(r.code, 400, 'E: actions-пресет для renpy → 400 (не тихий ok)');
   } finally {
     try { app.server.close(); } catch (e) { /* noop */ }

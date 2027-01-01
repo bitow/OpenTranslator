@@ -27,6 +27,7 @@
 const fs = require('fs');
 const path = require('path');
 const scn = require('./scn');
+const engineLib = require('./engine');
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
@@ -49,40 +50,22 @@ function normExe(exe) {
 function normEngine(e) {
   const s = String(e || '').toLowerCase();
   if (!s) return '';
-  if (s === 'mv' || s === 'rpgmv' || s === 'rpgmz') return 'mv';
+  if (s === 'mv' || s === 'mz' || s === 'rpgmv' || s === 'rpgmz') return 'mv';
   if (s === 'krkr' || s === 'krkrz' || s === 'kag3') return 'krkr';
   if (s === 'renpy') return 'renpy';
   if (s === 'rgss' || s === 'rpgmxp' || s === 'rpgvx' || s === 'rpgvxa' || s === 'rpgmvxa') return 'rgss';
   return s;
 }
 
-// Детект движка по папке игры (маркеры те же, что в launch.js):
-//   mv    — index.html + js/rmmz_objects.js (www/ или плоская MZ);
-//   renpy — renpy/ или game/script.rpy;
-//   rgss  — Data/*.rvdata2|rxdata;
-//   krkr  — data.xp3 или data/**/*.ks;
-//   other — всё остальное (хук переводит на лету).
+// Детект движка по папке игры — единый детектор 0.90 (server/engine.js).
+// MZ отдаётся как 'mv': batch-конвейер (пред-перевод/экстракторы) и его
+// потребители (server/index.js export-text/autotr, tests/batch.test.js,
+// tests/export-text.test.js) исторически работают с общей семьёй MV/MZ.
 function detectEngine(gameExe) {
-  const root = path.dirname(String(gameExe || ''));
-  for (const cand of [path.join(root, 'www'), root]) {
-    if (fs.existsSync(path.join(cand, 'index.html')) &&
-        (fs.existsSync(path.join(cand, 'js', 'rmmz_objects.js')) ||
-         fs.existsSync(path.join(cand, 'js', 'rmmv_objects.js')) ||
-         fs.existsSync(path.join(cand, 'js', 'rpg_objects.js')))) return 'mv';
-  }
-  if (fs.existsSync(path.join(root, 'renpy')) ||
-      fs.existsSync(path.join(root, 'game', 'script.rpy'))) return 'renpy';
   try {
-    if (fs.readdirSync(path.join(root, 'Data')).some(f => /\.(rvdata2?|rxdata)$/i.test(f))) return 'rgss';
-  } catch (e) { /* нет Data/ */ }
-  if (fs.existsSync(path.join(root, 'data.xp3'))) return 'krkr';
-  if (scn.findKsFiles(path.join(root, 'data'), 1).length) return 'krkr';
-  // Wolf RPG: Data.wolf / data-wolf + маркеры движка.
-  try {
-    const wolfLib = require('./wolf');
-    if (wolfLib.detectWolf(gameExe)) return 'wolf';
-  } catch (e) { /* wolf не читается */ }
-  return 'other';
+    const info = engineLib.detectEngineInfo(gameExe);
+    return info.engine === 'mz' ? 'mv' : info.engine;
+  } catch (e) { return 'other'; }
 }
 
 // 0.89 QA: строки из JS-плагинов и скриптов (журналы квестов, книги предметов,

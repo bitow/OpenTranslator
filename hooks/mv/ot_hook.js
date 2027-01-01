@@ -90,6 +90,7 @@
   // Beacons: fire-and-forget async fetch — диагностика без node-интеграции.
   function beacon(obj) {
     try {
+      if (obj && obj.info && typeof obj.info === 'object' && !obj.info.version) obj.info.version = '0.90';
       fetch(BRIDGE + '/api/hook/hello', {
         method: 'POST',
         headers: hookHeaders({ 'Content-Type': 'text/plain' }),
@@ -138,10 +139,13 @@
 
   // node-помощник: синхронно для вызывающего — POST в мост, печатает ответ.
   // ВАЖНО: при node -e аргументы лежат в argv[1], argv[2] (argv[0] = node).
-  var HELPER_SRC = 'const http=require("http");const u=new URL(process.argv[1]);' +
+  // 0.90: шлём X-OT-Ts/X-OT-Nonce (как и остальные запросы к мосту).
+  var HELPER_SRC = 'const http=require("http"),crypto=require("crypto");const u=new URL(process.argv[1]);' +
     'const body=process.argv[2]||"";const req=http.request({hostname:u.hostname,' +
     'port:u.port,path:u.pathname+u.search,method:"POST",headers:{"Content-Type":"application/json",' +
     '"X-OT-Hook":process.argv[3]||"",' +
+    '"X-OT-Ts":String(Date.now()),' +
+    '"X-OT-Nonce":crypto.randomBytes(16).toString("hex"),' +
     '"Content-Length":Buffer.byteLength(body)}},res=>{let a="";res.on("data",c=>a+=c);' +
     'res.on("end",()=>{process.stdout.write(a)})});req.on("error",()=>{process.stdout.write("")});' +
     'req.write(body);req.end();';
@@ -169,12 +173,30 @@
   if (!HOOK_TOKEN) {
     try { var _otc1 = otHookConfig(); if (_otc1 && _otc1.hookToken) HOOK_TOKEN = String(_otc1.hookToken); } catch (eT1) { /* noop */ }
   }
+  // 0.90: случайный hex ≥16 символов для X-OT-Nonce (crypto, если есть).
+  var OT_NONCE_SEQ = 0;
+  function otNonce() {
+    try {
+      var crN = require('crypto');
+      if (crN && typeof crN.randomBytes === 'function') return crN.randomBytes(16).toString('hex');
+    } catch (eN) { /* нет node crypto — fallback */ }
+    var sN = '';
+    while (sN.length < 32) sN += Math.floor(Math.random() * 16).toString(16);
+    OT_NONCE_SEQ++;
+    return sN + ('00000000' + OT_NONCE_SEQ.toString(16)).slice(-8);
+  }
   function hookHeader(x) {
-    try { if (HOOK_TOKEN) x.setRequestHeader('X-OT-Hook', HOOK_TOKEN); } catch (e) { /* noop */ }
+    try {
+      if (HOOK_TOKEN) x.setRequestHeader('X-OT-Hook', HOOK_TOKEN);
+      x.setRequestHeader('X-OT-Ts', String(Date.now()));
+      x.setRequestHeader('X-OT-Nonce', otNonce());
+    } catch (e) { /* noop */ }
   }
   function hookHeaders(base) {
     var h = base || {};
     if (HOOK_TOKEN) h['X-OT-Hook'] = HOOK_TOKEN;
+    h['X-OT-Ts'] = String(Date.now());
+    h['X-OT-Nonce'] = otNonce();
     return h;
   }
 
@@ -186,8 +208,9 @@
   // и ждём до 6 с (0.87: было 20 с), пока /api/hook/ping не ответит. Только
   // когда лаунчер не задал OT_BRIDGE (через программу сервер уже есть).
   // ============================================================
-  var OT_PING_SRC = 'const http=require("http");const u=new URL(process.argv[1]);' +
-    'const r=http.get({hostname:u.hostname,port:u.port,path:u.pathname,timeout:1200},res=>{let a="";res.on("data",c=>a+=c);' +
+  var OT_PING_SRC = 'const http=require("http"),crypto=require("crypto");const u=new URL(process.argv[1]);' +
+    'const r=http.get({hostname:u.hostname,port:u.port,path:u.pathname,timeout:1200,headers:{"X-OT-Ts":String(Date.now()),' +
+    '"X-OT-Nonce":crypto.randomBytes(16).toString("hex")}},res=>{let a="";res.on("data",c=>a+=c);' +
     'res.on("end",()=>{process.stdout.write(/ok/.test(a)?"1":"0")})});r.on("error",()=>process.stdout.write("0"));' +
     'r.on("timeout",()=>{try{r.destroy()}catch(e){}process.stdout.write("0")});';
   function otHookConfig() {
@@ -493,6 +516,10 @@
   var overlayBusy = false;
   var overlayQueued = null;   // последний текст, пришедший во время запроса
   var overlayLast = null;     // последний отправленный текст (дедуп)
+  // 0.90: поколение показанной реплики — поздний перевод старой строки не
+  // перезаписывает оверлей свежей (F-13).
+  var overlayGen = 0;
+  var overlayReqGen = {};     // текст -> поколение показа (translate())
   function overlayPush(text) {
     if (!OVERLAY || !text) return;
     if (overlayBusy) { overlayQueued = text; return; }
@@ -814,6 +841,9 @@
     }
   }
   var evalGuardLogged = false;
+  var cmdBusy = false;
+  // 0.90: асинхронный опрос очереди eval-моста (без sync XHR). В окружениях
+  // без рабочего fetch — легаси-путь на асинхронном XMLHttpRequest.
   function commandTick() {
     // Объекты игры ($gameVariables и пр.) появляются после Scene_Boot —
     // на ранних экранах их может не быть. Не блокируем опрос: пусть команда
@@ -823,35 +853,88 @@
       evalGuardLogged = true;
       try { bootLog('eval: игровые объекты ещё не созданы (ждём Scene_Boot)'); } catch (e) { /* нет bootLog */ }
     }
+    if (cmdBusy) return;
+    cmdBusy = true;
     var url = BRIDGE + '/api/game/commands?gameExe=' + encodeURIComponent(GAME_EXE || '');
-    var txt = '';
+    var done = function () { cmdBusy = false; };
+    var guardTimer = null;
+    var clearGuard = function () {
+      if (guardTimer !== null) { try { if (typeof clearTimeout === 'function') clearTimeout(guardTimer); } catch (eG) { /* noop */ } guardTimer = null; }
+    };
+    try { guardTimer = setTimeout(function () { clearGuard(); done(); }, 3500); } catch (eGt) { guardTimer = null; }
+
+    function handleDoc(doc) {
+      var cmds = (doc && Array.isArray(doc.commands)) ? doc.commands : [];
+      for (var i = 0; i < cmds.length; i++) {
+        var c = cmds[i];
+        if (!c || !c.id) continue;
+        var out = runEvalCode(c.code);
+        var payload = { id: String(c.id), gameExe: GAME_EXE, ok: !!out.ok };
+        if (out.ok) payload.result = out.result;
+        else payload.error = out.error;
+        try { bridgePostAsync('/api/game/commands/result', payload, true); } catch (e) { /* молчим */ }
+      }
+    }
+
+    var p = null;
+    var opts = { method: 'GET', headers: hookHeaders() };
+    var ctrl = null, timer = null;
+    if (typeof AbortController === 'function') {
+      try {
+        ctrl = new AbortController();
+        opts.signal = ctrl.signal;
+        timer = setTimeout(function () { try { ctrl.abort(); } catch (eA) { /* noop */ } }, 3000);
+      } catch (eAc) { ctrl = null; timer = null; }
+    }
+    var clearTimer = function () {
+      if (timer !== null) { try { if (typeof clearTimeout === 'function') clearTimeout(timer); } catch (eT) { /* noop */ } timer = null; }
+    };
+    try { p = fetch(url, opts); } catch (e) { p = null; }
+    if (!p || typeof p.then !== 'function') {
+      clearTimer(); clearGuard(); done();
+      xhrGetJson(url, function (doc) { handleDoc(doc); });
+      return;
+    }
+    p.then(function (r) { return (r && typeof r.json === 'function') ? r.json() : null; })
+      .then(function (doc) { handleDoc(doc); })
+      .catch(function () { /* мост недоступен — следующий тик */ })
+      .then(function () { clearTimer(); clearGuard(); done(); }, function () { clearTimer(); clearGuard(); done(); });
+  }
+  // Легаси-фолбэк GET (старый Chromium/тестовые заглушки без Promise-fetch):
+  // XMLHttpRequest в АСИНХРОННОМ режиме (третий аргумент open не false),
+  // главный поток не блокируется; результат — в onload (или сразу, если
+  // заглушка заполнила responseText синхронно).
+  function xhrGetJson(url, cb) {
     try {
       var x = new XMLHttpRequest();
-      x.open('GET', url, false);
-      hookHeader(x); // 0.87/T-05: X-OT-Hook
+      x.open('GET', url);
+      try { hookHeader(x); } catch (eH) { /* noop */ }
+      var handled = false;
+      function take() {
+        if (handled) return;
+        try {
+          if (x.status === 200) {
+            handled = true;
+            var d = JSON.parse(x.responseText || '{}');
+            if (cb) cb(d);
+          }
+        } catch (eP) { /* битый JSON — молчим */ }
+      }
+      try {
+        x.onload = function () { take(); };
+        x.onerror = function () { handled = true; };
+      } catch (eL) { /* старый XHR */ }
       x.send();
-      if (x.status === 200) txt = x.responseText || '';
-    } catch (e) { return; } // мост недоступен — следующий тик
-    if (!txt) return;
-    var doc = null;
-    try { doc = JSON.parse(txt); } catch (e) { return; }
-    var cmds = (doc && Array.isArray(doc.commands)) ? doc.commands : [];
-    for (var i = 0; i < cmds.length; i++) {
-      var c = cmds[i];
-      if (!c || !c.id) continue;
-      var out = runEvalCode(c.code);
-      var payload = { id: String(c.id), gameExe: GAME_EXE, ok: !!out.ok };
-      if (out.ok) payload.result = out.result;
-      else payload.error = out.error;
-      try { bridgePost('/api/game/commands/result', payload, true); } catch (e) { /* молчим */ }
-    }
+      take();
+    } catch (e) { /* мост недоступен */ }
   }
 
   function bridgePost(pathName, payloadObj, quiet) {
     var body = JSON.stringify(payloadObj);
     if (!quiet) bootLog('bridgePost ' + pathName + ' hasNode=' + hasNode + ' nodeExe=' + NODE_EXE + ' gameExe=' + GAME_EXE);
-    // Крупные тела (снимок читов ~100 КБ) не лезут в аргументы процесса
-    // (лимит Windows ~32 КБ) — их шлём XHR-ом, он идёт с CORS '*'
+    // 0.90: легаси-транспорт только для окружений без рабочего fetch
+    // (старый Chromium). execFileSync — для небольших тел (< 6000, лимит
+    // argv Windows ~32 КБ); крупные тела шлёт bridgePostAsync через fetch.
     if (hasNode && body.length < 6000) {
       try {
         var out = require('child_process').execFileSync(
@@ -863,29 +946,94 @@
         return null;
       }
     }
-    // запасной путь: синхронный XHR с text/plain (без CORS-preflight)
-    try {
-      var x = new XMLHttpRequest();
-      x.open('POST', BRIDGE + pathName, false);
-      x.setRequestHeader('Content-Type', 'text/plain');
-      hookHeader(x); // 0.87/T-05: X-OT-Hook
-      x.send(body);
-      return JSON.parse(x.responseText);
-    } catch (e) {
-      beacon({ exe: GAME_EXE, info: { stage: 'xhr-fail', err: String(e), via: pathName } });
-      bootLog('bridgePost XHR fail: ' + e);
-      return null;
+    return null;
+  }
+
+  // 0.90: асинхронный POST в мост (fetch + AbortController 3 с), ошибки
+  // гасим; cb(doc|null) вызывается всегда. Если fetch недоступен/заглушён —
+  // легаси-фолбэк bridgePost (только мелкие тела).
+  function bridgePostAsync(pathName, payloadObj, quiet, cb) {
+    var body = JSON.stringify(payloadObj || {});
+    if (!quiet) bootLog('bridgePostAsync ' + pathName);
+    var finished = false;
+    function finish(doc) {
+      if (finished) return;
+      finished = true;
+      try { if (cb) cb(doc); } catch (eCb) { /* noop */ }
     }
+    var ctrl = null, timer = null;
+    var clearT = function () {
+      if (timer !== null) { try { if (typeof clearTimeout === 'function') clearTimeout(timer); } catch (eT) { /* noop */ } timer = null; }
+    };
+    var opts = { method: 'POST', headers: hookHeaders({ 'Content-Type': 'text/plain' }), body: body };
+    if (typeof AbortController === 'function') {
+      try {
+        ctrl = new AbortController();
+        opts.signal = ctrl.signal;
+        timer = setTimeout(function () { try { ctrl.abort(); } catch (eA) { /* noop */ } }, 3000);
+      } catch (eAc) { ctrl = null; timer = null; }
+    }
+    var p = null;
+    try { p = fetch(BRIDGE + pathName, opts); } catch (e) { p = null; }
+    if (!p || typeof p.then !== 'function') {
+      clearT();
+      finish(bridgePost(pathName, payloadObj, quiet));
+      return;
+    }
+    p.then(function (r) { return (r && typeof r.json === 'function') ? r.json() : null; })
+      .then(function (doc) { clearT(); finish(doc); })
+      .catch(function () { clearT(); finish(null); });
   }
 
   var pendingTr = {};   // текст -> true (идёт фоновый перевод)
+  var failUntil = {};   // 0.90: негативный TTL (текст -> время, мс)
+  var FAIL_TTL = 3000;  // 2–3 с: ошибка не кэшируется навсегда
+  var TR_POOL = 4;      // 0.90: не более 4–6 параллельных fetch перевода
+  var TR_TIMEOUT = 12000; // 10–15 с
+  var trQueue = [];
+  var trQueued = {};
+  var trActive = 0;
+
+  function otNow() { try { return Date.now(); } catch (e) { return (new Date()).getTime(); } }
+  function failUntilActive(text) {
+    var t = failUntil[text];
+    if (!t) return false;
+    if (t > otNow()) return true;
+    delete failUntil[text];
+    return false;
+  }
+  function failUntilSet(text) {
+    failUntil[text] = otNow() + FAIL_TTL;
+    var n = 0;
+    for (var k in failUntil) { if (++n > 1000) { failUntil = {}; break; } }
+  }
+  function trEnqueue(text, prio) {
+    if (!text || typeof text !== 'string') return;
+    if (cache[text] !== undefined) return;
+    if (pendingTr[text] || trQueued[text]) return;
+    if (failUntilActive(text)) return;
+    trQueued[text] = true;
+    if (prio) trQueue.unshift(text); else trQueue.push(text);
+    trPump();
+  }
+  function trPump() {
+    while (trActive < TR_POOL && trQueue.length > 0) {
+      var t = trQueue.shift();
+      if (!trQueued[t]) continue;
+      delete trQueued[t];
+      if (cache[t] !== undefined) continue;
+      trStart(t);
+    }
+  }
 
   // Перевод строки. Попадание кэша — мгновенно; промах НЕ блокирует игру:
   // оригинал уходит в сообщение сразу, перевод приходит фоном и подменяет
-  // текущую строку (mapperRerender). Раньше bridgePost был синхронным —
-  // игра «провисала» до ответа движка на каждую новую реплику.
+  // текущую строку (mapperRerender / refreshMessageWindow).
   function translate(text) {
     if (!text) return text;
+    // 0.90: поколение показа — запоминаем, в какой «реплике» запрошен текст.
+    overlayGen++;
+    if (typeof text === 'string') overlayReqGen[text] = overlayGen;
     var dst = cache[text];
     if (dst) {
       overlayPush(dst); // : последняя строка в оверлей (и при попадании в кэш)
@@ -895,31 +1043,135 @@
     return text;
   }
 
-  // Синхронный перевод строки, которую рисую прямо сейчас (drawText):
-  // меню/подписи/значения часто рисуются один раз, и асинхронный ответ их
-  // уже не догонит. Синхронный XHR на localhost (text/plain — без preflight).
+  // 0.90: перевод строки, которую рисуют прямо сейчас (drawText/drawTextEx).
+  // Только кэш + негативный TTL; промах → фоновая очередь (оригинал в кадр).
+  // Синхронного XHR здесь больше нет — игровой поток не блокируется (F-02).
   function syncTranslate(text) {
     if (!text || typeof text !== 'string') return text;
     var c = cache[text];
     if (c !== undefined) return c === text ? text : c;
     if (!uiWant(text)) return text;
-    try {
-      var x = new XMLHttpRequest();
-      x.open('POST', BRIDGE + '/api/game/translate', false);
-      x.setRequestHeader('Content-Type', 'text/plain');
-      hookHeader(x); // 0.87/T-05: X-OT-Hook
-      x.send(JSON.stringify({ text: text, gameExe: GAME_EXE }));
-      if (x.status === 200) {
-        var j = JSON.parse(x.responseText || '{}');
-        // : ошибка движка — не кэшируем оригинал как «перевод», иначе
-        // строка залипнет навсегда (до перезапуска страницы).
-        if (j && j.error) return text;
-        var d = (j && j.translated) || '';
-        if (d && d !== text) { cacheSet(text, d); return d; }
-        cacheSet(text, text);         // нет перевода — не дёргаем повторно
-      }
-    } catch (e) { /* мост недоступен — рисуем оригинал */ }
+    if (failUntilActive(text)) return text;
+    trEnqueue(text, true);
     return text;
+  }
+
+  function otApplyTranslation(text, dst) {
+    // 0.90: оверлей обновляем только если эта строка всё ещё актуальна —
+    // поздний ответ старой реплики не перезаписывает свежую (F-13).
+    if (overlayReqGen[text] !== undefined && overlayReqGen[text] === overlayGen) overlayPush(dst);
+    // 0.90: UI-callbacks забираем и чистим uiPending/uiSeen всегда (успех),
+    // даже если перевод совпал с оригиналом.
+    var cbs = uiPending[text];
+    delete uiPending[text];
+    delete uiSeen[text];
+    if (dst === text) return;
+    try {
+      // copy-line должен копировать свежий перевод, а не оригинал из add().
+      if (lastRaw === text) lastDst = dst;
+      // Подмена на лету: MV-сообщение из нескольких строк собирается
+      // отдельными add() — заменяем ВСЕ вхождения этой строки в _texts и
+      // перерисовываем окно сообщения (раньше обновлялась только последняя).
+      var replaced = false;
+      try {
+        var gm = window.$gameMessage;
+        if (gm && gm._texts && gm._texts.length) {
+          for (var i = 0; i < gm._texts.length; i++) {
+            if (gm._texts[i] === text) { gm._texts[i] = dst; replaced = true; }
+          }
+        }
+      } catch (e) { /* нет доступа */ }
+      if (replaced) {
+        try {
+          // Обновляем окно НА МЕСТЕ (без startMessage): перерисовка
+          // сохраняет позицию печати/паузу и не оставляет окно пустым.
+          var win = mapperFindWindow();
+          if (win) refreshMessageWindow(win);
+        } catch (eW) { /* noop */ }
+        // Катсцены «Show Scrolling Text» (Window_ScrollText) читают
+        // $gameMessage.allText() один раз в startMessage — если окно уже
+        // показывает эту строку, перерисовываем его с переводом.
+        try {
+          var sc = window.SceneManager && window.SceneManager._scene;
+          var sw = sc && sc._scrollTextWindow;
+          if (sw && sw._text && typeof sw.refresh === 'function' && String(sw._text).indexOf(text) >= 0) {
+            var gm2 = window.$gameMessage;
+            var all = (gm2 && typeof gm2.allText === 'function') ? gm2.allText() : ((gm2 && gm2._texts) || []).join('\n');
+            if (all) { sw._text = all; sw.refresh(); }
+          }
+        } catch (eS) { /* нет окна прокрутки */ }
+      } else if (lastRaw === text) {
+        mapperRerender(dst);
+      }
+    } catch (e2) { /* noop */ }
+
+    // 0.90: UI-callbacks (выборы/команды/подсказки) — по приходу перевода.
+    if (cbs) {
+      for (var c = 0; c < cbs.length; c++) { try { cbs[c](dst); } catch (eCb) { /* noop */ } }
+    }
+    try { refreshChoiceWindows(text); } catch (eRc) { /* noop */ }
+    // 0.90: перерисовать окна, чьи списки ещё содержат оригинал (кэш уже
+    // обновлён — sweepWindows подставит перевод и вызовет refresh).
+    try { sweepWindows(); } catch (eSw) { /* noop */ }
+  }
+
+  function trStart(text) {
+    trActive++;
+    pendingTr[text] = true;
+    var finished = false;
+    var ctrl = null, timer = null;
+    var clearTimer = function () {
+      if (timer !== null) { try { if (typeof clearTimeout === 'function') clearTimeout(timer); } catch (eT) { /* noop */ } timer = null; }
+    };
+    function finish() {
+      if (finished) return;
+      finished = true;
+      clearTimer();
+      delete pendingTr[text];
+      trActive--; if (trActive < 0) trActive = 0;
+      trPump();
+    }
+    function fail() {
+      if (finished) return;
+      // 0.90: ошибка/тайм-аут — только негативный TTL (не кэшируем навсегда).
+      failUntilSet(text);
+      delete uiPending[text];
+      delete uiSeen[text];
+      finish();
+    }
+    try {
+      var opts = {
+        method: 'POST',
+        headers: hookHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ text: text, gameExe: GAME_EXE })
+      };
+      if (typeof AbortController === 'function') {
+        try {
+          ctrl = new AbortController();
+          opts.signal = ctrl.signal;
+        } catch (eAc) { ctrl = null; }
+      }
+      // Тайм-аут 12 с: даже без AbortController строка не залипает в pending.
+      try {
+        timer = setTimeout(function () {
+          if (ctrl) { try { ctrl.abort(); } catch (eA) { /* noop */ } }
+          fail();
+        }, TR_TIMEOUT);
+      } catch (eTm) { timer = null; }
+      var p = fetch(BRIDGE + '/api/game/translate', opts);
+      if (!p || typeof p.then !== 'function') { fail(); return; }
+      p.then(function (r) { return r.json(); }).then(function (j) {
+        if (finished) return;
+        // : ошибка движка (j.error) — не кэшируем оригинал как перевод.
+        if (!j || j.error || !j.translated) { fail(); return; }
+        var dst = j.translated;
+        cacheSet(text, dst);
+        delete failUntil[text];
+        delete uiSeen[text];
+        otApplyTranslation(text, dst);
+        finish();
+      }).catch(function () { fail(); });
+    } catch (e) { fail(); }
   }
 
   // ============================================================
@@ -1084,60 +1336,10 @@
   }
 
   function scheduleTranslate(text) {
-    if (pendingTr[text]) return;
-    pendingTr[text] = true;
-    var done = function () { delete pendingTr[text]; };
-    try {
-      fetch(BRIDGE + '/api/game/translate', {
-        method: 'POST',
-        headers: hookHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ text: text, gameExe: GAME_EXE })
-      }).then(function (r) { return r.json(); }).then(function (j) {
-        // : ошибка движка (j.error) — не кэшируем оригинал как перевод,
-        // иначе строка залипнет до перезапуска (негативный кэш с TTL нет).
-        if (j && j.error) { overlayPush(text); return; }
-        var dst = (j && j.translated) || text;
-        cacheSet(text, dst);
-        overlayPush(dst);
-        if (dst === text) return;
-        // copy-line должен копировать свежий перевод, а не оригинал из add().
-        if (lastRaw === text) lastDst = dst;
-        // Подмена на лету: MV-сообщение из нескольких строк собирается
-        // отдельными add() — заменяем ВСЕ вхождения этой строки в _texts и
-        // перерисовываем окно сообщения (раньше обновлялась только последняя).
-        var replaced = false;
-        try {
-          var gm = window.$gameMessage;
-          if (gm && gm._texts && gm._texts.length) {
-            for (var i = 0; i < gm._texts.length; i++) {
-              if (gm._texts[i] === text) { gm._texts[i] = dst; replaced = true; }
-            }
-          }
-        } catch (e) { /* нет доступа */ }
-        if (replaced) {
-          try {
-            // Обновляем окно НА МЕСТЕ (без startMessage): перерисовка
-            // сохраняет позицию печати/паузу и не оставляет окно пустым.
-            var win = mapperFindWindow();
-            if (win) refreshMessageWindow(win);
-          } catch (e) { /* noop */ }
-          // Катсцены «Show Scrolling Text» (Window_ScrollText) читают
-          // $gameMessage.allText() один раз в startMessage — если окно уже
-          // показывает эту строку, перерисовываем его с переводом.
-          try {
-            var sc = window.SceneManager && window.SceneManager._scene;
-            var sw = sc && sc._scrollTextWindow;
-            if (sw && sw._text && typeof sw.refresh === 'function' && String(sw._text).indexOf(text) >= 0) {
-              var gm2 = window.$gameMessage;
-              var all = (gm2 && typeof gm2.allText === 'function') ? gm2.allText() : ((gm2 && gm2._texts) || []).join('\n');
-              if (all) { sw._text = all; sw.refresh(); }
-            }
-          } catch (e) { /* нет окна прокрутки */ }
-        } else if (lastRaw === text) {
-          mapperRerender(dst);
-        }
-      }).catch(function () { /* движок недоступен — оригинал остаётся */ }).then(done, done);
-    } catch (e) { done(); }
+    if (!text || typeof text !== 'string') return;
+    // 0.90: единая фоновая очередь (дедуп, пул ≤4, AbortController 12 с,
+    // негативный TTL 3 с). Результат применяет otApplyTranslation().
+    trEnqueue(text, true);
   }
 
   // ============================================================
@@ -1170,22 +1372,47 @@
   // ============================================================
   var mapperTable = null;   // действие -> { key, modifiers?, gamepad?, axes?, ... }
   var mapperOn = true;      // флаг перевода (translate-toggle)
+  var mapperBusy = false;   // 0.90: busy-guard async mapperLoad
+  var mapperGuardTimer = null;
   var lastRaw = '';         // оригинал последней строки (для перерисовки)
   var lastDst = '';         // её перевод (для copy-line)
   var padPrev = {};         // запаздывание кнопок: pad:button -> активное действие
   var axisPrev = {};        // запаздывание осей: pad:axis:sign:action -> bool
 
   function mapperLoad() {
-    try {
-      var x = new XMLHttpRequest();
-      x.open('GET', BRIDGE + '/api/mapper?gameExe=' + encodeURIComponent(GAME_EXE || ''), false); // синхронно — нужен до первого keydown; 0.87/T-06: профиль игры
-      hookHeader(x); // 0.87/T-05: X-OT-Hook
-      x.send();
-      if (x.status === 200) {
-        var d = JSON.parse(x.responseText);
-        if (d && d.mappings) mapperTable = d.mappings;
-      }
-    } catch (e) { /* мост ещё не поднялся — повторим на следующем тике */ }
+    if (mapperBusy) return;
+    mapperBusy = true;
+    var url = BRIDGE + '/api/mapper?gameExe=' + encodeURIComponent(GAME_EXE || ''); // 0.87/T-06: профиль игры
+    var clearGuard = function () {
+      if (mapperGuardTimer !== null) { try { if (typeof clearTimeout === 'function') clearTimeout(mapperGuardTimer); } catch (eG) { /* noop */ } mapperGuardTimer = null; }
+    };
+    var done = function () { mapperBusy = false; clearGuard(); };
+    try { mapperGuardTimer = setTimeout(function () { clearGuard(); mapperBusy = false; }, 3500); } catch (eGt) { mapperGuardTimer = null; }
+    var apply = function (d) { if (d && d.mappings) mapperTable = d.mappings; };
+    var opts = { method: 'GET', headers: hookHeaders() };
+    var ctrl = null, timer = null;
+    if (typeof AbortController === 'function') {
+      try {
+        ctrl = new AbortController();
+        opts.signal = ctrl.signal;
+        timer = setTimeout(function () { try { ctrl.abort(); } catch (eA) { /* noop */ } }, 3000);
+      } catch (eAc) { ctrl = null; timer = null; }
+    }
+    var clearTimer = function () {
+      if (timer !== null) { try { if (typeof clearTimeout === 'function') clearTimeout(timer); } catch (eT) { /* noop */ } timer = null; }
+    };
+    var p = null;
+    try { p = fetch(url, opts); } catch (e) { p = null; }
+    if (!p || typeof p.then !== 'function') {
+      // легаси-фолбэк: асинхронный XHR (главный поток не блокируется)
+      clearTimer(); clearGuard(); mapperBusy = false;
+      xhrGetJson(url, function (d) { apply(d); });
+      return;
+    }
+    p.then(function (r) { return (r && typeof r.json === 'function') ? r.json() : null; })
+      .then(function (d) { apply(d); })
+      .catch(function () { /* мост ещё не поднялся — повторим на следующем тике */ })
+      .then(function () { clearTimer(); done(); }, function () { clearTimer(); done(); });
   }
 
   // Модификаторы события в каноническом порядке сервера (Ctrl/Alt/Shift/Meta).
@@ -1270,14 +1497,33 @@
       bootLog('mapper: translate-toggle -> ' + (mapperOn ? 'on' : 'off'));
       if (mapperOn && lastRaw) {
         // Перерисовка текущей строки через мост (кэш — быстрый путь).
-        var r = bridgePost('/api/game/translate', { text: lastRaw, gameExe: GAME_EXE });
-        mapperRerender((r && r.translated) || lastRaw);
+        // 0.90: асинхронно, без блокировки кадра.
+        var togText = lastRaw;
+        bridgePostAsync('/api/game/translate', { text: togText, gameExe: GAME_EXE }, true, function (r) {
+          try {
+            if (r && r.translated) {
+              cacheSet(togText, r.translated);
+              mapperRerender(r.translated);
+            } else {
+              mapperRerender(togText);
+            }
+          } catch (eTr) { /* noop */ }
+        });
       }
     } else if (action === 'translate-retry') {
       if (!lastRaw) return;
-      // refresh: true — в обход кэша сервера, свежий перевод.
-      var r = bridgePost('/api/game/translate', { text: lastRaw, gameExe: GAME_EXE, refresh: true });
-      mapperRerender((r && r.translated) || lastRaw);
+      // refresh: true — в обход кэша сервера, свежий перевод (асинхронно).
+      var retryText = lastRaw;
+      bridgePostAsync('/api/game/translate', { text: retryText, gameExe: GAME_EXE, refresh: true }, true, function (r) {
+        try {
+          if (r && r.translated) {
+            cacheSet(retryText, r.translated);
+            delete failUntil[retryText];
+            mapperRerender(r.translated);
+            if (overlayReqGen[retryText] === overlayGen) overlayPush(r.translated);
+          }
+        } catch (eRt) { /* noop */ }
+      });
     } else if (action === 'next-line') {
       // Симуляция Enter: MV Input мапит keyCode 13 -> 'ok'
       // (Input.keyMapper в rpg_core.js), игра сама двинет диалог.
@@ -1308,8 +1554,10 @@
     } else if (action === 'overlay-toggle') {
       // : показать/скрыть оверлей-плашку. Сервер переключает
       // visible, overlay.html прячет/показывает #plate по /api/overlay/state.
-      var ov = bridgePost('/api/overlay/toggle', {});
-      bootLog('mapper: overlay-toggle -> ' + ((ov && ov.visible === false) ? 'hidden' : 'shown'));
+      // 0.90: асинхронно (легаси-фолбэк bridgePost, если fetch недоступен).
+      bridgePostAsync('/api/overlay/toggle', {}, true, function (ov) {
+        bootLog('mapper: overlay-toggle -> ' + ((ov && ov.visible === false) ? 'hidden' : 'shown'));
+      });
     }
   }
 
@@ -1394,14 +1642,17 @@
   mapperLoad();
   setInterval(mapperLoad, 3000);
 
+  var helloBusy = false;
   function hello() {
-    // Пробный перевод сквозь тот же канал — доказательство, что
-    // синхронный мост из страницы игры работает end-to-end.
+    if (helloBusy) return;
+    helloBusy = true;
+    // Пробный перевод сквозь тот же канал — доказательство, что мост из
+    // страницы игры работает end-to-end (0.90: без sync XHR).
     var probeResult = translate('こんにちは');
-    var info = { title: document.title, node: hasNode, href: location.href, probe: probeResult, locale: window.__otLocale || '' };
+    var info = { title: document.title, node: hasNode, href: location.href, probe: probeResult, locale: window.__otLocale || '', version: '0.90' };
     // : отметка фона в hello-маркере (live-доказательство слоёв).
     if (bgActive()) info.bg = (window.__otBg && window.__otBg.layers) ? 'layers:' + window.__otBg.layers : 'on';
-    bridgePost('/api/hook/hello', { exe: GAME_EXE, info: info });
+    bridgePostAsync('/api/hook/hello', { exe: GAME_EXE, info: info }, true, function () { helloBusy = false; });
   }
 
   function wrapWhenReady() {
@@ -1502,7 +1753,11 @@
   // ============================================================
   var uiSeen = {};
   var uiPending = {};
-  function uiWant(text) {
+  // 0.90: UI-текст (меню/команды/подсказки) — через ту же фоновую очередь,
+  // что и диалоги (дедуп, пул, тайм-аут, негативный TTL). uiSeen/uiPending
+  // чистятся и при успехе, и при ошибке.
+  function uiWant(text) { return uiWantImpl(text); }
+  function uiWantImpl(text) {
     if (typeof text !== 'string') return false;
     var v = text;
     if (!v || v.length < 2 || v.length > 400) return false;
@@ -1518,26 +1773,10 @@
     if (cache[text]) { try { cb(cache[text]); } catch (e) { } return; }
     if (uiPending[text]) { uiPending[text].push(cb); return; }
     if (uiSeen[text]) return;
+    if (failUntilActive(text)) return;
     uiSeen[text] = true;
     uiPending[text] = [cb];
-    try {
-      fetch(BRIDGE + '/api/game/translate', {
-        method: 'POST', headers: hookHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ text: text, gameExe: GAME_EXE })
-      }).then(function (r) { return r.json(); }).then(function (j) {
-        var dst = (j && j.translated) || '';
-        if (dst && dst !== text) {
-          cacheSet(text, dst);
-          var cbs = uiPending[text] || [];
-          for (var i = 0; i < cbs.length; i++) { try { cbs[i](dst); } catch (e) { /* noop */ } }
-        } else {
-          // : пустой/равный оригиналу ответ — не залипаем, повторим позже
-          // (ошибка движка/403/таймаут не должны навсегда блокировать строку).
-          delete uiSeen[text];
-        }
-        delete uiPending[text];
-      }).catch(function () { delete uiPending[text]; delete uiSeen[text]; });
-    } catch (e) { delete uiPending[text]; delete uiSeen[text]; }
+    trEnqueue(text, false);
   }
 
   // Выборы (MV/MZ): $gameMessage._choices читают окна и плагины напрямую

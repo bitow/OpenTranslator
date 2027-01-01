@@ -54,6 +54,7 @@ const dataDir = path.join(gameDir, 'data');
 fs.mkdirSync(dataDir, { recursive: true });
 fs.mkdirSync(path.join(gameDir, 'www', 'js'), { recursive: true });
 fs.writeFileSync(path.join(gameDir, 'www', 'js', 'rpg_objects.js'), '// mv marker');
+  try { fs.writeFileSync(path.join(gameDir, 'www', 'index.html'), '<html><body></body></html>'); } catch (e) {}
 const exe = path.join(gameDir, 'Game.exe');
 fs.writeFileSync(exe, 'x');
 const wj = (name, obj) => fs.writeFileSync(path.join(dataDir, name), JSON.stringify(obj));
@@ -771,7 +772,7 @@ function applyAct(act, args) {
   const E = 'gameExe=' + encExe;
   const ent = (type, extra) => insp('entity', E + '&type=' + type + (extra ? '&' + extra : ''));
   const rel = (type, extra) => insp('relations', E + '&type=' + type + (extra ? '&' + extra : ''));
-  const act = (name, body) => post('/api/cheat/act', Object.assign({ gameExe: exe, act: name }, body || {}));
+  const act = (name, body) => post('/api/cheat/act', Object.assign({ gameExe: exe, act: name, confirm: true }, body || {}));
 
   try {
     // ============================================================
@@ -1003,7 +1004,7 @@ function applyAct(act, args) {
         { act: 'state.add', id: 1, stateId: 0 }
       ];
       for (const ba of badActArgs) {
-        r = await post('/api/cheat/act', Object.assign({ gameExe: exe }, ba));
+        r = await post('/api/cheat/act', Object.assign({ gameExe: exe, confirm: true }, ba));
         eq(r.json.ok, false, '§17.1 валидация ' + ba.act + ' ' + JSON.stringify(ba) + ' ok:false');
         eq(r.json.status, 'invalid_input', '§17.1 валидация ' + ba.act + ' ' + JSON.stringify(ba) + ' → invalid_input');
       }

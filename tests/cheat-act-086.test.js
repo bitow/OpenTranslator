@@ -127,34 +127,34 @@ function req(port, method, p, body) {
   try {
     // --- 2. RGSS: неподдерживаемое действие не уходит в очередь хука.
     got.rgss.length = 0;
-    let r = await req(port, 'POST', '/api/cheat/act', { gameExe: rgssExe, act: 'lock.apply', kind: 'switches', values: {} });
+    let r = await req(port, 'POST', '/api/cheat/act', { confirm: true,  gameExe: rgssExe, act: 'lock.apply', kind: 'switches', values: {} });
     assert.strictEqual(r.json.ok, false, 'lock.apply -> ok:false');
     assert.strictEqual(r.json.status, 'unsupported', 'lock.apply -> status unsupported');
     assert.ok(/Data Lock/.test(r.json.error || ''), 'причина в error: ' + r.json.error);
     await sleep(80);
     assert.strictEqual(got.rgss.length, 0, 'фиктивная команда в очередь хука НЕ поставлена');
 
-    r = await req(port, 'POST', '/api/cheat/act', { gameExe: rgssExe, act: 'autosave', enable: true, min: 5 });
+    r = await req(port, 'POST', '/api/cheat/act', { confirm: true,  gameExe: rgssExe, act: 'autosave', enable: true, min: 5 });
     assert.strictEqual(r.json.status, 'unsupported', 'autosave -> unsupported');
     assert.ok(/автосохранение/.test(r.json.error || ''), 'причина autosave: ' + r.json.error);
 
     // --- 3. invalid_input: id<=0, отрицательное золото/количество, нет координат.
-    r = await req(port, 'POST', '/api/cheat/act', { gameExe: mvExe, act: 'var.set', id: 0, v: 5 });
+    r = await req(port, 'POST', '/api/cheat/act', { confirm: true,  gameExe: mvExe, act: 'var.set', id: 0, v: 5 });
     assert.strictEqual(r.json.status, 'invalid_input', 'var.set id=0 -> invalid_input');
-    r = await req(port, 'POST', '/api/cheat/act', { gameExe: mvExe, act: 'gold.set', v: -5 });
+    r = await req(port, 'POST', '/api/cheat/act', { confirm: true,  gameExe: mvExe, act: 'gold.set', v: -5 });
     assert.strictEqual(r.json.status, 'invalid_input', 'gold.set -5 -> invalid_input');
-    r = await req(port, 'POST', '/api/cheat/act', { gameExe: mvExe, act: 'item.set', kind: 'item', id: 1, n: -1 });
+    r = await req(port, 'POST', '/api/cheat/act', { confirm: true,  gameExe: mvExe, act: 'item.set', kind: 'item', id: 1, n: -1 });
     assert.strictEqual(r.json.status, 'invalid_input', 'item.set -1 -> invalid_input');
-    r = await req(port, 'POST', '/api/cheat/act', { gameExe: mvExe, act: 'map.tp', x: 'abc', y: 2 });
+    r = await req(port, 'POST', '/api/cheat/act', { confirm: true,  gameExe: mvExe, act: 'map.tp', x: 'abc', y: 2 });
     assert.strictEqual(r.json.status, 'invalid_input', 'map.tp без координат -> invalid_input');
     // 0.86 живой прогон: map.tp {x:null,y:null} проходил (Number(null)===0).
-    r = await req(port, 'POST', '/api/cheat/act', { gameExe: mvExe, act: 'map.tp', x: null, y: null });
+    r = await req(port, 'POST', '/api/cheat/act', { confirm: true,  gameExe: mvExe, act: 'map.tp', x: null, y: null });
     assert.strictEqual(r.json.status, 'invalid_input', 'map.tp x:null,y:null -> invalid_input');
-    r = await req(port, 'POST', '/api/cheat/act', { gameExe: mvExe, act: 'map.tp', x: '', y: 2 });
+    r = await req(port, 'POST', '/api/cheat/act', { confirm: true,  gameExe: mvExe, act: 'map.tp', x: '', y: 2 });
     assert.strictEqual(r.json.status, 'invalid_input', 'map.tp x:"" -> invalid_input');
-    r = await req(port, 'POST', '/api/cheat/act', { gameExe: mvExe, act: 'gold.set', v: true });
+    r = await req(port, 'POST', '/api/cheat/act', { confirm: true,  gameExe: mvExe, act: 'gold.set', v: true });
     assert.strictEqual(r.json.status, 'invalid_input', 'gold.set true -> invalid_input');
-    r = await req(port, 'POST', '/api/cheat/act', { gameExe: mvExe, act: '' });
+    r = await req(port, 'POST', '/api/cheat/act', { confirm: true,  gameExe: mvExe, act: '' });
     assert.strictEqual(r.code, 400, 'пустой act -> 400');
     assert.strictEqual(r.json.status, 'invalid_input');
     await sleep(60);
@@ -162,7 +162,7 @@ function req(port, method, p, body) {
 
     // --- 4. game_not_connected: игра, чей хук не опрашивает очередь.
     const t0 = Date.now();
-    r = await req(port, 'POST', '/api/cheat/act', { gameExe: notLiveExe, act: 'var.set', id: 1, v: 5 });
+    r = await req(port, 'POST', '/api/cheat/act', { confirm: true,  gameExe: notLiveExe, act: 'var.set', id: 1, v: 5 });
     const dt = Date.now() - t0;
     assert.strictEqual(r.json.ok, false);
     assert.strictEqual(r.json.status, 'game_not_connected', 'game_not_connected: ' + JSON.stringify(r.json));
@@ -170,12 +170,12 @@ function req(port, method, p, body) {
 
     // --- 6. execution_error: RGSS-хук вернул строку 'error: ...' в ok-ответе.
     rgssMode = 'error';
-    r = await req(port, 'POST', '/api/cheat/act', { gameExe: rgssExe, act: 'gold.set', v: 100 });
+    r = await req(port, 'POST', '/api/cheat/act', { confirm: true,  gameExe: rgssExe, act: 'gold.set', v: 100 });
     assert.strictEqual(r.json.ok, false, 'error из хука -> ok:false: ' + JSON.stringify(r.json));
     assert.strictEqual(r.json.status, 'execution_error', 'status execution_error');
     assert.ok(/error:/.test(r.json.error || ''), 'текст ошибки сохранён');
     rgssMode = 'ok';
-    r = await req(port, 'POST', '/api/cheat/act', { gameExe: mvExe, act: 'var.set', id: 1, v: 9 });
+    r = await req(port, 'POST', '/api/cheat/act', { confirm: true,  gameExe: mvExe, act: 'var.set', id: 1, v: 9 });
     assert.strictEqual(r.json.ok, true, 'успешное действие');
     assert.strictEqual(r.json.status, 'ok');
     assert.strictEqual(r.json.result, 'ok', 'результат хука доставлен');
@@ -183,7 +183,7 @@ function req(port, method, p, body) {
     // --- 5. timeout: хук забрал команду и молчит (RGSS-хук в режиме silent).
     rgssMode = 'silent';
     const t1 = Date.now();
-    r = await req(port, 'POST', '/api/cheat/act', { gameExe: rgssExe, act: 'var.set', id: 7, v: 77 });
+    r = await req(port, 'POST', '/api/cheat/act', { confirm: true,  gameExe: rgssExe, act: 'var.set', id: 7, v: 77 });
     const dt1 = Date.now() - t1;
     assert.strictEqual(r.json.ok, false);
     assert.strictEqual(r.json.status, 'timeout', 'timeout: ' + JSON.stringify(r.json));

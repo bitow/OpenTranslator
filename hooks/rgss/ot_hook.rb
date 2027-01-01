@@ -58,12 +58,20 @@ module OpenTranslatorBridge
   _ot_cfgt0 = (_ot_cfg0 && _ot_cfg0['hookToken']) ? _ot_cfg0['hookToken'].to_s : ''
   HOOK_TOKEN = (!_ot_envt0.empty? ? _ot_envt0 : _ot_cfgt0)
 
-  # Заголовки запроса к мосту с токеном (0.87/T-05): если launch передал
-  # OT_HOOK_TOKEN, добавляем X-OT-Hook (сервер после первого верного токена
-  # отклоняет запросы игры без него).
+  # Заголовки запроса к мосту: X-OT-Hook (0.87/T-05), X-OT-Ts (epoch мс) и
+  # X-OT-Nonce (случайный hex ≥16, 0.90) — на всех запросах к мосту.
+  def self.ot_nonce
+    s = ''
+    32.times { s << '0123456789abcdef'[rand(16), 1] }
+    s
+  end
   def self.hook_headers(h)
-    return h if HOOK_TOKEN.empty?
-    h.merge('X-OT-Hook' => HOOK_TOKEN)
+    out = {}
+    out.update(h) if h
+    out['X-OT-Hook'] = HOOK_TOKEN unless HOOK_TOKEN.empty?
+    out['X-OT-Ts'] = (Time.now.to_f * 1000).to_i.to_s
+    out['X-OT-Nonce'] = ot_nonce
+    out
   end
   #  — эмуляция JA-локали: сервер ставит env OT_FORCE_LOCALE=ja
   # и LANG=ja_JP.UTF-8 при запуске mkxp-z (server/locale.js → launchGame
@@ -98,36 +106,148 @@ module OpenTranslatorBridge
   end
   LAST_TEXT = ['']   # последняя переведённая строка (для copy-line маппера)
 
+  # ============================================================
+  # 0.90: асинхронная очередь перевода (F-01/F-08).
+  # Главный поток (translate/draw_item/refresh) в сеть НЕ ходит: только
+  # CACHE + негативный TTL FAIL_UNTIL (2–3 с). Промах → массив-очередь под
+  # Mutex; ОДИН фоновый воркер-поток: dedupe INFLIGHT, Net::HTTP open 1 /
+  # read 2, успех → CACHE + DONE (главный поток применит в update/refresh
+  # окна и вызовет refresh один раз), ошибка → FAIL_UNTIL[text] = now + 3.
+  # Ruby 1.8 совместимо (без новых конструкций).
+  # ============================================================
+  FAIL_UNTIL = {}
+  FAIL_TTL = 3.0
+  TR_QUEUE = []
+  TR_QUEUED = {}
+  INFLIGHT = {}
+  DONE = {}
+  TR_MUTEX = begin
+    Mutex.new
+  rescue StandardError
+    nil
+  end
+
+  def self.tr_locked
+    if TR_MUTEX
+      TR_MUTEX.synchronize { yield }
+    else
+      yield
+    end
+  end
+
+  def self.fail_active?(text)
+    fu = FAIL_UNTIL[text]
+    return false unless fu
+    if fu > Time.now.to_f
+      true
+    else
+      FAIL_UNTIL.delete(text)
+      false
+    end
+  end
+
+  def self.enqueue_translate(text, prio)
+    return false if text.nil? || text.empty?
+    return false if CACHE[text]
+    queued = false
+    tr_locked do
+      unless INFLIGHT[text] || TR_QUEUED[text]
+        TR_QUEUED[text] = true
+        if prio
+          TR_QUEUE.unshift(text)
+        else
+          TR_QUEUE << text
+        end
+        queued = true
+      end
+    end
+    translate_worker_start if queued
+    queued
+  end
+
+  def self.translate_worker_start
+    th = @translate_worker
+    return th if th && th.alive?
+    @translate_worker = Thread.new { translate_worker_loop }
+  rescue StandardError
+    @translate_worker = nil
+  end
+
+  # HTTP-перевод строки (вызывается ТОЛЬКО из фонового воркера).
+  # nil — ошибка/недоступный мост (негативный TTL ставит воркер).
+  def self.translate_http(text)
+    begin
+      uri = URI.parse(BRIDGE + '/api/game/translate')
+      http = Net::HTTP.new(uri.host, uri.port)
+      # 0.90: короткие тайм-ауты воркера — open 1 / read 2 с.
+      http.open_timeout = 1
+      http.read_timeout = 2
+      req = Net::HTTP::Post.new(uri.request_uri, hook_headers({ 'Content-Type' => 'application/json' }))
+      req.body = JSON.generate({ 'text' => text, 'gameExe' => GAME_EXE })
+      res = http.request(req)
+      return nil unless res && res.code.to_s == '200'
+      out = JSON.parse(res.body.to_s)
+      return nil if out.nil? || out['error']
+      dst = out['translated']
+      return nil unless dst && !dst.to_s.empty?
+      dst.to_s
+    rescue StandardError => e
+      OpenTranslatorBridge.log('translate error: ' + e.class.to_s + ' ' + e.message)
+      nil
+    end
+  end
+
+  def self.translate_worker_loop
+    loop do
+      text = nil
+      tr_locked do
+        if TR_QUEUE.length > 0
+          text = TR_QUEUE.shift
+          if text
+            TR_QUEUED.delete(text)
+            INFLIGHT[text] = true
+          end
+        end
+      end
+      if text.nil?
+        sleep 0.05
+        next
+      end
+      dst = nil
+      begin
+        dst = translate_http(text)
+      rescue StandardError
+        dst = nil
+      end
+      tr_locked do
+        INFLIGHT.delete(text)
+        if dst
+          cache_set(text, dst) unless CACHE[text]
+          DONE[text] = true
+          FAIL_UNTIL.delete(text)
+          DONE.clear if DONE.size > 500
+        else
+          # 0.90: ошибка — только негативный TTL (не кэшируем навсегда).
+          FAIL_UNTIL[text] = Time.now.to_f + FAIL_TTL
+          FAIL_UNTIL.clear if FAIL_UNTIL.size > 1000
+        end
+      end
+    end
+  end
+
   def self.translate(text)
     return text if text.nil? || text.empty?
     cached = CACHE[text]
-    unless cached
-      begin
-        uri = URI.parse(BRIDGE + '/api/game/translate')
-        http = Net::HTTP.new(uri.host, uri.port)
-        # 0.87: короткие тайм-ауты (R-01) — локальный мост; при медленном
-        # движке лучше показать оригинал и повторить позже, чем морозить игру.
-        http.open_timeout = 2
-        http.read_timeout = 4
-        req = Net::HTTP::Post.new(uri.request_uri)
-        req['Content-Type'] = 'application/json'
-        req['X-OT-Hook'] = HOOK_TOKEN unless HOOK_TOKEN.empty?
-        req.body = JSON.generate({ 'text' => text, 'gameExe' => GAME_EXE })
-        res = http.request(req)
-        out = (res.code.to_s == '200') ? JSON.parse(res.body) : nil
-        dst = out && out['translated']
-        # : не кэшируем оригинал при ошибке/403/таймауте — строка повторится
-        # при следующей реплике (раньше один сбой закреплял строку навсегда).
-        cache_set(text, dst) if dst && !dst.to_s.empty? && !(out['error'] && dst.to_s == text)
-      rescue StandardError => e
-        OpenTranslatorBridge.log('translate error: ' + e.class.to_s + ' ' + e.message)
-      end
-      cached = CACHE[text] || text
+    if cached
+      overlay_push(cached)
+      LAST_TEXT[0] = cached
+      return cached
     end
-    # : каждая реплика (и кэш-хит тоже) — в оверлей-«плашку».
-    overlay_push(cached)
-    LAST_TEXT[0] = cached
-    cached
+    # 0.90: промах — в фоновую очередь (приоритет — голова), оригинал сразу.
+    enqueue_translate(text, true) unless fail_active?(text)
+    overlay_push(text)
+    LAST_TEXT[0] = text
+    text
   end
 
   # Действия маппера (клавиши перехватывает OpenTranslatorKeys ниже):
@@ -184,8 +304,7 @@ module OpenTranslatorBridge
       http = Net::HTTP.new(uri.host, uri.port)
       http.open_timeout = 1
       http.read_timeout = 2
-      req = Net::HTTP::Get.new(uri.request_uri)
-      req['X-OT-Hook'] = HOOK_TOKEN unless HOOK_TOKEN.empty?
+      req = Net::HTTP::Get.new(uri.request_uri, hook_headers({}))
       res = http.request(req)
       out = JSON.parse(res.body)
       out['mappings'] || {}
@@ -221,12 +340,11 @@ module OpenTranslatorBridge
       http = Net::HTTP.new(uri.host, uri.port)
       http.open_timeout = 1
       http.read_timeout = 2
-      req = Net::HTTP::Post.new(uri.request_uri)
-      req['Content-Type'] = 'application/json'
-      req['X-OT-Hook'] = HOOK_TOKEN unless HOOK_TOKEN.empty?
+      req = Net::HTTP::Post.new(uri.request_uri, hook_headers({ 'Content-Type' => 'application/json' }))
       req.body = JSON.generate({
         'exe' => GAME_EXE,
-        'info' => { 'stage' => 'boot', 'via' => 'rgss-ruby-hook', 'rversion' => RUBY_VERSION }
+        'version' => '0.90',
+        'info' => { 'stage' => 'boot', 'via' => 'rgss-ruby-hook', 'rversion' => RUBY_VERSION, 'version' => '0.90' }
       })
       res = http.request(req)
       @hello_sent = true if res && res.code.to_s == '200'
@@ -244,17 +362,24 @@ module OpenTranslatorBridge
   # вместо Thread.new на каждый вызов: лавины потоков нет, порядок
   # «последняя строка побеждает» сохраняется. Fire-and-forget.
   OVERLAY_PENDING = [nil]   # последняя строка, ждущая отправки
+  # 0.90: поколение/seq ячейки оверлея — поздний перевод старой строки не
+  # перезаписывает свежую (F-13).
+  OVERLAY_PENDING_SEQ = [0]
+  OVERLAY_SEQ = [0]
+  OVERLAY_LAST = [nil]
+  OVERLAY_SENT_SEQ = [0]
   OVERLAY_MUTEX = begin
     Mutex.new
   rescue StandardError
     nil
   end
 
-  def self.overlay_pending_set(text)
+  def self.overlay_pending_set(text, seq)
     if OVERLAY_MUTEX
-      OVERLAY_MUTEX.synchronize { OVERLAY_PENDING[0] = text }
+      OVERLAY_MUTEX.synchronize { OVERLAY_PENDING[0] = text; OVERLAY_PENDING_SEQ[0] = seq }
     else
       OVERLAY_PENDING[0] = text
+      OVERLAY_PENDING_SEQ[0] = seq
     end
   end
 
@@ -262,31 +387,37 @@ module OpenTranslatorBridge
     if OVERLAY_MUTEX
       OVERLAY_MUTEX.synchronize do
         t = OVERLAY_PENDING[0]
+        s = OVERLAY_PENDING_SEQ[0]
         OVERLAY_PENDING[0] = nil
-        t
+        OVERLAY_PENDING_SEQ[0] = 0
+        t.nil? ? nil : [t, s]
       end
     else
       t = OVERLAY_PENDING[0]
+      s = OVERLAY_PENDING_SEQ[0]
       OVERLAY_PENDING[0] = nil
-      t
+      OVERLAY_PENDING_SEQ[0] = 0
+      t.nil? ? nil : [t, s]
     end
   end
 
   def self.overlay_worker_loop
     loop do
-      text = overlay_pending_take
-      if text.nil?
+      item = overlay_pending_take
+      if item.nil?
         sleep 0.05
         next
       end
+      text = item[0]
+      seq = item[1].to_i
+      next if seq < OVERLAY_SENT_SEQ[0]
+      OVERLAY_SENT_SEQ[0] = seq
       begin
         uri = URI.parse(BRIDGE + '/api/overlay/push')
         http = Net::HTTP.new(uri.host, uri.port)
         http.open_timeout = 2
         http.read_timeout = 3
-        req = Net::HTTP::Post.new(uri.request_uri)
-        req['Content-Type'] = 'application/json'
-        req['X-OT-Hook'] = HOOK_TOKEN unless HOOK_TOKEN.empty?
+        req = Net::HTTP::Post.new(uri.request_uri, hook_headers({ 'Content-Type' => 'application/json' }))
         req.body = JSON.generate({ 'text' => text, 'gameExe' => GAME_EXE })
         http.request(req)
       rescue StandardError
@@ -306,10 +437,15 @@ module OpenTranslatorBridge
   def self.overlay_push(text)
     return unless OVERLAY_ON
     return if text.nil? || text.to_s.empty?
+    t = text.to_s
+    OVERLAY_SEQ[0] += 1
+    seq = OVERLAY_SEQ[0]
+    return if OVERLAY_LAST[0] == t
+    OVERLAY_LAST[0] = t
     if @overlay_worker.nil? || !@overlay_worker.alive?
       overlay_worker_start
     end
-    overlay_pending_set(text.to_s)
+    overlay_pending_set(t, seq)
     nil
   end
 
@@ -455,8 +591,7 @@ module OpenTranslatorLiveFont
     http = Net::HTTP.new(uri.host, uri.port)
     http.open_timeout = 2
     http.read_timeout = 3
-    hreq = Net::HTTP::Get.new(uri.request_uri)
-    hreq['X-OT-Hook'] = OpenTranslatorBridge::HOOK_TOKEN unless OpenTranslatorBridge::HOOK_TOKEN.empty?
+    hreq = Net::HTTP::Get.new(uri.request_uri, OpenTranslatorBridge.hook_headers({}))
     res = http.request(hreq)
     return unless res && res.code.to_s == '200'
     out = JSON.parse(res.body)
@@ -682,9 +817,169 @@ module OpenTranslatorPatch
     return unless arr.is_a?(Array) && index.is_a?(Integer)
     return if index < 0 || index >= arr.size
     v = arr[index]
-    arr[index] = tr(v) if v.is_a?(String)
+    # 0.90: draw_item — ТОЛЬКО кэш (без сети и без постановки в очередь).
+    if v.is_a?(String)
+      cv = OpenTranslatorBridge::CACHE[v]
+      arr[index] = cv if cv && cv != v
+    end
   rescue StandardError => e
     OpenTranslatorBridge.log('tr_command_at error: ' + e.message)
+  end
+
+  # 0.90: применить готовые переводы к окну (главный поток, из обёрток
+  # update/refresh). Возвращает true, если что-то заменено; refresh окна
+  # вызывается ОДИН раз (guard от рекурсии).
+  def self.ot_apply_ready(obj, kind)
+    return false if obj.nil?
+    return false if $ot_apply_guard
+    begin
+      return false if OpenTranslatorBridge::DONE.empty?
+    rescue StandardError
+      return false
+    end
+    $ot_apply_guard = true
+    changed = false
+    last_tr = nil
+    begin
+      if obj.instance_variable_get(:@__ot_in_refresh)
+        return false
+      end
+      if kind == :message
+        begin
+          if defined?($game_message) && $game_message
+            if $game_message.respond_to?(:texts) && $game_message.texts.is_a?(Array)
+              arr = $game_message.texts
+              i = 0
+              while i < arr.size
+                s = arr[i]
+                if s.is_a?(String) && OpenTranslatorBridge::DONE.delete(s)
+                  t = OpenTranslatorBridge::CACHE[s]
+                  if t && t != s
+                    arr[i] = t
+                    changed = true
+                    last_tr = t
+                  end
+                end
+                i += 1
+              end
+            end
+            if $game_message.respond_to?(:choices) && $game_message.choices.is_a?(Array)
+              arr2 = $game_message.choices
+              i2 = 0
+              while i2 < arr2.size
+                s2 = arr2[i2]
+                if s2.is_a?(String) && OpenTranslatorBridge::DONE.delete(s2)
+                  t2 = OpenTranslatorBridge::CACHE[s2]
+                  if t2 && t2 != s2
+                    arr2[i2] = t2
+                    changed = true
+                  end
+                end
+                i2 += 1
+              end
+            end
+          end
+          if defined?($game_temp) && $game_temp &&
+             $game_temp.respond_to?(:message_text) && $game_temp.message_text.is_a?(String)
+            mt = $game_temp.message_text
+            if mt && !mt.empty?
+              lines = mt.split("\n", -1)
+              lchanged = false
+              lines.each_index do |li|
+                ls = lines[li]
+                if ls.is_a?(String) && OpenTranslatorBridge::DONE.delete(ls)
+                  lt = OpenTranslatorBridge::CACHE[ls]
+                  if lt && lt != ls
+                    lines[li] = lt
+                    lchanged = true
+                    last_tr = lt
+                  end
+                end
+              end
+              if lchanged
+                $game_temp.message_text = lines.join("\n")
+                changed = true
+              end
+            end
+          end
+        rescue StandardError => e1
+          OpenTranslatorBridge.log('ot_apply_ready message error: ' + e1.message)
+        end
+      elsif kind == :command || kind == :choice
+        begin
+          arr = obj.instance_variable_get(:@commands)
+          if arr.is_a?(Array)
+            arr.each_index do |ai|
+              s = arr[ai]
+              next unless s.is_a?(String)
+              if OpenTranslatorBridge::DONE.delete(s)
+                t = OpenTranslatorBridge::CACHE[s]
+                if t && t != s
+                  arr[ai] = t
+                  changed = true
+                end
+              end
+            end
+          end
+          list = obj.instance_variable_get(:@list)
+          if list.is_a?(Array)
+            list.each do |item|
+              next unless item.is_a?(Hash)
+              s = item[:name]
+              next unless s.is_a?(String)
+              if OpenTranslatorBridge::DONE.delete(s)
+                t = OpenTranslatorBridge::CACHE[s]
+                if t && t != s
+                  item[:name] = t
+                  changed = true
+                end
+              end
+            end
+          end
+        rescue StandardError => e2
+          OpenTranslatorBridge.log('ot_apply_ready list error: ' + e2.message)
+        end
+      elsif kind == :help
+        begin
+          ht = obj.instance_variable_get(:@text)
+          if ht.is_a?(String) && OpenTranslatorBridge::DONE.delete(ht)
+            hd = OpenTranslatorBridge::CACHE[ht]
+            if hd && hd != ht
+              obj.instance_variable_set(:@text, hd)
+              changed = true
+            end
+          end
+        rescue StandardError => e3
+          OpenTranslatorBridge.log('ot_apply_ready help error: ' + e3.message)
+        end
+      end
+      if changed
+        # Оверлей/буфер последней строки: показываем свежий перевод.
+        if last_tr
+          begin
+            OpenTranslatorBridge::LAST_TEXT[0] = last_tr
+            OpenTranslatorBridge.overlay_push(last_tr)
+          rescue StandardError
+          end
+        end
+        begin
+          obj.instance_variable_set(:@__ot_in_refresh, true)
+          if obj.respond_to?(:refresh, true)
+            obj.send(:refresh)
+          end
+        rescue StandardError => e4
+          OpenTranslatorBridge.log('ot_apply_ready refresh error: ' + e4.message)
+        ensure
+          begin
+            obj.instance_variable_set(:@__ot_in_refresh, false)
+          rescue StandardError
+          end
+        end
+      end
+    ensure
+      $ot_apply_guard = false
+    end
+    changed
   end
 
   # Обернуть метод класса: перед оригиналом выполнить блок (self, args);
@@ -785,6 +1080,16 @@ module OpenTranslatorPatch
       end
     end
     labels << 'Window_Message#input_choice' if ok
+    # 0.90: главный поток применяет готовый перевод в update (refresh — один
+    # раз, если текст окна/выбора заменён).
+    ok = wrap_method(wm, :update, 'Window_Message#update', :__ot_patched_wm_update) do |obj, _args|
+      ot_apply_ready(obj, :message)
+    end
+    labels << 'Window_Message#update' if ok
+    ok = wrap_method(wm, :refresh, 'Window_Message#refresh', :__ot_patched_wm_refresh) do |obj, _args|
+      ot_apply_ready(obj, :message)
+    end
+    labels << 'Window_Message#refresh' if ok
     labels
   end
 
@@ -808,6 +1113,10 @@ module OpenTranslatorPatch
       end
       labels << "Window_ChoiceList##{m}" if ok
     end
+    ok = wrap_method(wcl, :update, 'Window_ChoiceList#update', :__ot_patched_wcl_update) do |obj, _args|
+      ot_apply_ready(obj, :choice)
+    end
+    labels << 'Window_ChoiceList#update' if ok
     labels
   end
 
@@ -835,6 +1144,10 @@ module OpenTranslatorPatch
       tr_command_at(obj, args[0])
     end
     labels << 'Window_Command#draw_item' if ok
+    ok = wrap_method(wc, :update, 'Window_Command#update', :__ot_patched_wc_update) do |obj, _args|
+      ot_apply_ready(obj, :command)
+    end
+    labels << 'Window_Command#update' if ok
 
     # XP: Window_ShopCommand / Window_PartyCommand < Window_Selectable (не
     # Window_Command) и задают @commands напрямую в initialize.
@@ -863,6 +1176,10 @@ module OpenTranslatorPatch
       args[0] = tr(args[0]) if !args.empty? && args[0].is_a?(String)
     end
     labels << 'Window_Help#set_text' if ok
+    ok = wrap_method(wh, :update, 'Window_Help#update', :__ot_patched_help_update) do |obj, _args|
+      ot_apply_ready(obj, :help)
+    end
+    labels << 'Window_Help#update' if ok
     labels
   end
 
@@ -1067,13 +1384,10 @@ module OpenTranslatorBridge
       http.open_timeout = 2
       http.read_timeout = 2
       if method.to_s.upcase == 'POST'
-        req = Net::HTTP::Post.new(uri.request_uri)
-        req['Content-Type'] = 'application/json'
-        req['X-OT-Hook'] = HOOK_TOKEN unless HOOK_TOKEN.empty?
+        req = Net::HTTP::Post.new(uri.request_uri, hook_headers({ 'Content-Type' => 'application/json' }))
         req.body = body.nil? ? '{}' : JSON.generate(body)
       else
-        req = Net::HTTP::Get.new(uri.request_uri)
-        req['X-OT-Hook'] = HOOK_TOKEN unless HOOK_TOKEN.empty?
+        req = Net::HTTP::Get.new(uri.request_uri, hook_headers({}))
       end
       res = http.request(req)
       out = nil
@@ -1191,7 +1505,7 @@ module OpenTranslatorBridge
       http = Net::HTTP.new(uri.host, uri.port)
       http.open_timeout = 1
       http.read_timeout = 1
-      res = http.get(uri.request_uri)
+      res = http.get(uri.request_uri, hook_headers({}))
       return res && res.code.to_s == '200'
     rescue StandardError
       return false

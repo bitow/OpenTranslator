@@ -48,6 +48,7 @@ function writeFixtures(gameDir, opts) {
   fs.mkdirSync(dataDir, { recursive: true });
   fs.mkdirSync(path.join(gameDir, 'www', 'js'), { recursive: true });
   fs.writeFileSync(path.join(gameDir, 'www', 'js', 'rpg_objects.js'), '// mv marker');
+  try { fs.writeFileSync(path.join(gameDir, 'www', 'index.html'), '<html><body></body></html>'); } catch (e) {}
   const wj = (name, obj) => fs.writeFileSync(path.join(dataDir, name), JSON.stringify(obj));
 
   wj('System.json', {
@@ -885,7 +886,7 @@ function tokenFor(e) {
       hook.acts.length = 0;
       const before = game.variables.find(v => v.id === 1).v;
       hook.failResult = { 'var.set': true };
-      const r = await post('/api/cheat/act', { gameExe: exe, act: 'var.set', id: 1, v: 5 });
+      const r = await post('/api/cheat/act', { confirm: true,  gameExe: exe, act: 'var.set', id: 1, v: 5 });
       hook.failResult = {};
       eq(r.code, 200, 'cheat/act result-failure: HTTP 200');
       eq(r.json && r.json.ok, false, 'cheat/act result-failure: ok:false');
@@ -1111,7 +1112,7 @@ function tokenFor(e) {
       eq(r.code, 404, 'commands/result с неизвестным id → 404');
 
       // Выдаём команду хуку (poll → sent), затем шлём результат с чужим gameExe → 409.
-      const ev = await post('/api/mv/eval', { gameExe: tokenExe, code: 'return 1' });
+      const ev = await post('/api/mv/eval', { confirm: true,  gameExe: tokenExe, code: 'return 1' });
       eq(ev.code, 200, 'mv/eval 200');
       ok(ev.json && ev.json.id, 'mv/eval вернул id');
       const poll = await get('/api/game/commands?gameExe=' + encTok, null, { 'X-OT-Hook': TOK });

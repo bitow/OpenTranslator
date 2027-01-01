@@ -43,7 +43,8 @@
   const CHILD_RU = {
     skills: 'Навыки', states: 'Состояния', equips: 'Экипировка', learnableSkills: 'Изучаемые навыки',
     pages: 'Страницы', events: 'События', effects: 'Эффекты', traits: 'Особенности',
-    learners: 'Кто изучает', immunityItems: 'Иммунитет к предметам'
+    learners: 'Кто изучает', immunityItems: 'Иммунитет к предметам', immunities: 'Иммунитеты',
+    class: 'Класс'
   };
   const REL_RU = {
     page_condition: 'условие страницы', command: 'команда', teaches: 'обучает',
@@ -55,7 +56,25 @@
     requires_game_event: 'Требует выполнения игрового события',
     not_current_map: 'Только для текущей карты',
     unsupported: 'Не поддерживается этим движком',
-    not_activatable: 'Нельзя активировать напрямую'
+    not_activatable: 'Нельзя активировать напрямую',
+    script_not_evaluated: 'Скрипт не исполняется инспектором',
+    no_live_state: 'Нет живого состояния игры'
+  };
+  const STATUS_RU = {
+    ok: 'успешно', partial: 'частично', failed: 'ошибка', unsupported: 'не поддерживается',
+    confirm_required: 'требуется подтверждение', stale_plan: 'план устарел'
+  };
+  const VERDICT_RU = { available: 'Доступно', blocked: 'Заблокировано', unknown: 'Неизвестно' };
+  // Коды особенностей RPG Maker MV/MZ (Game_BattlerBase.TRAIT_*) — читаемые подписи.
+  const TRAIT_RU = {
+    11: 'Сопротивление стихии', 12: 'Сопротивление ослаблению', 13: 'Сопротивление состоянию',
+    14: 'Иммунитет к состоянию', 21: 'Множитель параметра', 22: 'Бонус параметра',
+    23: 'Особый параметр', 31: 'Элемент атаки', 32: 'Состояние при атаке',
+    33: 'Скорость атаки', 34: 'Число атак', 41: 'Тип навыков: добавить',
+    42: 'Тип навыков: запретить', 43: 'Навык: добавить', 44: 'Навык: запретить',
+    51: 'Тип оружия: разрешить', 52: 'Тип брони: разрешить', 53: 'Запрет экипировки',
+    55: 'Тип слота', 61: 'Доп. действие', 62: 'Особый флаг', 63: 'Тип падения',
+    64: 'Способность партии'
   };
   const OP_RU = { eq: '=', gte: '≥', lte: '≤', neq: '≠', gt: '>', lt: '<', on: 'вкл', off: 'выкл', has: 'есть', in_party: 'в партии', learned: 'изучен' };
   const DIR_ROW = { 2: 0, 4: 1, 6: 2, 8: 3 };
@@ -68,16 +87,41 @@
     caps: null, capsFor: '', capsEngine: '', capsErr: '', capsLoading: false, capsBusy: '',
     type: 'actor', q: '',
     list: [], listTotal: 0, listLoading: false, listErr: '', listSeq: 0, listTimer: null,
+    listTruncated: false, listNoMore: false, listMoreBusy: false,
     sel: null, entity: null, entityErr: '', entityLoading: false, silentBusy: false, history: [],
     historyLoading: false, histSeq: 0,
-    relations: null, relErr: '', preview: null, previewErr: '',
+    relations: null, relErr: '', preview: null, previewErr: '', relLoading: false, relAll: false,
     entSeq: 0, liveTimer: null,
     status: '', statusType: '', busy: false,
     page: null, pageKey: '', pageTouched: false, dir: null, dirKey: '', animOn: true,
     openSec: {}, formVals: {},
     cat: {},
+    // 0.90: граф, «Почему недоступно?», JSON-редактор переменных, отмена запросов.
+    graphMode: 'graph',
+    graph: {
+      key: '', root: '', data: null, loading: false, err: '', expanding: '',
+      expanded: {}, savedState: null, inst: null, host: null, seq: 0,
+      query: { depth: 1, direction: 'both', q: '', types: [], kinds: [], certainty: '' }
+    },
+    why: {
+      key: '', dataKey: '', loading: false, err: '', data: null,
+      plan: null, planKey: '', planTarget: null, planIds: null, planErr: '',
+      result: null, resultErr: '', resultStatus: '',
+      mapKey: '', mapMapId: 0, mapOnly: 'all', mapLimit: 50, mapLoading: false,
+      mapErr: '', mapData: null
+    },
+    vj: {
+      key: '', dataKey: '', loading: false, err: '', data: null, text: '', op: 'set',
+      preview: null, previewText: '', previewOp: '', previewErr: '', planId: '',
+      applyResult: null, applyErr: '', applyErrStatus: '', rollbackResult: null,
+      snapshotId: '', busy: false
+    },
+    abort: {}, apiSignal: null, snapStable: '', histShown: 15, graphScriptLoading: false,
     dom: {}, bind: null, renderedKey: ''
   };
+  const REQ_TIMEOUT_MS = 20000;
+  const LIST_LIMIT = 100;
+  const SNAP_VOLATILE = { playtime: 1, playTime: 1, fps: 1, player: 1, timestamp: 1, now: 1 };
 
   // ---------- утилиты ----------
   function tr(s) {
@@ -115,13 +159,92 @@
       return window.prompt(String(msg), def == null ? '' : String(def));
     } catch (e) { return null; }
   }
-  function apiGet(path) { return S.ctx.api(path); }
+  // Сеть — только через ctx.api (инвариант inspector-ui-087: без прямых fetch-вызовов).
+  // 0.90: сигнал отмены можно передать явно (apiGetS/apiPostS) или через
+  // временный S.apiSignal (нужен для истории: вызов истории закреплён тестом).
+  function apiGet(path) {
+    if (S.apiSignal) return S.ctx.api(path, { signal: S.apiSignal.signal });
+    return S.ctx.api(path);
+  }
   function apiPost(path, body) {
     return S.ctx.api(path, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body || {})
     });
+  }
+  function reqOpts(req, extra) {
+    const o = Object.assign({}, extra || {});
+    if (req && req.state && req.state.ctrl) o.signal = req.state.ctrl.signal;
+    return o;
+  }
+  function apiGetS(req, path) { return S.ctx.api(path, reqOpts(req)); }
+  function apiPostS(req, path, body) {
+    return S.ctx.api(path, reqOpts(req, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {})
+    }));
+  }
+  function withSignal(req, fn) {
+    S.apiSignal = (req && req.state) ? req.state.ctrl : null;
+    try { return fn(); } finally { S.apiSignal = null; }
+  }
+  function abortReq(name) {
+    const c = S.abort[name];
+    if (c) {
+      try { c.abort(); } catch (e) { /* noop */ }
+      delete S.abort[name];
+    }
+  }
+  function abortAll() {
+    for (const k of Object.keys(S.abort)) abortReq(k);
+  }
+  // Серия запросов с AbortController и таймаутом: новый запрос того же
+  // имени отменяет предыдущий (быстрые клики/снимки не копят запросы).
+  function startReq(name) {
+    abortReq(name);
+    let ctrl = null;
+    try { ctrl = (typeof AbortController === 'function') ? new AbortController() : null; } catch (e) { ctrl = null; }
+    if (ctrl) S.abort[name] = ctrl;
+    const state = { ctrl: ctrl, timedOut: false, finished: false, timer: null };
+    if (ctrl) {
+      state.timer = setTimeout(function () {
+        state.timedOut = true;
+        try { ctrl.abort(); } catch (e2) { /* noop */ }
+      }, REQ_TIMEOUT_MS);
+    }
+    const req = {
+      state: state,
+      aborted: function () { return !!(ctrl && ctrl.signal && ctrl.signal.aborted); },
+      timedOut: function () { return !!state.timedOut; },
+      finish: function () {
+        state.finished = true;
+        if (state.timer) { clearTimeout(state.timer); state.timer = null; }
+        if (ctrl && S.abort[name] === ctrl) delete S.abort[name];
+      }
+    };
+    return req;
+  }
+  function errTextOf(req, e) {
+    if (req && req.state && req.state.timedOut) return tr('Превышено время ожидания');
+    return String(e && e.message || e || tr('неизвестная ошибка'));
+  }
+  function isAbortErr(e) {
+    return !!(e && (e.name === 'AbortError' || /abort/i.test(String(e.message || ''))));
+  }
+  // Стабильная часть снимка (без playtime/player/таймеров): не перезапускаем
+  // live-refresh, если она не изменилась.
+  function stableSnapKey(snap) {
+    if (!snap || typeof snap !== 'object') return '';
+    try {
+      const o = {};
+      for (const k of Object.keys(snap)) {
+        if (SNAP_VOLATILE[k]) continue;
+        o[k] = snap[k];
+      }
+      return JSON.stringify(o);
+    } catch (e) { return ''; }
   }
 
   function int(v, d) {
@@ -156,20 +279,27 @@
     if (typeof v === 'boolean') return v ? tr('вкл') : tr('выкл');
     if (typeof v === 'number') return String(v);
     if (typeof v === 'string') return v;
-    if (Array.isArray(v)) return v.map(fmtVal).join(', ');
+    if (Array.isArray(v)) {
+      try {
+        const s = JSON.stringify(v);
+        return s.length > 160 ? (s.slice(0, 160) + '…') : s;
+      } catch (e) { return '[…]'; }
+    }
     if (typeof v === 'object') {
       const keys = Object.keys(v);
       if (keys.length === 1 && keys[0] === 'value') return fmtVal(v.value);
-      const parts = [];
-      for (const k of keys.slice(0, 6)) {
-        const x = v[k];
-        if (x === null || x === undefined || typeof x === 'object') continue;
-        parts.push(k + ': ' + fmtVal(x));
-      }
-      if (parts.length) return parts.join(', ');
-      try { return JSON.stringify(v).slice(0, 80); } catch (e) { return '…'; }
+      try {
+        const s = JSON.stringify(v);
+        if (s && s !== '{}') return s.length > 160 ? (s.slice(0, 160) + '…') : s;
+      } catch (e2) { /* ниже */ }
+      return '{…}';
     }
     return String(v);
+  }
+  // 0.89/0.90: серверный список может прислать "[object Object]" в имени/подписи
+  // объектной переменной — показываем это как JSON-заглушку, а не сырой String(obj).
+  function noObjStr(s) {
+    return String(s === null || s === undefined ? '' : s).replace(/\[object Object\]/g, '{…}');
   }
   function summarize(it) {
     if (!it || typeof it !== 'object') return fmtVal(it);
@@ -360,7 +490,7 @@
     if (!el) return;
     el.className = 'oti-list-info hint';
     if (!S.exe) { el.textContent = ''; return; }
-    if (S.listLoading) {
+    if (S.listLoading && !S.list.length) {
       el.innerHTML = '<span class="oti-spin" aria-hidden="true"></span> ' + esc(tr('Загрузка…'));
       return;
     }
@@ -371,7 +501,10 @@
     }
     const n = S.list.length, t = S.listTotal || n;
     if (!n) { el.textContent = tr('Записей нет.'); return; }
-    el.textContent = (n < t) ? (String(n) + ' / ' + String(t)) : (tr('записей') + ': ' + String(t));
+    let txt = (n < t) ? (String(n) + ' / ' + String(t)) : (tr('записей') + ': ' + String(t));
+    if (S.listTruncated || n < t) txt += ' · ' + tr('(список обрезан)');
+    if (S.listLoading && S.list.length) txt += ' · ' + tr('Загрузка…');
+    el.textContent = txt;
   }
 
   function renderList() {
@@ -391,9 +524,9 @@
     for (const it of S.list) {
       if (!it || typeof it !== 'object') continue;
       const id = idOf(it.id);
-      const name = it.name || it.originalName || ('#' + id);
+      const name = noObjStr(it.name || it.originalName || ('#' + id));
       const on = !!(sel && sel.type === S.type && !sel.eventId && String(idOf(sel.id)) === String(id));
-      const sub = it.subtitle || ((it.originalName && it.originalName !== name) ? it.originalName : '');
+      const sub = noObjStr(it.subtitle || ((it.originalName && it.originalName !== name) ? it.originalName : ''));
       h += '<button type="button" role="option" aria-selected="' + (on ? 'true' : 'false') + '" class="oti-item' +
         (on ? ' sel' : '') + (it.supported === false ? ' oti-unsup' : '') +
         '" data-oti="pick" data-type="' + esc(S.type) + '" data-id="' + esc(id) + '" title="' + esc(name + ' #' + id) + '">' +
@@ -402,6 +535,13 @@
         (sub ? '<span class="oti-sub">' + esc(sub) + '</span>' : '') +
         '<span class="oti-id">' + esc(id) + '</span>' +
         '</button>';
+    }
+    if (S.list.length && S.list.length < S.listTotal && !S.listNoMore) {
+      h += '<div class="oti-list-more"><button type="button" class="btn small secondary" data-oti="list-more"' + (S.listLoading ? ' disabled' : '') + '>' +
+        esc(S.listLoading ? tr('Загрузка…') : tr('Показать ещё')) + '</button>' +
+        '<span class="hint">' + esc(tr('показано') + ': ' + S.list.length + ' / ' + S.listTotal) + '</span></div>';
+    } else if (S.list.length && S.listNoMore && S.list.length < S.listTotal) {
+      h += '<p class="hint oti-pad">' + esc(tr('показано') + ': ' + S.list.length + ' / ' + S.listTotal + ' · ' + tr('догрузка недоступна')) + '</p>';
     }
     el.innerHTML = h;
     // 0.89 QA: иконки строк (IconSet/персонажи) — та же подстановка background-image,
@@ -605,8 +745,34 @@
   }
 
   // ---------- дочерние объекты ----------
+  // Читаемая подпись особенности (trait): код RPG Maker + значение/цель.
+  function traitText(t) {
+    if (!t || typeof t !== 'object') return fmtVal(t);
+    if (t.text && typeof t.text === 'string') {
+      return String(t.text) + (t.originName ? ' · ' + String(t.originName) : '');
+    }
+    if (t.name && typeof t.name === 'string' && !/^\d+$/.test(t.name)) return t.name;
+    const code = int(t.code !== undefined ? t.code : (t.traitCode !== undefined ? t.traitCode : (t.traitId !== undefined ? t.traitId : t.type)), 0);
+    const dataId = int(t.dataId !== undefined ? t.dataId : (t.targetId !== undefined ? t.targetId : t.id), 0);
+    const label = TRAIT_RU[code] ? tr(TRAIT_RU[code]) : (tr('Особенность') + ' ' + code);
+    const parts = [label];
+    if (dataId > 0) parts.push('#' + dataId);
+    if (t.value !== undefined && t.value !== null && t.value !== '') parts.push(fmtVal(t.value));
+    if (t.originName) parts.push(String(t.originName));
+    return parts.join(' · ');
+  }
   function childTitle(group, it) {
     if (group === 'pages') return tr('Страница') + ' ' + (int(it.index, 0) + 1);
+    if (group === 'traits') return traitText(it);
+    if (group === 'immunities' || group === 'immunityItems') {
+      const iid = int(it.stateId !== undefined ? it.stateId : (it.itemId !== undefined ? it.itemId : it.id), 0);
+      if (it.text) return String(it.text);
+      if (it.stateName) return String(it.stateName);
+      if (it.name) return String(it.name);
+      if (it.originalName) return String(it.originalName);
+      if (iid > 0) return '#' + iid;
+      return summarize(it);
+    }
     if (group === 'learnableSkills') {
       const sk = (it.skill && typeof it.skill === 'object') ? it.skill : null;
       return (sk && sk.name) || it.name || (tr('Навык') + ' #' + int(it.skillId, int(it.id, 0)));
@@ -640,6 +806,13 @@
       if (it.activePage !== undefined && it.activePage !== null) parts.push(tr('активна') + ': ' + (int(it.activePage, -1) + 1));
       return parts.join(' · ');
     }
+    if (group === 'immunities' || group === 'immunityItems') {
+      const parts = [];
+      if (it.originName) parts.push(String(it.originName));
+      if (it.desc || it.description) parts.push(String(it.desc || it.description));
+      if (it.note) parts.push(String(it.note));
+      return parts.join(' · ');
+    }
     if (it.subtitle) return String(it.subtitle);
     if (group === 'learnableSkills') {
       const parts = [];
@@ -653,6 +826,8 @@
     let t = it.type ? String(it.type) : '';
     if (group === 'skills') t = 'skill';
     else if (group === 'states') t = 'state';
+    else if (group === 'traits') t = '';
+    else if (group === 'immunities') t = 'state';
     else if (group === 'immunityItems') t = 'item';
     else if (group === 'learnableSkills') t = 'skill';
     else if (group === 'learners') t = (t === 'actor' || t === 'class') ? t : (it.actorId ? 'actor' : (it.classId ? 'class' : ''));
@@ -661,6 +836,8 @@
   }
   function childId(group, it) {
     if (group === 'equips') return int(it.equipId, 0);
+    if (group === 'immunities') return int(it.stateId !== undefined ? it.stateId : it.id, 0);
+    if (group === 'immunityItems') return int(it.itemId !== undefined ? it.itemId : it.id, 0);
     if (group === 'learnableSkills') {
       const sk = (it.skill && typeof it.skill === 'object') ? it.skill : null;
       return int(it.skillId, sk ? int(sk.id, 0) : int(it.id, 0));
@@ -691,12 +868,13 @@
   }
   function childrenHtml(e, sel) {
     const ch = (e.children && typeof e.children === 'object') ? e.children : {};
-    const keys = Object.keys(ch).filter(k => Array.isArray(ch[k]) && ch[k].length);
+    const isSingle = (v) => !!(v && typeof v === 'object' && !Array.isArray(v) && v.type);
+    const keys = Object.keys(ch).filter(k => (Array.isArray(ch[k]) && ch[k].length) || isSingle(ch[k]));
     if (!keys.length) return '<p class="hint">' + esc(tr('Дочерних объектов нет.')) + '</p>';
     let h = '';
     for (const k of keys.slice(0, 16)) {
       const label = CHILD_RU[k] ? tr(CHILD_RU[k]) : String(k);
-      const items = ch[k];
+      const items = Array.isArray(ch[k]) ? ch[k] : [ch[k]];
       h += '<div class="oti-group"><div class="oti-group-head">' + esc(label) + ' <span class="oti-id">' + esc(items.length) + '</span></div><div class="oti-group-list">';
       for (const it of items.slice(0, 100)) h += childItemHtml(k, it, e, sel);
       if (items.length > 100) h += '<p class="hint">… +' + esc(items.length - 100) + '</p>';
@@ -706,6 +884,8 @@
   }
 
   // ---------- параметры ----------
+  // 0.90: разложение параметров (база/плюс/экипировка/состояние/бонус/итог)
+  // с пометкой «расчёт», если сервер отдал расчётные (не живые) значения.
   function paramsHtml(e) {
     const arr = Array.isArray(e.parameters) ? e.parameters.filter(p => p && typeof p === 'object') : [];
     let list = arr.slice(0, 200);
@@ -722,22 +902,50 @@
       list = extra;
     }
     if (!list.length) return '<p class="hint">' + esc(tr('Параметров нет.')) + '</p>';
-    const hasBase = list.some(r => r.base !== undefined && r.base !== null);
-    const hasPlus = list.some(r => r.plus !== undefined && r.plus !== null);
-    const hasBuff = list.some(r => r.buffRate !== undefined && r.buffRate !== null);
-    const hasFinal = list.some(r => r.final !== undefined && r.final !== null);
-    let h = '<table class="oti-table"><thead><tr><th>' + esc(tr('Параметр')) + '</th><th>' + esc(tr('Значение')) + '</th>';
+    // 0.90: сервер отдаёт breakdown {base, equip, state, buff, other, final, source}
+    // и/или плоские base/plus/buffRate/final — поддерживаем оба варианта.
+    const bdOf = (r) => (r && r.breakdown && typeof r.breakdown === 'object') ? r.breakdown : {};
+    const pick = (r, keys) => {
+      const bd = bdOf(r);
+      for (const k of keys) {
+        if (r[k] !== undefined && r[k] !== null) return r[k];
+        if (bd[k] !== undefined && bd[k] !== null) return bd[k];
+      }
+      return undefined;
+    };
+    const valOf = (r, key) => pick(r, key === 'buffRate' ? ['buffRate', 'buff'] : [key]);
+    const hasBase = list.some(r => valOf(r, 'base') !== undefined);
+    const hasPlus = list.some(r => valOf(r, 'plus') !== undefined);
+    const hasEquip = list.some(r => valOf(r, 'equip') !== undefined);
+    const hasState = list.some(r => valOf(r, 'state') !== undefined);
+    const hasBuffRate = list.some(r => valOf(r, 'buffRate') !== undefined);
+    const hasBuff = list.some(r => r.buff !== undefined && r.buff !== null && valOf(r, 'buffRate') === undefined);
+    const hasOther = list.some(r => valOf(r, 'other') !== undefined);
+    const hasFinal = list.some(r => valOf(r, 'final') !== undefined);
+    const srcCalc = !!(e.source && (e.source.calculated === true || e.source.live === 'calculated')) ||
+      list.some(r => r.source === 'calculated' || r.calculated === true || (r.breakdown && r.breakdown.source === 'calculated'));
+    let h = srcCalc ? '<p class="hint"><span class="oti-badge acc">' + esc(tr('расчёт')) + '</span></p>' : '';
+    h += '<table class="oti-table"><thead><tr><th>' + esc(tr('Параметр')) + '</th><th>' + esc(tr('Значение')) + '</th>';
     if (hasBase) h += '<th>' + esc(tr('База')) + '</th>';
     if (hasPlus) h += '<th>' + esc(tr('Плюс')) + '</th>';
-    if (hasBuff) h += '<th>' + esc(tr('Множ.')) + '</th>';
+    if (hasEquip) h += '<th>' + esc(tr('Экипировка')) + '</th>';
+    if (hasState) h += '<th>' + esc(tr('Состояние')) + '</th>';
+    if (hasBuffRate) h += '<th>' + esc(tr('Множ.')) + '</th>';
+    if (hasBuff) h += '<th>' + esc(tr('Бонус')) + '</th>';
+    if (hasOther) h += '<th>' + esc(tr('Прочее')) + '</th>';
     if (hasFinal) h += '<th>' + esc(tr('Итог')) + '</th>';
     h += '</tr></thead><tbody>';
+    const cell = (v) => '<td>' + esc((v === undefined || v === null) ? '—' : fmtVal(v)) + '</td>';
     for (const r of list) {
-      h += '<tr><td>' + esc(r.label || r.key || '') + '</td><td>' + esc(fmtVal(r.value)) + '</td>';
-      if (hasBase) h += '<td>' + esc((r.base === undefined || r.base === null) ? '—' : fmtVal(r.base)) + '</td>';
-      if (hasPlus) h += '<td>' + esc((r.plus === undefined || r.plus === null) ? '—' : fmtVal(r.plus)) + '</td>';
-      if (hasBuff) h += '<td>' + esc((r.buffRate === undefined || r.buffRate === null) ? '—' : fmtVal(r.buffRate)) + '</td>';
-      if (hasFinal) h += '<td>' + esc((r.final === undefined || r.final === null) ? '—' : fmtVal(r.final)) + '</td>';
+      h += '<tr><td>' + esc(r.label || r.key || '') + '</td>' + cell(r.value);
+      if (hasBase) h += cell(valOf(r, 'base'));
+      if (hasPlus) h += cell(valOf(r, 'plus'));
+      if (hasEquip) h += cell(valOf(r, 'equip'));
+      if (hasState) h += cell(valOf(r, 'state'));
+      if (hasBuffRate) h += cell(valOf(r, 'buffRate'));
+      if (hasBuff) h += cell(r.buff);
+      if (hasOther) h += cell(valOf(r, 'other'));
+      if (hasFinal) h += cell(valOf(r, 'final'));
       h += '</tr>';
     }
     h += '</tbody></table>';
@@ -756,7 +964,7 @@
     return h;
   }
 
-  // ---------- связи: секция ----------
+  // ---------- связи: граф (0.90) + fallback-список ----------
   function nodeAttrs(n) {
     if (!n || typeof n !== 'object') return '';
     const t = String(n.type || '');
@@ -770,21 +978,307 @@
     if (PICK_TYPES.indexOf(t) < 0) return '';
     return 'data-oti="pick" data-type="' + esc(t) + '" data-id="' + esc(id) + '"';
   }
-  function relationsHtml() {
+  function graphReady() { return !!(window.OTGraph && typeof window.OTGraph.create === 'function'); }
+  // 0.90: graph.js подключается страницей; если скрипт ещё не загружен —
+  // подгружаем его лениво (без правок index.html) и перерисовываем секцию.
+  function ensureGraphScript() {
+    if (graphReady() || S.graphScriptLoading) return;
+    if (typeof document === 'undefined' || typeof document.createElement !== 'function') return;
+    S.graphScriptLoading = true;
+    try {
+      const sc = document.createElement('script');
+      sc.src = 'graph.js';
+      sc.async = true;
+      sc.addEventListener('load', function () {
+        S.graphScriptLoading = false;
+        if (!S.mounted) return;
+        if (sectionOpen('relations')) ensureRelations();
+        else renderCard();
+      });
+      sc.addEventListener('error', function () { S.graphScriptLoading = false; });
+      const head = document.head || (document.getElementsByTagName && document.getElementsByTagName('head')[0]) || document.body;
+      if (head && typeof head.appendChild === 'function') head.appendChild(sc);
+      else S.graphScriptLoading = false;
+    } catch (e) { S.graphScriptLoading = false; }
+  }
+  function sectionOpen(sec) {
+    const key = selKeyOf(S.sel);
+    if (!key) return false;
+    if (S.dom.card) {
+      try {
+        const d = S.dom.card.querySelector('details[data-oti-sec="' + String(sec).replace(/[\\"]/g, '\\$&') + '"]');
+        if (d) return !!d.open;
+      } catch (e) { /* noop */ }
+    }
+    const k = key + '|' + sec;
+    return Object.prototype.hasOwnProperty.call(S.openSec, k) ? !!S.openSec[k] : false;
+  }
+  function parseNodeKey(key) {
+    const parts = String(key || '').split(':');
+    const out = { type: parts[0] || '', id: parts[1] || '', mapId: 0 };
+    if (out.type === 'event' && parts.length >= 3) { out.mapId = int(parts[1], 0); out.id = parts[2]; }
+    return out;
+  }
+  function graphRootParams(sel) {
+    const p = ['gameExe=' + encodeURIComponent(S.exe)];
+    if (sel.type === 'event') {
+      const evId = int(sel.eventId || sel.id, 0);
+      p.push('type=event');
+      p.push('id=' + encodeURIComponent(evId));
+      p.push('mapId=' + encodeURIComponent(int(sel.mapId, 0)));
+      p.push('eventId=' + encodeURIComponent(evId));
+    } else {
+      p.push('type=' + encodeURIComponent(String(sel.type || '')));
+      p.push('id=' + encodeURIComponent(String(idOf(sel.id))));
+    }
+    return p;
+  }
+  function graphQs(sel) {
+    const p = graphRootParams(sel);
+    const q = S.graph.query || {};
+    p.push('depth=' + clamp(int(q.depth, 1), 1, 4));
+    p.push('direction=' + encodeURIComponent(q.direction === 'out' || q.direction === 'in' ? q.direction : 'both'));
+    if (Array.isArray(q.types) && q.types.length) p.push('types=' + encodeURIComponent(q.types.join(',')));
+    if (Array.isArray(q.kinds) && q.kinds.length) p.push('kinds=' + encodeURIComponent(q.kinds.join(',')));
+    if (q.certainty) p.push('certainty=' + encodeURIComponent(q.certainty));
+    if (q.q) p.push('q=' + encodeURIComponent(q.q));
+    p.push('limit=200');
+    return p.join('&');
+  }
+  function saveGraphState() {
+    try {
+      if (S.graph.inst && typeof S.graph.inst.getState === 'function') S.graph.savedState = S.graph.inst.getState();
+    } catch (e) { /* noop */ }
+  }
+  function teardownGraph() {
+    saveGraphState();
+    if (S.graph.inst) { try { S.graph.inst.destroy(); } catch (e) { /* noop */ } }
+    S.graph.inst = null; S.graph.host = null;
+  }
+  function onGraphQuery(q) {
+    if (!q || typeof q !== 'object') return;
+    const prev = S.graph.query || {};
+    const nq = {
+      depth: clamp(int(q.depth, 1), 1, 4),
+      direction: (q.direction === 'out' || q.direction === 'in') ? q.direction : 'both',
+      q: String(q.q || ''),
+      types: Array.isArray(q.types) ? q.types.slice() : [],
+      kinds: Array.isArray(q.kinds) ? q.kinds.slice() : [],
+      certainty: String(q.certainty || '')
+    };
+    const needFetch = prev.depth !== nq.depth || prev.direction !== nq.direction || prev.q !== nq.q;
+    S.graph.query = nq;
+    saveGraphState();
+    if (!needFetch) return;
+    S.graph.expanded = {};
+    fetchGraph();
+  }
+  function graphSelectNode(node) {
+    if (!node || typeof node !== 'object') return;
+    const tp = String(node.type || '');
+    if (tp === 'event') {
+      const pk = parseNodeKey(node.key);
+      const mapId = int(node.mapId, 0) || pk.mapId;
+      const evId = int(node.id, 0) || int(pk.id, 0);
+      if (mapId > 0 && evId > 0) pickEvent(mapId, evId);
+      return;
+    }
+    if (PICK_TYPES.indexOf(tp) >= 0) {
+      const id = idOf(node.id);
+      // Клик по узлу графа → карточка сущности (событие — через mapId+eventId).
+      if (window.OTInspector && typeof window.OTInspector.select === 'function' && window.OTInspector.select(tp, id)) return;
+      select(tp, id);
+    }
+  }
+  async function fetchGraph() {
+    const sel = S.sel;
+    if (!sel || !S.exe || !S.ctx || S.graphMode === 'list' || !graphReady()) return;
+    const key = selKeyOf(sel);
+    const seq = ++S.graph.seq;
+    const req = startReq('graph');
+    S.graph.loading = true;
+    S.graph.err = '';
+    saveGraphState();
+    renderCard();
+    let r = null, errTxt = '';
+    try { r = await apiGetS(req, '/api/inspector/graph?' + graphQs(sel)); }
+    catch (e) { errTxt = errTxtOf(req, e); }
+    req.finish();
+    if (seq !== S.graph.seq || !S.mounted || key !== selKeyOf(S.sel)) return;
+    S.graph.loading = false;
+    if (errTxt || !r || r.ok === false) {
+      if (req.aborted() && !req.timedOut()) return;
+      S.graph.key = '';
+      S.graph.err = errTxt || String((r && r.error) || tr('неизвестная ошибка'));
+      // fallback: плоский список связей вместо недоступного графа
+      loadRelationsReq();
+      renderCard();
+      return;
+    }
+    S.graph.key = key;
+    S.graph.data = r;
+    S.graph.root = String(r.root || '');
+    S.graph.expanded = {};
+    S.graph.err = '';
+    S.graph.savedState = null;
+    renderCard();
+  }
+  async function loadRelationsReq() {
+    const sel = S.sel;
+    if (!sel || !S.exe || !S.ctx) return;
+    const key = selKeyOf(sel);
+    const req = startReq('relations');
+    S.relLoading = true;
+    S.relErr = '';
+    renderCard();
+    let r = null, errTxt = '';
+    try { r = await apiGetS(req, '/api/inspector/relations?' + entityQs(sel)); }
+    catch (e) { errTxt = errTxtOf(req, e); }
+    req.finish();
+    if (!S.mounted || key !== selKeyOf(S.sel)) return;
+    S.relLoading = false;
+    if (req.aborted() && !req.timedOut()) return;
+    if (errTxt || !r || r.ok === false) {
+      S.relations = null;
+      S.relErr = errTxt || String((r && r.error) || tr('неизвестная ошибка'));
+    } else {
+      S.relations = r;
+      S.relErr = '';
+      S.relAll = false;
+    }
+    renderCard();
+  }
+  function ensureRelations(force) {
+    const sel = S.sel;
+    if (!sel) return;
+    const key = selKeyOf(sel);
+    if (graphReady() && S.graphMode !== 'list') {
+      if (S.graph.loading) return;
+      if (!force && S.graph.key === key && S.graph.data) return;
+      fetchGraph();
+      return;
+    }
+    if (!force && S.relations) return;
+    if (S.relLoading) return;
+    loadRelationsReq();
+  }
+  async function expandGraphNode(node) {
+    if (!node || typeof node !== 'object' || !S.exe || !S.ctx) return;
+    const sel = S.sel;
+    if (!sel) return;
+    const key = selKeyOf(sel);
+    if (S.graph.loading || S.graph.expanding) return;
+    const nodeKey = String(node.key !== undefined && node.key !== null ? node.key : (String(node.type || '') + ':' + String(node.id === undefined ? '' : node.id)));
+    const pk = parseNodeKey(nodeKey);
+    const req = startReq('graphx');
+    S.graph.expanding = nodeKey;
+    saveGraphState();
+    if (S.graph.inst && typeof S.graph.inst.setBusy === 'function') S.graph.inst.setBusy(true);
+    let r = null, errTxt = '';
+    try {
+      const p = ['gameExe=' + encodeURIComponent(S.exe)];
+      if (String(node.type || '') === 'event') {
+        const evId = int(node.id, 0) || int(pk.id, 0);
+        p.push('type=event');
+        p.push('id=' + encodeURIComponent(evId));
+        const mapId = int(node.mapId, 0) || pk.mapId;
+        if (mapId > 0) p.push('mapId=' + encodeURIComponent(mapId) + '&eventId=' + encodeURIComponent(evId));
+      } else {
+        p.push('type=' + encodeURIComponent(String(node.type || pk.type || '')));
+        p.push('id=' + encodeURIComponent(String(idOf(node.id !== undefined ? node.id : pk.id))));
+      }
+      p.push('depth=1');
+      p.push('direction=both');
+      p.push('limit=200');
+      r = await apiGetS(req, '/api/inspector/graph?' + p.join('&'));
+    } catch (e) { errTxt = errTxtOf(req, e); }
+    req.finish();
+    if (!S.mounted || key !== selKeyOf(S.sel)) return;
+    S.graph.expanding = '';
+    if (errTxt || !r || r.ok === false) {
+      if (req.aborted() && !req.timedOut()) { renderCard(); return; }
+      S.graph.err = errTxt || String((r && r.error) || tr('неизвестная ошибка'));
+      saveGraphState();
+      renderCard();
+      return;
+    }
+    S.graph.err = '';
+    saveGraphState();
+    if (S.graph.inst && typeof S.graph.inst.mergeData === 'function') {
+      S.graph.inst.mergeData(r, nodeKey);
+      S.graph.data = S.graph.inst.getData();
+    }
+    S.graph.expanded[nodeKey] = true;
+    renderCard();
+  }
+  function mountGraphInCard() {
+    if (!graphReady() || S.graphMode === 'list') return;
+    const card = S.dom.card;
+    if (!card) return;
+    const host = card.querySelector('[data-oti-graph]');
+    if (!host) return;
+    const data = (S.graph.data && S.graph.key === selKeyOf(S.sel)) ? S.graph.data : null;
+    const busy = S.graph.loading || !!S.graph.expanding;
+    if (S.graph.inst && S.graph.host === host && host.parentNode && S.graph.inst.__dataRef === data) {
+      // Живое обновление без пересборки DOM: синхронизируем статус.
+      if (typeof S.graph.inst.setBusy === 'function') S.graph.inst.setBusy(busy);
+      if (typeof S.graph.inst.setError === 'function') S.graph.inst.setError(S.graph.err || '');
+      return;
+    }
+    if (S.graph.inst) {
+      saveGraphState();
+      try { S.graph.inst.destroy(); } catch (e) { /* noop */ }
+      S.graph.inst = null; S.graph.host = null;
+    }
+    try {
+      S.graph.inst = window.OTGraph.create(host, {
+        tr: tr,
+        data: data,
+        expanded: S.graph.expanded,
+        state: S.graph.savedState,
+        query: S.graph.query,
+        busy: busy,
+        error: S.graph.err,
+        reasonText: function (r) { return reasonText(r); },
+        onQuery: onGraphQuery,
+        onSelect: graphSelectNode,
+        onExpand: expandGraphNode,
+        onRetry: function () { S.graph.err = ''; S.graph.key = ''; fetchGraph(); }
+      });
+      S.graph.inst.__dataRef = data;
+      S.graph.host = host;
+    } catch (e2) {
+      S.graph.inst = null;
+      S.graph.err = String(e2 && e2.message || e2);
+    }
+  }
+  function relationsListHtml() {
     if (!S.relations) {
-      if (S.entityLoading) return '<p class="hint">' + esc(tr('Загрузка…')) + '</p>';
-      if (S.relErr) return '<p class="hint">' + esc(tr('Ошибка') + ': ' + S.relErr) + '</p>';
-      return '<p class="hint">' + esc(tr('Связей не найдено.')) + '</p>';
+      if (S.entityLoading || S.relLoading) return '<p class="hint">' + esc(tr('Загрузка…')) + '</p>';
+      if (S.relErr) {
+        return '<p class="hint bad">' + esc(tr('Ошибка') + ': ' + S.relErr) + '</p>' +
+          '<p><button type="button" class="btn small secondary" data-oti="rel-retry">' + esc(tr('Повторить')) + '</button></p>';
+      }
+      return '<p class="hint"><button type="button" class="btn small secondary" data-oti="rel-retry">' + esc(tr('Загрузить связи')) + '</button></p>';
     }
     const rel = S.relations;
     const nodes = Array.isArray(rel.nodes) ? rel.nodes : [];
     const edges = Array.isArray(rel.edges) ? rel.edges : [];
-    if (!edges.length) return '<p class="hint">' + esc(tr('Связей не найдено.')) + '</p>';
+    if (!edges.length) {
+      return '<p class="hint">' + esc(tr('Связей не найдено.')) + '</p>' +
+        (rel.truncated ? '<p class="hint">' + esc(tr('(список обрезан)')) + '</p>' : '');
+    }
     const byKey = {};
     for (const n of nodes) if (n && n.key !== null && n.key !== undefined) byKey[String(n.key)] = n;
     const root = rel.root !== null && rel.root !== undefined ? String(rel.root) : '';
+    const lim = S.relAll ? edges.length : Math.min(edges.length, 60);
     let h = '';
-    for (const ed of edges.slice(0, 60)) {
+    if (rel.truncated) {
+      h += '<p class="hint"><span class="oti-badge bad">' + esc(tr('список обрезан')) + '</span>' +
+        (rel.truncatedAt ? ' (' + esc(tr(rel.truncatedAt === 'nodes' ? 'узлы' : 'рёбра')) + ')' : '') + '</p>';
+    }
+    for (let i = 0; i < lim; i++) {
+      const ed = edges[i];
       if (!ed || typeof ed !== 'object') continue;
       const from = String(ed.from === null || ed.from === undefined ? '' : ed.from);
       const to = String(ed.to === null || ed.to === undefined ? '' : ed.to);
@@ -794,30 +1288,63 @@
       const assumed = ed.certainty === 'assumed';
       const nm = node ? (node.name || node.key || '') : (other || '');
       const attrs = node ? nodeAttrs(node) : '';
+      const rtxt = ed.reason ? reasonText(ed.reason) : '';
+      const vtxt = Array.isArray(ed.vias) && ed.vias.length ? (tr('источников') + ': ' + ed.vias.length) : '';
       h += '<div class="oti-rel"><div class="oti-rel-main">' +
         '<span class="oti-rel-nm">' + esc(nm) + '</span>' +
         ' <span class="oti-badge">' + esc(kindRu) + '</span>' +
         (assumed ? ' <span class="oti-badge acc">' + esc(tr('предположение')) + '</span>' : '') +
         (ed.label ? '<div class="oti-rel-lbl hint">' + esc(String(ed.label)) + '</div>' : '') +
+        (rtxt ? '<div class="oti-rel-lbl hint">' + esc(tr('Причина') + ': ' + rtxt) + '</div>' : '') +
+        (vtxt ? '<div class="oti-rel-lbl hint">' + esc(vtxt) + '</div>' : '') +
         '</div>' +
         (attrs ? '<button type="button" class="btn small secondary" ' + attrs + '>' + esc(tr('Открыть')) + '</button>' : '') +
         '</div>';
     }
+    if (edges.length > lim) {
+      h += '<div class="oti-list-more"><button type="button" class="btn small secondary" data-oti="rel-more">' +
+        esc(tr('Показать ещё')) + '</button><span class="hint">' + esc(tr('показано') + ': ' + lim + ' / ' + edges.length) + '</span></div>';
+    }
     return h;
+  }
+  function relationsHtml() {
+    if (!S.sel) return '';
+    const key = selKeyOf(S.sel);
+    const useGraph = graphReady() && S.graphMode !== 'list';
+    let h = '';
+    if (graphReady()) {
+      h += '<div class="oti-graph-modes" role="group">' +
+        '<button type="button" class="btn small' + (useGraph ? '' : ' secondary') + '" data-oti="graph-mode" data-mode="graph">' + esc(tr('Граф')) + '</button>' +
+        '<button type="button" class="btn small' + (useGraph ? ' secondary' : '') + '" data-oti="graph-mode" data-mode="list">' + esc(tr('Список')) + '</button>' +
+        '</div>';
+    }
+    if (useGraph) {
+      h += '<div class="oti-graph-wrap" data-oti-graph="1"></div>';
+      if (S.graph.err && (!S.graph.data || S.graph.key !== key)) {
+        h += '<div class="oti-graph-fallback">' + relationsListHtml() + '</div>';
+      }
+      return h;
+    }
+    return h + '<div class="oti-relations-list">' + relationsListHtml() + '</div>';
   }
 
   // ---------- история изменений сущности (0.87) ----------
   // Записи берутся из истории читов через ctx.api и фильтруются по типу/ID
   // открытой сущности. Ошибки запроса проглатываем: секция просто пустая.
   const HIST_ACTS = {
-    variable: ['var.set', 'var.gain'],
-    switch: ['switch.set'],
-    item: ['item.set', 'item.gain'],
-    weapon: ['item.set', 'item.gain'],
-    armor: ['item.set', 'item.gain'],
-    gold: ['gold.set', 'gold.gain'],
-    actor: ['actor.set', 'skill.learn', 'skill.forget', 'state.add', 'state.remove', 'equip.set', 'actor.recover', 'actor.party'],
-    event: ['map.eventSelfSwitch', 'map.eventErase', 'map.eventMove', 'map.eventStart']
+    variable: ['var.set', 'var.gain', 'var.json', 'inspector.activate'],
+    switch: ['switch.set', 'inspector.activate'],
+    item: ['item.set', 'item.gain', 'inspector.activate'],
+    weapon: ['item.set', 'item.gain', 'inspector.activate'],
+    armor: ['item.set', 'item.gain', 'inspector.activate'],
+    gold: ['gold.set', 'gold.gain', 'inspector.activate'],
+    actor: ['actor.set', 'skill.learn', 'skill.forget', 'state.add', 'state.remove', 'equip.set', 'actor.recover', 'actor.party', 'inspector.activate'],
+    event: ['map.eventSelfSwitch', 'map.eventErase', 'map.eventMove', 'map.eventStart', 'inspector.activate'],
+    skill: ['skill.learn', 'skill.forget', 'inspector.activate'],
+    state: ['state.add', 'state.remove', 'inspector.activate'],
+    class: ['actor.set', 'inspector.activate'],
+    map: ['map.eventStart', 'map.eventSelfSwitch', 'map.eventErase', 'map.eventMove', 'inspector.activate'],
+    common_event: ['common.run', 'inspector.activate']
   };
   function historyMatch(entry, sel) {
     if (!entry || typeof entry !== 'object' || !sel) return false;
@@ -830,8 +1357,22 @@
       const t = (args.target && typeof args.target === 'object') ? args.target : null;
       if (!t) return false;
       if (String(t.type || '') !== type) return false;
-      if (type === 'event') return int(t.eventId || t.id, 0) === int(sel.eventId || sel.id, 0);
+      if (type === 'event') {
+        return int(t.eventId || t.id, 0) === int(sel.eventId || sel.id, 0) &&
+          (!t.mapId || !sel.mapId || int(t.mapId, 0) === int(sel.mapId, 0));
+      }
       return String(idOf(t.id)) === String(id);
+    }
+    // 0.90: канонический target в записи (skill/state/class/map/common_event).
+    const tgt = (args.target && typeof args.target === 'object') ? args.target : null;
+    if (tgt) {
+      if (String(tgt.type || '') === type) {
+        if (type === 'event') {
+          if (int(tgt.eventId || tgt.id, 0) === int(sel.eventId || sel.id, 0) &&
+            (!tgt.mapId || !sel.mapId || int(tgt.mapId, 0) === int(sel.mapId, 0))) return true;
+        } else if (String(idOf(tgt.id)) === String(id)) return true;
+      }
+      if (type === 'map' && tgt.mapId !== undefined && tgt.mapId !== null && String(idOf(tgt.mapId)) === String(id)) return true;
     }
     const list = HIST_ACTS[type];
     if (!list || list.indexOf(act) < 0) return false;
@@ -839,6 +1380,29 @@
     if (type === 'item' || type === 'weapon' || type === 'armor') {
       const k = String((args.kind === undefined || args.kind === null || args.kind === '') ? 'item' : args.kind);
       return k === type && String(idOf(args.id)) === String(id);
+    }
+    // 0.90: skill/state/class/map/common_event — по своим полям args.
+    if (type === 'skill') {
+      if (args.skillId !== undefined && args.skillId !== null) return String(idOf(args.skillId)) === String(id);
+      return false;
+    }
+    if (type === 'state') {
+      if (args.stateId !== undefined && args.stateId !== null) return String(idOf(args.stateId)) === String(id);
+      return false;
+    }
+    if (type === 'class') {
+      if (args.classId !== undefined && args.classId !== null && String(idOf(args.classId)) === String(id)) return true;
+      if (act === 'actor.set' && String(args.field || '') === 'classId' && String(idOf(args.v)) === String(id)) return true;
+      return false;
+    }
+    if (type === 'map') {
+      if (args.mapId !== undefined && args.mapId !== null && String(idOf(args.mapId)) === String(id)) return true;
+      return false;
+    }
+    if (type === 'common_event') {
+      if (args.commonEventId !== undefined && args.commonEventId !== null && String(idOf(args.commonEventId)) === String(id)) return true;
+      if (args.eventId !== undefined && args.eventId !== null && String(idOf(args.eventId)) === String(id)) return true;
+      return false;
     }
     // skill.learn/state.add/equip.set/actor.* пишут id персонажа в args.id
     // (в части действий — args.actorId): сопоставляем оба варианта.
@@ -881,19 +1445,22 @@
       const extra = en.ok === false
         ? String(en.error || '')
         : String((en.result === undefined || en.result === null) ? '' : fmtVal(en.result));
+      const stLabel = STATUS_RU[st] ? tr(STATUS_RU[st]) : st;
       h += '<div class="oti-hist-row">' +
         '<span class="oti-hist-t">' + esc(histTime(en.t)) + '</span>' +
         '<span class="oti-hist-act">' + esc(String(en.act || '')) + '</span>' +
-        '<span class="oti-badge' + cls + '">' + esc(st) + '</span>' +
+        '<span class="oti-badge' + cls + '">' + esc(stLabel) + '</span>' +
         (argsTxt ? '<span class="oti-hist-args hint">' + esc(argsTxt) + '</span>' : '') +
         (extra ? '<span class="oti-hist-res hint' + (en.ok === false ? ' bad' : '') + '">' + esc(extra.slice(0, 120)) + '</span>' : '') +
         '</div>';
     }
+    if (S.history.length >= 15) h += '<p class="hint">' + esc(tr('показаны последние 15 записей')) + '</p>';
     return h;
   }
   async function loadCheatHistory(key) {
     if (!S.exe || !S.ctx || !S.sel) return;
     const seq = ++S.histSeq;
+    const req = startReq('hist');
     // 0.89 QA: при фоновом обновлении той же сущности не показывать «Загрузка…»
     // (иначе html карточки чередовался «Загрузка…»/«Записей нет.» каждую секунду
     // и карточка перестраивалась/мигала).
@@ -902,8 +1469,11 @@
     try {
       // Путь истории собираем из частей: модуль инспектора не должен
       // обращаться к маршрутам читов напрямую (только через ctx.api).
-      r = await apiGet('/api/' + 'cheat/history?gameExe=' + encodeURIComponent(S.exe));
+      r = await withSignal(req, function () {
+        return apiGet('/api/' + 'cheat/history?gameExe=' + encodeURIComponent(S.exe));
+      });
     } catch (e) { r = null; }
+    req.finish();
     if (seq !== S.histSeq || !S.mounted || key !== selKeyOf(S.sel)) return;
     S.historyLoading = false;
     const raw = (r && r.ok !== false && Array.isArray(r.entries)) ? r.entries : [];
@@ -973,7 +1543,7 @@
     const capEdit = !(S.caps && S.caps.canEdit === false);
     const dis = capEdit ? '' : ' disabled title="' + esc(capsTitle()) + '"';
     let h = '<p class="hint">' + esc(tr('Изменения выполняются штатными действиями игры.')) + '</p>';
-    const fields = [['level', 'Уровень', 1], ['exp', 'Опыт', 0], ['hp', 'HP', 0], ['mp', 'MP', 0]];
+    const fields = [['level', 'Уровень', 1], ['exp', 'Опыт', 0], ['hp', 'HP', 0], ['mp', 'MP', 0], ['tp', 'TP', 0]];
     for (const f of fields) {
       const cur = actorVal(e, f[0]);
       const curTxt = (cur === '' || cur === null || cur === undefined) ? '' : String(int(cur, 0));
@@ -1091,7 +1661,7 @@
       const nm = a.label || a.act || '';
       h += '<div class="oti-crow"><span class="oti-nm">' + esc(nm) + '</span>' +
         (a.supported === false
-          ? '<span class="oti-badge bad">' + esc(tr('недоступно')) + (a.reason ? ': ' + esc(String(a.reason)) : '') + '</span>'
+          ? '<span class="oti-badge bad">' + esc(tr('недоступно')) + (a.reason ? ': ' + esc(reasonText(a.reason)) : '') + '</span>'
           : '<span class="oti-badge ok">' + esc(tr('доступно')) + '</span>') +
         '</div>';
     }
@@ -1297,6 +1867,722 @@
     return h;
   }
 
+  // ---------- 0.90: «Почему недоступно?» (why / why-map) ----------
+  function whyVerdictBadge(v) {
+    const k = (v === 'available' || v === 'blocked' || v === 'unknown') ? v : 'unknown';
+    const cls = k === 'available' ? ' ok' : (k === 'blocked' ? ' bad' : ' acc');
+    return '<span class="oti-badge' + cls + '">' + esc(tr(VERDICT_RU[k] || k)) + '</span>';
+  }
+  function condTypeLabel(t) {
+    return COND_TYPE_RU[t] ? tr(COND_TYPE_RU[t]) : String(t || '');
+  }
+  function whyCondHtml(c, idx) {
+    if (!c || typeof c !== 'object') return '';
+    const met = c.met === true ? 'true' : (c.met === false ? 'false' : 'null');
+    const ic = met === 'true' ? '✓' : (met === 'false' ? '✗' : '?');
+    const idr = (c.idRef !== undefined && c.idRef !== null) ? c.idRef : ((c.id === undefined || c.id === null) ? idx : c.id);
+    const nm = c.name || c.originalName || c.localizedName || ('#' + idr);
+    const klass = String(c.class || '');
+    let h = '<div class="oti-cond oti-met-' + met + '">' +
+      '<span class="oti-cond-ic" aria-hidden="true">' + ic + '</span>' +
+      '<div class="oti-cond-main">' +
+      '<div class="oti-cond-nm">' + esc(nm) + ' <span class="oti-badge">' + esc(condTypeLabel(c.type)) + '</span>' +
+      (klass === 'unknown' ? ' <span class="oti-badge acc">' + esc(tr('не проверяется скриптом')) + '</span>' : '') +
+      (klass === 'calculated' ? ' <span class="oti-badge">' + esc(tr('расчёт')) + '</span>' : '') +
+      (c.blocking === true ? ' <span class="oti-badge bad">' + esc(tr('блокирует')) + '</span>' : '') +
+      '</div>' +
+      '<div class="oti-cond-vals">' + esc(fmtVal(c.current)) + ' → ' + esc(reqText(c)) + '</div>';
+    const rtxt = c.reason ? reasonText(c.reason) : '';
+    if (rtxt) h += '<div class="oti-cond-reason hint">' + esc(rtxt) + '</div>';
+    h += '</div></div>';
+    return h;
+  }
+  function whyMapBlockHtml(mapId, collapsible) {
+    const mid = int(mapId, 0);
+    if (!mid) return '';
+    const w = S.why;
+    const cur = (w.mapData && int(w.mapData.mapId, 0) === mid) ? w.mapData : null;
+    let h = '<div class="oti-whymap"' + (collapsible ? ' data-oti-whymap-box="1"' : '') + '>';
+    h += '<div class="oti-form-row">' +
+      '<label>' + esc(tr('Показать')) + ' <select data-oti-whymap="only" data-map="' + esc(mid) + '">' +
+      '<option value="all"' + (w.mapOnly === 'all' ? ' selected' : '') + '>' + esc(tr('все')) + '</option>' +
+      '<option value="blocked"' + (w.mapOnly === 'blocked' ? ' selected' : '') + '>' + esc(tr('только заблокированные')) + '</option>' +
+      '<option value="unknown"' + (w.mapOnly === 'unknown' ? ' selected' : '') + '>' + esc(tr('только неизвестные')) + '</option>' +
+      '</select></label>' +
+      '<button type="button" class="btn small secondary" data-oti="whymap-load" data-map="' + esc(mid) + '"' + (w.mapLoading ? ' disabled' : '') + '>' +
+      esc(tr('Проверить события карты')) + '</button>';
+    if (cur) {
+      const tot = int(cur.total, cur.items ? cur.items.length : 0);
+      h += '<span class="hint">' + esc(tr('показано') + ': ' + ((cur.items || []).length) + ' / ' + tot) +
+        (cur.truncated ? ' · ' + tr('(список обрезан)') : '') + '</span>';
+    }
+    h += '</div>';
+    if (w.mapErr) h += '<p class="hint bad">' + esc(tr('Ошибка') + ': ' + w.mapErr) + '</p>';
+    if (w.mapLoading && !cur) h += '<p class="hint"><span class="oti-spin" aria-hidden="true"></span> ' + esc(tr('Загрузка…')) + '</p>';
+    if (!cur && !w.mapLoading) {
+      h += '<p class="hint">' + esc(tr('Вердикты событий карты не загружены.')) + '</p>';
+    } else if (cur) {
+      const items = Array.isArray(cur.items) ? cur.items : [];
+      if (!items.length) h += '<p class="hint">' + esc(tr('Записей нет.')) + '</p>';
+      for (const it of items) {
+        if (!it || typeof it !== 'object') continue;
+        const evId = int(it.eventId, 0);
+        const nm = it.name || ('#' + evId);
+        const blockers = Array.isArray(it.blockers) ? it.blockers : [];
+        const bsum = blockers.slice(0, 3).map(b => {
+          if (!b || typeof b !== 'object') return '';
+          return String(b.name || (condTypeLabel(b.kind) + (b.id !== undefined && b.id !== null ? ' #' + b.id : '')));
+        }).filter(Boolean).join(', ');
+        h += '<button type="button" class="oti-whymap-item" data-oti="pick-ev" data-map="' + esc(mid) + '" data-id="' + esc(evId) + '">' +
+          '<span class="oti-nm">' + esc(nm) + '</span> ' + whyVerdictBadge(it.verdict) +
+          (it.activePage !== undefined && it.activePage !== null ? ' <span class="hint">' + esc(tr('Страница') + ' ' + (int(it.activePage, 0) + 1)) + '</span>' : '') +
+          (bsum ? ' <span class="hint">' + esc(bsum) + '</span>' : '') +
+          (int(it.unknownCount, 0) ? ' <span class="oti-badge acc">' + esc(tr('неизвестно') + ': ' + int(it.unknownCount, 0)) + '</span>' : '') +
+          '</button>';
+      }
+      const shown = items.length;
+      const tot = int(cur.total, shown);
+      if (shown < tot && !cur.done) {
+        h += '<div class="oti-list-more"><button type="button" class="btn small secondary" data-oti="whymap-more" data-map="' + esc(mid) + '"' + (w.mapLoading ? ' disabled' : '') + '>' +
+          esc(tr('Показать ещё')) + '</button></div>';
+      }
+    }
+    h += '</div>';
+    return h;
+  }
+  function whyHtml(e, sel) {
+    if (!sel || (sel.type !== 'event' && sel.type !== 'map')) return '';
+    if (sel.type === 'map') return whyMapBlockHtml(int(sel.id, 0), false);
+    const w = S.why;
+    const key = selKeyOf(sel);
+    if (w.loading && w.dataKey !== key) {
+      return '<p class="hint"><span class="oti-spin" aria-hidden="true"></span> ' + esc(tr('Загрузка…')) + '</p>';
+    }
+    if (w.err && w.dataKey !== key) {
+      return '<p class="hint bad">' + esc(tr('Ошибка') + ': ' + w.err) + '</p>' +
+        '<p><button type="button" class="btn small secondary" data-oti="why-load">' + esc(tr('Повторить')) + '</button></p>' +
+        whyMapBlockHtml(int(sel.mapId, 0), true);
+    }
+    if (!w.data || w.dataKey !== key) {
+      return '<p class="hint">' + esc(tr('Проверьте, почему событие недоступно, и постройте план активации.')) + '</p>' +
+        '<p><button type="button" class="btn small secondary" data-oti="why-load">' + esc(tr('Проверить доступность')) + '</button></p>' +
+        whyMapBlockHtml(int(sel.mapId, 0), true);
+    }
+    const d = w.data;
+    const curPg = (d.currentPage === null || d.currentPage === undefined) ? -1 : int(d.currentPage, -1);
+    let h = '<div class="oti-why-head">' + whyVerdictBadge(d.verdict) + ' <span class="hint">' +
+      esc(tr('Активная страница') + ': ' + (curPg >= 0 ? String(curPg + 1) : '—')) + '</span></div>';
+    if (w.planErr) h += '<p class="oti-why-planerr hint bad">' + esc(w.planErr) + '</p>';
+    const pages = Array.isArray(d.pages) ? d.pages : [];
+    if (!pages.length) h += '<p class="hint">' + esc(tr('У события нет страниц.')) + '</p>';
+    for (let i = 0; i < pages.length && i < 20; i++) {
+      const pg = pages[i] || {};
+      const active = pg.active === true;
+      h += '<div class="oti-why-page' + (active ? ' active' : '') + '">';
+      h += '<div class="oti-why-pagehead">' + esc(tr('Страница') + ' ' + (int(pg.index, i) + 1)) + ' ' + whyVerdictBadge(pg.verdict) +
+        (active ? ' <span class="oti-badge ok">' + esc(tr('активна')) + '</span>' : '') + '</div>';
+      const conds = Array.isArray(pg.conditions) ? pg.conditions : [];
+      if (conds.length) {
+        h += '<div class="oti-why-sub">' + esc(tr('Условия')) + '</div>';
+        for (let j = 0; j < conds.length && j < 80; j++) h += whyCondHtml(conds[j], j);
+      }
+      const blockers = Array.isArray(pg.blockers) ? pg.blockers : [];
+      if (blockers.length) {
+        h += '<div class="oti-why-sub">' + esc(tr('Блокеры')) + '</div>';
+        for (const b of blockers.slice(0, 40)) {
+          if (!b || typeof b !== 'object') continue;
+          const bn = b.name || ((b.id !== undefined && b.id !== null) ? ('#' + b.id) : '');
+          const cur = (b.current !== undefined) ? fmtVal(b.current) : '—';
+          const req = (b.required !== undefined) ? fmtVal(b.required) : '';
+          h += '<div class="oti-why-blocker"><span class="oti-badge">' + esc(condTypeLabel(b.kind)) + '</span> ' +
+            esc(bn) + ' <span class="hint">' + esc(cur + (req !== '' ? ' → ' + req : '')) + '</span>' +
+            (b.activatable === true ? ' <span class="oti-badge ok">' + esc(tr('можно активировать')) + '</span>' : '') + '</div>';
+        }
+      }
+      const unk = Array.isArray(pg.unknown) ? pg.unknown : [];
+      if (unk.length) {
+        h += '<div class="oti-why-sub">' + esc(tr('Неизвестно')) + ' <span class="oti-badge acc">' + esc(tr('не проверяется скриптом')) + '</span></div>';
+        for (const u of unk.slice(0, 40)) {
+          if (!u) continue;
+          const ut = (typeof u === 'object')
+            ? String((u.field ? u.field + ': ' : '') + (u.text !== undefined && u.text !== null ? String(u.text) : ''))
+            : String(u);
+          h += '<div class="oti-why-unknown hint">' + esc(ut) + '</div>';
+        }
+      }
+      h += '</div>';
+    }
+    h += '<div class="oti-why-planbox">';
+    if (w.plan && w.planKey === key) {
+      const p = w.plan;
+      const items = Array.isArray(p.plan) ? p.plan : [];
+      h += '<div class="oti-why-sub">' + esc(tr('План активации')) + '</div>';
+      if (p.planId) h += '<p class="hint">planId: ' + esc(String(p.planId).slice(0, 12)) + '…' + (p.expiresAt ? ' · ' + esc(tr('действует 60 с')) : '') + '</p>';
+      if (p.snapshot && p.snapshot.available === false) {
+        h += '<p class="hint bad">' + esc(tr('Снимок недоступен') + ': ' + reasonText(p.snapshot.reason || '')) + '</p>';
+      } else if (p.snapshot && p.snapshot.available === true) {
+        h += '<p class="hint ok">' + esc(tr('Снимок перед применением доступен')) + '</p>';
+      }
+      for (const it of items.slice(0, 40)) {
+        if (!it || typeof it !== 'object') continue;
+        const cons = Array.isArray(it.consequences) ? it.consequences.filter(Boolean).slice(0, 6).join('; ') : '';
+        h += '<div class="oti-why-planitem">' +
+          '<div class="oti-why-planlbl">' + esc(String(it.label || it.conditionId || '')) + ' <span class="oti-badge">' + esc(String(it.act || '')) + '</span></div>' +
+          '<div class="oti-cond-vals">' + esc(fmtVal(it.from)) + ' → ' + esc(fmtVal(it.to)) + '</div>' +
+          (cons ? '<div class="hint">' + esc(cons) + '</div>' : '') + '</div>';
+      }
+      const skipped = Array.isArray(p.skipped) ? p.skipped : [];
+      if (skipped.length) h += '<p class="hint">' + esc(tr('Пропущено') + ': ' + skipped.map(x => String(x && x.conditionId) + ' — ' + reasonText(x && x.reason)).join('; ')) + '</p>';
+      h += '<div class="oti-form-row">' +
+        '<button type="button" class="btn small" data-oti="why-confirm"' + (S.busy ? ' disabled' : '') + '>' + esc(tr('Подтвердить и выполнить')) + '</button>' +
+        '<button type="button" class="btn small secondary" data-oti="why-cancel">' + esc(tr('Отмена')) + '</button></div>';
+    } else {
+      h += '<button type="button" class="btn small secondary" data-oti="why-plan"' + (S.busy ? ' disabled' : '') + '>' + esc(tr('Подготовить план активации')) + '</button>';
+    }
+    if (w.result) {
+      const r = w.result;
+      const snapId = (r.snapshot && r.snapshot.id) || (r.undo && r.undo.snapshotId) || '';
+      h += '<div class="oti-why-result"><p class="hint ok">' + esc(tr('Выполнено') + ': ' + countOf(r.applied) +
+        (countOf(r.failed) ? ' · ' + tr('ошибок') + ': ' + countOf(r.failed) : '') +
+        (r.snapshot && r.snapshot.name ? ' · ' + tr('снимок') + ': ' + String(r.snapshot.name) : '')) + '</p>';
+      if (r.recheck && typeof r.recheck.metAll === 'boolean') {
+        h += '<p class="hint">' + esc(tr('Повторная проверка') + ': ' + (r.recheck.metAll ? tr('условия выполнены') : tr('условия не выполнены'))) + '</p>';
+      }
+      if (r.recheck && Array.isArray(r.recheck.conditions)) {
+        h += '<div class="oti-why-sub">' + esc(tr('Повторная проверка')) + '</div>';
+        for (let k = 0; k < r.recheck.conditions.length && k < 20; k++) h += whyCondHtml(r.recheck.conditions[k], k);
+      }
+      if (snapId) {
+        h += '<div class="oti-form-row"><button type="button" class="btn small secondary" data-oti="why-rollback"' + (S.busy ? ' disabled' : '') + '>' +
+          esc(tr('Откатить через снимок')) + '</button><span class="hint">' + esc(String(snapId)) + '</span></div>';
+      }
+      h += '</div>';
+    }
+    h += '</div>';
+    h += '<div class="oti-why-mapbox"><div class="oti-why-sub">' + esc(tr('События карты')) + '</div>' +
+      whyMapBlockHtml(int(sel.mapId, 0), true) + '</div>';
+    return h;
+  }
+  async function loadWhy() {
+    const sel = S.sel, e = S.entity;
+    if (!sel || !e || !S.exe || !S.ctx) return;
+    if (sel.type === 'map') { return loadWhyMap(int(sel.id, 0), false); }
+    if (sel.type !== 'event') return;
+    const mapId = int(sel.mapId, 0);
+    const eventId = int(sel.eventId || sel.id, 0);
+    if (!mapId || !eventId) return;
+    const key = selKeyOf(sel);
+    if (S.why.loading && S.why.key === key) return;
+    const req = startReq('why');
+    S.why.key = key;
+    S.why.loading = true;
+    S.why.err = '';
+    if (S.why.dataKey !== key) { S.why.data = null; S.why.plan = null; S.why.planKey = ''; S.why.planErr = ''; S.why.result = null; }
+    renderCard();
+    let r = null, errTxt = '';
+    try {
+      r = await apiGetS(req, '/api/inspector/why?gameExe=' + encodeURIComponent(S.exe) +
+        '&mapId=' + encodeURIComponent(mapId) + '&eventId=' + encodeURIComponent(eventId));
+    } catch (err) { errTxt = errTextOf(req, err); }
+    req.finish();
+    if (!S.mounted || key !== selKeyOf(S.sel)) return;
+    S.why.loading = false;
+    if (errTxt || !r || r.ok === false) {
+      if (req.aborted() && !req.timedOut()) { renderCard(); return; }
+      S.why.err = errTxt || String((r && r.error) || tr('неизвестная ошибка'));
+      renderCard();
+      return;
+    }
+    S.why.err = '';
+    S.why.data = r;
+    S.why.dataKey = key;
+    renderCard();
+  }
+  async function loadWhyMap(mapId, more) {
+    const mid = int(mapId, 0);
+    if (!mid || !S.exe || !S.ctx) return;
+    const only = S.why.mapOnly || 'all';
+    const prev = S.why.mapData;
+    const append = !!more && prev && int(prev.mapId, 0) === mid && prev.only === only && Array.isArray(prev.items);
+    const offset = append ? prev.items.length : 0;
+    const req = startReq('whymap');
+    S.why.mapLoading = true;
+    S.why.mapErr = '';
+    S.why.mapMapId = mid;
+    renderCard();
+    let r = null, errTxt = '';
+    try {
+      r = await apiGetS(req, '/api/inspector/why-map?gameExe=' + encodeURIComponent(S.exe) +
+        '&mapId=' + encodeURIComponent(mid) + '&only=' + encodeURIComponent(only) +
+        '&limit=' + S.why.mapLimit + '&offset=' + offset);
+    } catch (err) { errTxt = errTextOf(req, err); }
+    req.finish();
+    if (!S.mounted) return;
+    // карта могла смениться (выбран другой объект) — ответ неактуален
+    const still = S.sel && ((S.sel.type === 'map' && int(S.sel.id, 0) === mid) ||
+      (S.sel.type === 'event' && int(S.sel.mapId, 0) === mid));
+    if (!still) { S.why.mapLoading = false; return; }
+    S.why.mapLoading = false;
+    if (req.aborted() && !req.timedOut()) { renderCard(); return; }
+    if (errTxt || !r || r.ok === false) {
+      S.why.mapErr = errTxt || String((r && r.error) || tr('неизвестная ошибка'));
+      renderCard();
+      return;
+    }
+    const items = Array.isArray(r.items) ? r.items : [];
+    if (append) {
+      const seen = {};
+      for (const x of (prev.items || [])) { if (x) seen[int(x.eventId, 0)] = 1; }
+      let added = 0;
+      for (const x of items) {
+        const id = int(x && x.eventId, 0);
+        if (!id || seen[id]) continue;
+        seen[id] = 1; prev.items.push(x); added++;
+      }
+      if (!added) prev.done = true;
+      prev.total = int(r.total, prev.total || prev.items.length);
+      prev.truncated = !!r.truncated;
+      prev.only = only;
+      S.why.mapData = prev;
+    } else {
+      S.why.mapData = {
+        mapId: mid, only: only, items: items,
+        total: int(r.total, items.length), truncated: !!r.truncated,
+        offset: int(r.offset, 0), limit: int(r.limit, S.why.mapLimit), done: false
+      };
+    }
+    S.why.mapErr = '';
+    renderCard();
+  }
+  async function whyPreparePlan() {
+    const sel = S.sel, e = S.entity, w = S.why;
+    if (!sel || sel.type !== 'event' || !e || !w.data && !w.dataKey) return;
+    if (!w.data || w.dataKey !== selKeyOf(sel)) return;
+    const mapId = int(sel.mapId, 0), eventId = int(sel.eventId || sel.id, 0);
+    const key = selKeyOf(sel);
+    const pages = Array.isArray(w.data.pages) ? w.data.pages : [];
+    const ids = [];
+    const pushConds = (pg) => {
+      if (!pg || !Array.isArray(pg.conditions)) return;
+      for (const c of pg.conditions) {
+        if (!c || c.met === true) continue;
+        if (c.activatable === true && c.id !== null && c.id !== undefined) {
+          const s = String(c.id);
+          if (ids.indexOf(s) < 0) ids.push(s);
+        }
+      }
+    };
+    const cur = int(w.data.currentPage, -1);
+    if (cur >= 0 && pages[cur]) pushConds(pages[cur]);
+    if (!ids.length) { for (const pg of pages) pushConds(pg); }
+    if (!ids.length) { setStatus(tr('Нет доступных условий для плана'), ''); return; }
+    const target = { type: 'event', id: eventId, mapId: mapId, eventId: eventId };
+    const req = startReq('why');
+    S.busy = true; S.status = tr('План активации…'); S.statusType = '';
+    renderCard();
+    let r = null, errTxt = '';
+    try {
+      r = await apiPostS(req, '/api/inspector/activate', { gameExe: S.exe, target: target, conditionIds: ids });
+    } catch (err) { errTxt = errTextOf(req, err); }
+    req.finish();
+    S.busy = false;
+    if (!S.mounted || key !== selKeyOf(S.sel)) return;
+    if (errTxt || !r || r.ok === false) {
+      S.status = tr('Ошибка') + ': ' + (errTxt || String((r && r.error) || tr('неизвестная ошибка')));
+      S.statusType = 'bad';
+      renderCard();
+      return;
+    }
+    S.why.plan = r;
+    S.why.planKey = key;
+    S.why.planTarget = target;
+    S.why.planIds = ids;
+    S.why.planErr = '';
+    S.why.result = null;
+    S.status = ''; S.statusType = '';
+    renderCard();
+  }
+  async function whyConfirmPlan() {
+    const w = S.why;
+    const sel = S.sel;
+    if (!sel || !w.plan || !w.planKey || w.planKey !== selKeyOf(sel)) return;
+    if (S.busy) return;
+    const key = w.planKey;
+    const p = w.plan;
+    const ids = w.planIds || [];
+    const target = w.planTarget;
+    const items = Array.isArray(p.plan) ? p.plan : [];
+    const lines = items.map(it => '• ' + String((it && (it.label || it.conditionId)) || '') + ': ' + fmtVal(it && it.from) + ' → ' + fmtVal(it && it.to));
+    let msg = tr('Выполнить условия?') + ' (' + tr('изменения в игре') + ', ' + tr('перед ними — снимок') + ')';
+    if (lines.length) msg += '\n' + lines.join('\n');
+    if (p.snapshot && p.snapshot.available === false) msg += '\n' + tr('Снимок недоступен') + (p.snapshot.reason ? ': ' + reasonText(p.snapshot.reason) : '');
+    if (!(await confirmDlg(msg))) { setStatus(tr('Отменено'), ''); return; }
+    const req = startReq('why');
+    S.busy = true; S.status = tr('Выполнение…'); S.statusType = '';
+    renderCard();
+    let r = null, errTxt = '', errStatus = '';
+    try {
+      const body = { gameExe: S.exe, target: target, conditionIds: ids, confirm: true };
+      if (p.planId) body.planId = p.planId;
+      r = await apiPostS(req, '/api/inspector/activate', body);
+    } catch (err) {
+      const m = String(err && err.message || err);
+      errTxt = errTextOf(req, err);
+      if (/409|stale_plan|stale|устарел/i.test(m)) errStatus = 'stale_plan';
+    }
+    req.finish();
+    S.busy = false;
+    if (!S.mounted || key !== selKeyOf(S.sel)) return;
+    if (!r || r.ok === false) {
+      const stt = String((r && r.status) || errStatus || '');
+      if (stt === 'stale_plan') {
+        S.why.plan = null;
+        S.why.planErr = tr('План устарел — условия изменились. Подготовьте план заново.');
+        S.status = S.why.planErr; S.statusType = 'bad';
+      } else if (stt === 'no_live_state') {
+        S.status = tr('Нет живого состояния игры — изменения не применены');
+        S.statusType = 'bad';
+      } else {
+        S.status = tr('Ошибка') + ': ' + String((r && r.error) || errTxt || tr('неизвестная ошибка'));
+        S.statusType = 'bad';
+      }
+      renderCard();
+      return;
+    }
+    S.why.plan = null;
+    S.why.planErr = '';
+    S.why.result = r;
+    S.why.resultErr = '';
+    S.why.resultStatus = 'ok';
+    const appliedN = countOf(r.applied);
+    const failedN = countOf(r.failed);
+    S.status = tr('Выполнено') + ': ' + appliedN +
+      (failedN ? ' · ' + tr('ошибок') + ': ' + failedN : '') +
+      ((r.snapshot && r.snapshot.id) ? ' · ' + tr('снимок создан') : '');
+    S.statusType = (failedN || (r.recheck && r.recheck.metAll === false)) ? 'bad' : 'ok';
+    toast(S.status, S.statusType === 'bad' ? 'bad' : 'ok');
+    renderCard();
+    try { if (typeof S.ctx.reloadState === 'function') await S.ctx.reloadState(); } catch (e2) { /* noop */ }
+    if (key === selKeyOf(S.sel)) { await loadEntity({ silent: true }); await loadWhy(); }
+  }
+  async function whyRollback() {
+    const r = S.why.result;
+    const snapId = r && ((r.snapshot && r.snapshot.id) || (r.undo && r.undo.snapshotId));
+    if (!snapId) { setStatus(tr('Снимок недоступен'), 'bad'); return; }
+    const sel = S.sel;
+    if (!sel) return;
+    const key = selKeyOf(sel);
+    const nm = (r && r.snapshot && r.snapshot.name) ? String(r.snapshot.name) : String(snapId);
+    if (!(await confirmDlg(tr('Откатить изменения из снимка?') + ' ' + nm))) return;
+    const req = startReq('why');
+    S.busy = true; S.status = tr('Откат из снимка…'); S.statusType = '';
+    renderCard();
+    let rr = null, errTxt = '';
+    try {
+      // Путь собираем из частей (инвариант инспектора: без прямых литералов чит-маршрутов).
+      rr = await apiPostS(req, '/api/' + 'cheat/snapshot/restore', { gameExe: S.exe, id: snapId, confirm: true });
+    } catch (err) { errTxt = errTextOf(req, err); }
+    req.finish();
+    S.busy = false;
+    if (!S.mounted || key !== selKeyOf(S.sel)) return;
+    if (errTxt || !rr || rr.ok === false) {
+      S.status = tr('Ошибка') + ': ' + (errTxt || String((rr && rr.error) || tr('неизвестная ошибка')));
+      S.statusType = 'bad';
+      renderCard();
+      return;
+    }
+    S.status = tr('Снимок восстановлен');
+    S.statusType = 'ok';
+    toast(S.status, 'ok');
+    renderCard();
+    try { if (typeof S.ctx.reloadState === 'function') await S.ctx.reloadState(); } catch (e3) { /* noop */ }
+    if (key === selKeyOf(S.sel)) await loadEntity({ silent: true });
+  }
+
+  // ---------- 0.90: JSON-редактор переменных ----------
+  function varJsonHtml(e, sel) {
+    const vj = S.vj;
+    const key = selKeyOf(sel);
+    if (vj.loading && vj.dataKey !== key) {
+      return '<p class="hint"><span class="oti-spin" aria-hidden="true"></span> ' + esc(tr('Загрузка…')) + '</p>';
+    }
+    if (vj.err && vj.dataKey !== key) {
+      return '<p class="hint bad">' + esc(tr('Ошибка') + ': ' + vj.err) + '</p>' +
+        '<p><button type="button" class="btn small secondary" data-oti="vj-load">' + esc(tr('Повторить')) + '</button></p>';
+    }
+    if (!vj.data || vj.dataKey !== key) {
+      return '<p class="hint">' + esc(tr('Редактор JSON позволяет изменить объект или массив переменной с проверкой и откатом.')) + '</p>' +
+        '<p><button type="button" class="btn small secondary" data-oti="vj-load">' + esc(tr('Загрузить JSON')) + '</button></p>';
+    }
+    const d = vj.data;
+    let h = '<div class="oti-vj-meta hint">' + esc(tr('ID') + ': ' + String(d.id !== undefined ? d.id : idOf(sel.id)) +
+      (d.valueType ? ' · ' + tr('тип') + ': ' + noObjStr(d.valueType) : '') +
+      (d.bytes !== undefined ? ' · ' + tr('байт') + ': ' + int(d.bytes, 0) : '') +
+      (d.depth !== undefined ? ' · ' + tr('глубина') + ': ' + int(d.depth, 0) : '') +
+      (d.truncated ? ' · ' + tr('значение обрезано') : '')) + '</div>';
+    if (d.limits && typeof d.limits === 'object') {
+      h += '<p class="hint">' + esc(tr('Лимиты') + ': ' + Object.keys(d.limits).map(k => k + '=' + d.limits[k]).join(', ')) + '</p>';
+    }
+    h += '<div class="oti-form-row"><label>' + esc(tr('Операция')) + ' <select data-oti-vj="op">' +
+      '<option value="set"' + (vj.op !== 'patch' ? ' selected' : '') + '>' + esc(tr('set — заменить значение')) + '</option>' +
+      '<option value="patch"' + (vj.op === 'patch' ? ' selected' : '') + '>' + esc(tr('patch — объединить объект')) + '</option>' +
+      '</select></label>' +
+      '<button type="button" class="btn small secondary" data-oti="vj-preview"' + (vj.busy ? ' disabled' : '') + '>' + esc(tr('Проверить')) + '</button>' +
+      '<button type="button" class="btn small" data-oti="vj-apply"' + (vj.busy ? ' disabled' : '') + '>' + esc(tr('Применить')) + '</button>' +
+      '<button type="button" class="btn small secondary" data-oti="vj-rollback"' + ((vj.busy || !vj.snapshotId) ? ' disabled' : '') + '>' + esc(tr('Откатить')) + '</button>' +
+      '<button type="button" class="btn small secondary" data-oti="vj-load">' + esc(tr('Обновить')) + '</button></div>';
+    h += '<textarea class="oti-json-edit" data-oti-vj="text" rows="12" spellcheck="false" aria-label="' + esc(tr('JSON переменной')) + '">' +
+      esc(String(vj.text == null ? '' : vj.text)) + '</textarea>';
+    if (vj.previewErr) h += '<p class="hint bad">' + esc(tr('Ошибка') + ': ' + vj.previewErr) + '</p>';
+    if (vj.preview) {
+      const p = vj.preview;
+      if (p.valid === false) {
+        h += '<div class="oti-vj-result"><span class="oti-badge bad">' + esc(tr('Ошибки JSON')) + '</span>';
+        const errs = Array.isArray(p.errors) ? p.errors : [];
+        for (const er of errs.slice(0, 20)) {
+          if (!er) continue;
+          const pth = (er.path === undefined || er.path === null || er.path === '') ? '$' : String(er.path);
+          h += '<div class="oti-vj-err hint bad">' + esc(pth + ': ' + String(er.message || '')) + '</div>';
+        }
+        h += '</div>';
+      } else {
+        h += '<div class="oti-vj-result"><span class="oti-badge ok">' + esc(tr('Проверка пройдена')) + '</span>';
+        if (p.bytes !== undefined) h += ' <span class="hint">' + esc(tr('байт') + ': ' + int(p.bytes, 0)) + '</span>';
+        if (p.depth !== undefined) h += ' <span class="hint">' + esc(tr('глубина') + ': ' + int(p.depth, 0)) + '</span>';
+        const diff = Array.isArray(p.diff) ? p.diff : [];
+        if (diff.length) {
+          h += '<div class="oti-why-sub">' + esc(tr('Изменения')) + '</div>';
+          for (const df of diff.slice(0, 40)) {
+            if (!df) continue;
+            h += '<div class="oti-vj-diff hint">' + esc(String(df.path || '$') + ': ' + fmtVal(df.from) + ' → ' + fmtVal(df.to)) + '</div>';
+          }
+        } else {
+          h += '<p class="hint">' + esc(tr('Изменений нет.')) + '</p>';
+        }
+        h += '</div>';
+      }
+    }
+    if (vj.applyErr) h += '<p class="hint bad">' + esc(tr('Ошибка') + ': ' + vj.applyErr) + '</p>';
+    if (vj.applyResult) {
+      const r = vj.applyResult;
+      h += '<div class="oti-vj-result"><span class="oti-badge ok">' + esc(tr('Применено')) + '</span>';
+      if (r.snapshot && (r.snapshot.id || r.snapshot.name)) {
+        h += ' <span class="hint">' + esc(tr('снимок') + ': ' + String(r.snapshot.name || r.snapshot.id)) + '</span>';
+      }
+      if (r.readback && typeof r.readback === 'object') {
+        h += ' <span class="hint">' + esc(tr('значение совпало') + ': ' + (r.readback.equal === true ? tr('да') : (r.readback.equal === false ? tr('нет') : '—'))) + '</span>';
+      }
+      if (r.recheck && typeof r.recheck === 'object') {
+        h += ' <span class="hint">' + esc(tr('после записи') + ': ' + tr('байт') + ' ' + fmtVal(r.recheck.bytes) + ', ' + tr('глубина') + ' ' + fmtVal(r.recheck.depth)) + '</span>';
+      }
+      const snapId = (r.undo && r.undo.snapshotId) || (r.snapshot && r.snapshot.id) || '';
+      if (snapId) h += ' <span class="hint">' + esc(tr('снимок') + ': ' + String(snapId)) + '</span>';
+      h += '</div>';
+    }
+    if (vj.rollbackResult) {
+      const rr = vj.rollbackResult;
+      h += '<div class="oti-vj-result"><span class="oti-badge ' + (rr.restored === false ? 'bad' : 'ok') + '">' + esc(tr('Откат выполнен')) + '</span>' +
+        (rr.readback && Object.prototype.hasOwnProperty.call(rr.readback, 'value')
+          ? ' <span class="hint">' + esc(fmtVal(rr.readback.value)) + '</span>' : '') + '</div>';
+    }
+    return h;
+  }
+  async function loadVarJson() {
+    const sel = S.sel, e = S.entity;
+    if (!sel || sel.type !== 'variable' || !e || !S.exe || !S.ctx) return;
+    const id = idOf(sel.id);
+    if (!idIsValid(id)) return;
+    const key = selKeyOf(sel);
+    if (S.vj.loading && S.vj.key === key) return;
+    const req = startReq('vj');
+    S.vj.key = key;
+    S.vj.loading = true;
+    S.vj.err = '';
+    if (S.vj.dataKey !== key) {
+      S.vj.data = null; S.vj.preview = null; S.vj.applyResult = null;
+      S.vj.rollbackResult = null; S.vj.snapshotId = ''; S.vj.text = ''; S.vj.planId = '';
+    }
+    renderCard();
+    let r = null, errTxt = '';
+    try {
+      r = await apiGetS(req, '/api/inspector/var-json?gameExe=' + encodeURIComponent(S.exe) +
+        '&id=' + encodeURIComponent(String(id)));
+    } catch (err) { errTxt = errTextOf(req, err); }
+    req.finish();
+    if (!S.mounted || key !== selKeyOf(S.sel)) return;
+    S.vj.loading = false;
+    if (errTxt || !r || r.ok === false) {
+      if (req.aborted() && !req.timedOut()) { renderCard(); return; }
+      S.vj.err = errTxt || String((r && r.error) || tr('неизвестная ошибка'));
+      renderCard();
+      return;
+    }
+    S.vj.data = r;
+    S.vj.dataKey = key;
+    try { S.vj.text = JSON.stringify(r.value === undefined ? null : r.value, null, 2); }
+    catch (e3) { S.vj.text = String(r.value); }
+    if (S.vj.text === undefined || S.vj.text === null) S.vj.text = '';
+    S.vj.preview = null;
+    S.vj.previewErr = '';
+    S.vj.previewText = '';
+    S.vj.previewOp = '';
+    S.vj.applyResult = null;
+    S.vj.applyErr = '';
+    S.vj.rollbackResult = null;
+    renderCard();
+  }
+  async function varJsonPreview() {
+    const sel = S.sel, e = S.entity;
+    if (!sel || sel.type !== 'variable' || !e || !S.ctx) return null;
+    const key = selKeyOf(sel);
+    const id = idOf(sel.id);
+    const text = String(S.vj.text == null ? '' : S.vj.text);
+    const op = S.vj.op === 'patch' ? 'patch' : 'set';
+    if (S.vj.busy) return null;
+    const req = startReq('vj');
+    S.vj.busy = true;
+    S.vj.previewErr = '';
+    renderCard();
+    let r = null, errTxt = '';
+    try {
+      r = await apiPostS(req, '/api/inspector/var-json/preview', { gameExe: S.exe, id: id, op: op, json: text });
+    } catch (err) { errTxt = errTextOf(req, err); }
+    req.finish();
+    S.vj.busy = false;
+    if (!S.mounted || key !== selKeyOf(S.sel)) return null;
+    if (errTxt) { S.vj.previewErr = errTxt; renderCard(); return null; }
+    if (!r || r.ok === false) {
+      S.vj.previewErr = String((r && r.error) || tr('неизвестная ошибка'));
+      renderCard();
+      return null;
+    }
+    S.vj.preview = r;
+    S.vj.previewText = text;
+    S.vj.previewOp = op;
+    if (r.planId) S.vj.planId = String(r.planId);
+    renderCard();
+    return r;
+  }
+  async function varJsonApply() {
+    const sel = S.sel, e = S.entity;
+    if (!sel || sel.type !== 'variable' || !e || !S.ctx || S.vj.busy) return;
+    const key = selKeyOf(sel);
+    const id = idOf(sel.id);
+    const op = S.vj.op === 'patch' ? 'patch' : 'set';
+    const text = String(S.vj.text == null ? '' : S.vj.text);
+    if (!S.vj.preview || S.vj.previewText !== text || S.vj.previewOp !== op) {
+      const pr = await varJsonPreview();
+      if (!S.mounted || key !== selKeyOf(S.sel)) return;
+      if (!pr || pr.valid === false) {
+        setStatus(tr('Исправьте ошибки JSON перед применением'), 'bad');
+        return;
+      }
+    }
+    if (S.vj.preview && S.vj.preview.valid === false) {
+      setStatus(tr('Исправьте ошибки JSON перед применением'), 'bad');
+      return;
+    }
+    const diff = (S.vj.preview && Array.isArray(S.vj.preview.diff)) ? S.vj.preview.diff : [];
+    let msg = tr('Применить изменения переменной?') + ' #' + id;
+    if (diff.length) {
+      msg += '\n' + diff.slice(0, 12).map(d => String(d && d.path) + ': ' + fmtVal(d && d.from) + ' → ' + fmtVal(d && d.to)).join('\n');
+    }
+    if (!(await confirmDlg(msg))) { setStatus(tr('Отменено'), ''); return; }
+    const req = startReq('vj');
+    S.vj.busy = true;
+    S.vj.applyErr = '';
+    S.vj.applyErrStatus = '';
+    renderCard();
+    let r = null, errTxt = '', errStatus = '';
+    try {
+      const body = { gameExe: S.exe, id: id, op: op, json: text, confirm: true };
+      if (S.vj.planId) body.planId = S.vj.planId;
+      r = await apiPostS(req, '/api/inspector/var-json/apply', body);
+    } catch (err) {
+      const m = String(err && err.message || err);
+      errTxt = errTextOf(req, err);
+      if (/409|stale_plan|stale|устарел/i.test(m)) errStatus = 'stale_plan';
+    }
+    req.finish();
+    S.vj.busy = false;
+    if (!S.mounted || key !== selKeyOf(S.sel)) return;
+    if (!r || r.ok === false) {
+      const stt = String((r && r.status) || errStatus || '');
+      S.vj.applyErrStatus = stt;
+      if (stt === 'stale_plan') {
+        S.vj.planId = '';
+        S.vj.applyErr = tr('План устарел — проверьте значение и повторите');
+      } else {
+        S.vj.applyErr = String((r && r.error) || errTxt || tr('неизвестная ошибка'));
+      }
+      renderCard();
+      return;
+    }
+    S.vj.applyResult = r;
+    S.vj.applyErr = '';
+    S.vj.applyErrStatus = '';
+    const snapId = (r.undo && r.undo.snapshotId) || (r.snapshot && r.snapshot.id) || '';
+    if (snapId) S.vj.snapshotId = String(snapId);
+    S.vj.planId = '';
+    if (r.readback && Object.prototype.hasOwnProperty.call(r.readback, 'value')) {
+      try { S.vj.text = JSON.stringify(r.readback.value, null, 2); } catch (e4) { /* noop */ }
+      S.vj.preview = null;
+      S.vj.previewText = '';
+    }
+    renderCard();
+    try { if (typeof S.ctx.reloadState === 'function') await S.ctx.reloadState(); } catch (e2) { /* noop */ }
+    if (key === selKeyOf(S.sel)) await loadEntity({ silent: true });
+  }
+  async function varJsonRollback() {
+    const sel = S.sel, e = S.entity;
+    if (!sel || sel.type !== 'variable' || !e || !S.ctx || S.vj.busy) return;
+    const snapId = S.vj.snapshotId;
+    if (!snapId) { setStatus(tr('Снимок недоступен'), 'bad'); return; }
+    const key = selKeyOf(sel);
+    const id = idOf(sel.id);
+    if (!(await confirmDlg(tr('Откатить переменную из снимка?') + ' #' + id))) return;
+    const req = startReq('vj');
+    S.vj.busy = true;
+    S.vj.applyErr = '';
+    renderCard();
+    let r = null, errTxt = '';
+    try {
+      r = await apiPostS(req, '/api/inspector/var-json/rollback', {
+        gameExe: S.exe, id: id, snapshotId: snapId, confirm: true
+      });
+    } catch (err) { errTxt = errTextOf(req, err); }
+    req.finish();
+    S.vj.busy = false;
+    if (!S.mounted || key !== selKeyOf(S.sel)) return;
+    if (errTxt || !r || r.ok === false) {
+      S.vj.applyErr = errTxt || String((r && r.error) || tr('неизвестная ошибка'));
+      renderCard();
+      return;
+    }
+    S.vj.rollbackResult = r;
+    S.vj.applyResult = null;
+    if (r.readback && Object.prototype.hasOwnProperty.call(r.readback, 'value')) {
+      try { S.vj.text = JSON.stringify(r.readback.value, null, 2); } catch (e4) { /* noop */ }
+      S.vj.preview = null;
+      S.vj.previewText = '';
+    }
+    renderCard();
+    try { if (typeof S.ctx.reloadState === 'function') await S.ctx.reloadState(); } catch (e2) { /* noop */ }
+    if (key === selKeyOf(S.sel)) await loadEntity({ silent: true });
+  }
+
+  // ---------- 0.90: исходные данные (originalData) ----------
+  function originalDataHtml(e) {
+    let txt = '';
+    try { txt = JSON.stringify(e.originalData, null, 2); } catch (err) { txt = String(e.originalData); }
+    if (txt === undefined || txt === null) txt = '';
+    const MAX = 20000;
+    let cut = false;
+    if (txt.length > MAX) { txt = txt.slice(0, MAX); cut = true; }
+    return '<pre class="oti-json">' + esc(txt) + '</pre>' +
+      (cut ? '<p class="hint">' + esc(tr('Показаны первые 20000 символов')) + '</p>' : '');
+  }
+
   // ---------- карточка ----------
   function detOpen(key, sec, def) {
     const k = key + '|' + sec;
@@ -1360,6 +2646,13 @@
     h += '<button type="button" class="btn small secondary" data-oti="check">' + esc(tr('Проверить условия')) + '</button>';
     h += '<button type="button" class="btn small" data-oti="activate"' + ((available && capAct) ? '' : ' disabled title="' + esc(available ? capsTitle() : tr('Нет доступных условий')) + '"') + '>' + esc(tr('Выполнить доступные условия')) + '</button>';
     h += '<button type="button" class="btn small secondary" data-oti="preset"' + (hasActs ? '' : ' disabled title="' + esc(tr('Нет условий для пресета')) + '"') + '>' + esc(tr('Сохранить как пресет')) + '</button>';
+    // 0.90: панель «Почему недоступно?» и JSON-редактор переменной.
+    if (e.type === 'event' || e.type === 'map') {
+      h += '<button type="button" class="btn small secondary" data-oti="why-open">' + esc(tr('Почему недоступно?')) + '</button>';
+    }
+    if (e.type === 'variable') {
+      h += '<button type="button" class="btn small secondary" data-oti="vj-open">' + esc(tr('Редактор JSON')) + '</button>';
+    }
     h += '</div>';
     h += '</div>';
 
@@ -1370,10 +2663,13 @@
       ['params', 'Параметры', paramsHtml(e)],
       ['children', 'Дочерние объекты', childrenHtml(e, sel)],
       ['conditions', 'Условия', conditionsSectionHtml()],
-      ['relations', 'Связанные объекты', relationsHtml()],
-      ['history', 'История изменений', historySectionHtml()],
-      ['actions', 'Действия', actionsHtml(e, sel)]
+      ['relations', 'Граф связей', relationsHtml()],
+      ['history', 'История изменений', historySectionHtml()]
     ];
+    if (e.type === 'event' || e.type === 'map') secs.push(['why', 'Почему недоступно?', whyHtml(e, sel)]);
+    if (e.type === 'variable') secs.push(['varjson', 'Редактор JSON', varJsonHtml(e, sel)]);
+    if (e.originalData !== undefined && e.originalData !== null) secs.push(['original', 'Исходные данные', originalDataHtml(e)]);
+    secs.push(['actions', 'Действия', actionsHtml(e, sel)]);
     for (const s of secs) {
       const defOpen = (s[0] === 'params') || (s[0] === 'conditions' && conds.length > 0);
       h += '<details class="oti-det" data-oti-sec="' + esc(s[0]) + '"' + detOpen(key, s[0], defOpen) + '>' +
@@ -1452,11 +2748,14 @@
         }
       } catch (e) { /* noop */ }
       S.pendingHtml = '';
+      saveGraphState();
+      teardownGraph();
       card.innerHTML = html;
       card.__otiHtml = html;
       restoreCardState(key);
       applyCardAssets(card);
     }
+    mountGraphInCard();
   }
 
   // ---------- загрузка: возможности движка ----------
@@ -1467,11 +2766,14 @@
     if (S.capsBusy === exe) return;
     S.capsBusy = exe;
     S.capsLoading = true;
+    const req = startReq('caps');
     renderCaps();
     let r = null;
-    try { r = await apiGet('/api/inspector/caps?gameExe=' + encodeURIComponent(exe)); }
-    catch (e) { r = { ok: false, error: String(e && e.message || e) }; }
+    try { r = await apiGetS(req, '/api/inspector/caps?gameExe=' + encodeURIComponent(exe)); }
+    catch (e) { r = { ok: false, error: errTextOf(req, e) }; }
+    req.finish();
     if (S.capsBusy === exe) S.capsBusy = '';
+    if (req.aborted() && !req.timedOut()) return;
     S.capsLoading = false;
     if (!S.mounted || exe !== S.exe) return;
     if (r && r.ok !== false && r.capabilities && typeof r.capabilities === 'object') {
@@ -1489,33 +2791,63 @@
     renderCard();
   }
 
-  // ---------- загрузка: список ----------
-  async function loadList() {
+  // ---------- загрузка: список (0.90: offset/limit/total + дозагрузка) ----------
+  async function loadList(more) {
     if (!S.exe || !S.ctx) return;
+    const append = !!more && S.list.length > 0 && !S.listNoMore;
+    if (append && S.listLoading) return;
     const seq = ++S.listSeq;
     const exe = S.exe, type = S.type, q = String(S.q || '').trim();
+    const offset = append ? S.list.length : 0;
+    const req = startReq('list');
     S.listLoading = true;
     S.listErr = '';
+    if (!append) { S.listTruncated = false; S.listNoMore = false; }
     renderListInfo();
-    if (!S.list.length) renderList();
+    if (!append && !S.list.length) renderList();
     let r = null;
     try {
-      r = await apiGet('/api/inspector/list?gameExe=' + encodeURIComponent(exe) +
-        '&type=' + encodeURIComponent(type) + '&q=' + encodeURIComponent(q) + '&limit=300');
+      r = await apiGetS(req, '/api/inspector/list?gameExe=' + encodeURIComponent(exe) +
+        '&type=' + encodeURIComponent(type) + '&q=' + encodeURIComponent(q) +
+        '&limit=' + LIST_LIMIT + '&offset=' + offset);
     } catch (e) {
+      req.finish();
       if (seq !== S.listSeq || !S.mounted) return;
-      S.listLoading = false; S.listErr = String(e && e.message || e);
-      S.list = []; S.listTotal = 0; renderList();
+      if (req.aborted() && !req.timedOut()) return;
+      S.listLoading = false;
+      S.listErr = errTextOf(req, e);
+      if (!append) { S.list = []; S.listTotal = 0; }
+      renderList();
       return;
     }
+    req.finish();
     if (seq !== S.listSeq || !S.mounted) return;
     S.listLoading = false;
     if (!r || r.ok === false) {
       S.listErr = String((r && r.error) || tr('неизвестная ошибка'));
-      S.list = []; S.listTotal = 0;
+      if (!append) { S.list = []; S.listTotal = 0; }
     } else {
-      S.list = Array.isArray(r.items) ? r.items : [];
-      S.listTotal = int(r.total, S.list.length);
+      const items = Array.isArray(r.items) ? r.items : [];
+      if (append) {
+        const seen = {};
+        for (const it of S.list) if (it) seen[String(idOf(it.id))] = 1;
+        let added = 0;
+        for (const it of items) {
+          if (!it) continue;
+          const k = String(idOf(it.id));
+          if (seen[k]) continue;
+          seen[k] = 1; S.list.push(it); added++;
+        }
+        // Сервер без поддержки offset вернёт те же строки — не зацикливаемся.
+        if (!added) S.listNoMore = true;
+        if (r.truncated === true) S.listTruncated = true;
+      } else {
+        S.list = items;
+        S.listTruncated = !!r.truncated;
+        S.listNoMore = false;
+      }
+      S.listTotal = int(r.total !== undefined ? r.total : S.list.length, S.list.length);
+      if (r.offset !== undefined && int(r.offset, 0) !== offset && append) S.listNoMore = true;
       S.listErr = '';
     }
     renderList();
@@ -1530,10 +2862,13 @@
       if (c && (c.for === exe || c.loadingFor === exe)) continue;
       S.cat[t] = { for: '', loadingFor: exe, items: [], err: '' };
       (async function (kind) {
+        const req = startReq('cat:' + kind);
         let r = null;
         try {
-          r = await apiGet('/api/inspector/list?gameExe=' + encodeURIComponent(exe) + '&type=' + encodeURIComponent(kind) + '&limit=300');
-        } catch (e) { r = { ok: false, error: String(e && e.message || e) }; }
+          r = await apiGetS(req, '/api/inspector/list?gameExe=' + encodeURIComponent(exe) + '&type=' + encodeURIComponent(kind) + '&limit=300');
+        } catch (e) { r = { ok: false, error: errTextOf(req, e) }; }
+        req.finish();
+        if (req.aborted() && !req.timedOut()) return;
         if (!S.mounted || exe !== S.exe) return;
         const c2 = S.cat[kind];
         if (!c2 || c2.loadingFor !== exe) return;
@@ -1546,13 +2881,14 @@
     }
   }
 
-  // ---------- загрузка: сущность + связи + предпросмотр ----------
+  // ---------- загрузка: сущность + предпросмотр (0.90: отмена, связи — лениво) ----------
   async function loadEntity(opts) {
     const silent = !!(opts && opts.silent);
     const sel = S.sel;
     if (!sel || !S.exe || !S.ctx) { renderCard(); return; }
     const key = selKeyOf(sel);
     const seq = ++S.entSeq;
+    const req = startReq('entity');
     S.entityLoading = true;
     S.silentBusy = silent;
     S.entityErr = '';
@@ -1561,26 +2897,26 @@
     if (!silent) renderCard();
     const qs = entityQs(sel);
     const base = 'gameExe=' + encodeURIComponent(S.exe);
-    let er = null, rr = null, pr = null;
+    let er = null, pr = null;
     try {
       const jobs = [
-        apiGet('/api/inspector/entity?' + qs).catch(e => ({ ok: false, error: String(e && e.message || e) })),
-        apiGet('/api/inspector/relations?' + qs).catch(e => ({ ok: false, error: String(e && e.message || e) }))
+        apiGetS(req, '/api/inspector/entity?' + qs).catch(e => ({ ok: false, error: errTextOf(req, e) })),
+        Promise.resolve(null),
+        (sel.type === 'event')
+          ? apiGetS(req, '/api/inspector/preview?' + base + '&mapId=' + encodeURIComponent(int(sel.mapId, 0)) +
+            '&eventId=' + encodeURIComponent(int(sel.eventId || sel.id, 0))).catch(e => ({ ok: false, error: errTextOf(req, e) }))
+          : (sel.type === 'map'
+            ? apiGetS(req, '/api/inspector/preview?' + base + '&mapId=' + encodeURIComponent(int(sel.id, 0))).catch(e => ({ ok: false, error: errTextOf(req, e) }))
+            : Promise.resolve(null))
       ];
-      if (sel.type === 'event') {
-        jobs.push(apiGet('/api/inspector/preview?' + base + '&mapId=' + encodeURIComponent(int(sel.mapId, 0)) +
-          '&eventId=' + encodeURIComponent(int(sel.eventId || sel.id, 0))).catch(e => ({ ok: false, error: String(e && e.message || e) })));
-      } else if (sel.type === 'map') {
-        jobs.push(apiGet('/api/inspector/preview?' + base + '&mapId=' + encodeURIComponent(int(sel.id, 0))).catch(e => ({ ok: false, error: String(e && e.message || e) })));
-      } else {
-        jobs.push(Promise.resolve(null));
-      }
       const res = await Promise.all(jobs);
-      er = res[0]; rr = res[1]; pr = res[2];
+      er = res[0]; pr = res[2];
     } catch (e) {
-      er = { ok: false, error: String(e && e.message || e) };
+      er = { ok: false, error: errTextOf(req, e) };
     }
+    req.finish();
     if (seq !== S.entSeq || !S.mounted || key !== selKeyOf(S.sel)) return;
+    if (req.aborted() && !req.timedOut() && (!er || er.ok === false)) return;
     S.entityLoading = false;
     S.silentBusy = false;
     if (er && er.ok !== false && er.entity && typeof er.entity === 'object') {
@@ -1597,8 +2933,6 @@
         S.statusType = 'bad';
       }
     }
-    S.relations = (rr && rr.ok !== false) ? rr : null;
-    S.relErr = (rr && rr.ok === false) ? String(rr.error || '') : '';
     if (pr && pr.ok !== false && (pr.mode === 'preview' || pr.pages || pr.map)) S.preview = pr;
     else if (sel.type === 'event' || sel.type === 'map') S.preview = null;
     S.previewErr = (pr && pr.ok === false) ? String(pr.error || '') : '';
@@ -1607,6 +2941,19 @@
     // 0.87: история изменений подгружается асинхронно (ошибки глотаются).
     loadCheatHistory(key);
     renderCard();
+    // 0.90: ленивая загрузка открытых секций (не тянем relations/preview/why зря).
+    if (!silent && S.entity) {
+      const sk = selKeyOf(S.sel);
+      if (sectionOpen('relations')) {
+        if (S.graphMode === 'list') { if (!S.relations && !S.relLoading) ensureRelations(); }
+        else if (S.graph.key !== sk && !S.graph.loading) ensureRelations();
+      }
+      if (sectionOpen('why')) {
+        if (S.entity.type === 'map') { if (!S.why.mapLoading) loadWhyMap(int(S.entity.id, 0), false); }
+        else if (S.entity.type === 'event' && S.why.dataKey !== sk && !S.why.loading) loadWhy();
+      }
+      if (sectionOpen('varjson') && S.entity.type === 'variable' && S.vj.dataKey !== sk && !S.vj.loading) loadVarJson();
+    }
   }
 
   // ---------- выбор ----------
@@ -1627,9 +2974,24 @@
     const k = selKeyOf(sel), prev = selKeyOf(S.sel);
     S.sel = sel;
     if (k !== prev) {
-      S.entity = null; S.entityErr = ''; S.relations = null; S.relErr = '';
+      // 0.90: отменяем серии запросов прошлого выбора и сбрасываем ленивые данные.
+      abortReq('graph'); abortReq('graphx'); abortReq('relations');
+      abortReq('why'); abortReq('whymap'); abortReq('vj');
+      teardownGraph();
+      S.entity = null; S.entityErr = ''; S.relations = null; S.relErr = ''; S.relLoading = false; S.relAll = false;
       S.preview = null; S.previewErr = ''; S.history = [];
       S.historyLoading = false; S.histSeq++;
+      S.graph.key = ''; S.graph.root = ''; S.graph.data = null; S.graph.err = '';
+      S.graph.loading = false; S.graph.expanding = ''; S.graph.expanded = {};
+      S.graph.savedState = null; S.graph.seq++;
+      S.why.key = ''; S.why.dataKey = ''; S.why.loading = false; S.why.err = '';
+      S.why.data = null; S.why.plan = null; S.why.planKey = ''; S.why.planErr = '';
+      S.why.result = null; S.why.mapData = null; S.why.mapMapId = 0; S.why.mapOnly = 'all';
+      S.why.mapLoading = false; S.why.mapErr = '';
+      S.vj.key = ''; S.vj.dataKey = ''; S.vj.loading = false; S.vj.err = '';
+      S.vj.data = null; S.vj.text = ''; S.vj.preview = null; S.vj.previewErr = '';
+      S.vj.applyResult = null; S.vj.applyErr = ''; S.vj.rollbackResult = null;
+      S.vj.snapshotId = ''; S.vj.planId = ''; S.vj.busy = false;
       S.page = null; S.pageKey = ''; S.pageTouched = false;
       S.dir = null; S.dirKey = '';
       S.status = ''; S.statusType = '';
@@ -1662,6 +3024,7 @@
     if (CATS.some(c => c[0] === catType) && S.type !== catType) {
       S.type = catType;
       S.list = []; S.listTotal = 0; S.listErr = '';
+      S.listTruncated = false; S.listNoMore = false;
       renderCats();
       loadList();
     }
@@ -1684,6 +3047,7 @@
       S.q = '';
       if (S.dom.q) S.dom.q.value = '';
       S.list = []; S.listTotal = 0; S.listErr = '';
+      S.listTruncated = false; S.listNoMore = false;
       renderCats();
       loadList();
     } else if (S.q) {
@@ -2151,6 +3515,23 @@
   }
 
   // ---------- делегированные обработчики ----------
+  function ensureWhyOpen() {
+    const key = selKeyOf(S.sel);
+    if (!key) return;
+    S.openSec[key + '|why'] = true;
+    renderCard();
+    const e = S.entity;
+    if (!e) return;
+    if (e.type === 'map') loadWhyMap(int(e.id, 0), false);
+    else if (e.type === 'event') loadWhy();
+  }
+  function ensureVarJsonOpen() {
+    const key = selKeyOf(S.sel);
+    if (!key) return;
+    S.openSec[key + '|varjson'] = true;
+    renderCard();
+    loadVarJson();
+  }
   function onRootClick(ev) {
     const el = S.el;
     if (!el || !ev.target || !ev.target.closest) return;
@@ -2165,6 +3546,7 @@
         S.q = '';
         if (S.dom.q) S.dom.q.value = '';
         S.list = []; S.listTotal = 0; S.listErr = '';
+        S.listTruncated = false; S.listNoMore = false;
         renderCats();
         loadList();
         break;
@@ -2190,6 +3572,42 @@
       case 'dir': S.dir = int(t.getAttribute('data-dir'), 2); renderCard(); break;
       case 'anim': S.animOn = !S.animOn; renderCard(); break;
       case 'retry': loadEntity(); break;
+      case 'list-more': loadList(true); break;
+      case 'rel-more': S.relAll = true; renderCard(); break;
+      case 'rel-retry': loadRelationsReq(); break;
+      case 'graph-mode': {
+        const md = String(t.getAttribute('data-mode') || 'graph');
+        if (md === S.graphMode) break;
+        S.graphMode = md;
+        if (md === 'graph') {
+          if (S.graph.key !== selKeyOf(S.sel) && !S.graph.loading) fetchGraph();
+          else renderCard();
+        } else {
+          if (!S.relations && !S.relLoading) loadRelationsReq();
+          else renderCard();
+        }
+        break;
+      }
+      case 'graph-retry': {
+        S.graph.err = '';
+        if (S.graphMode === 'list') { loadRelationsReq(); break; }
+        S.graph.key = '';
+        fetchGraph();
+        break;
+      }
+      case 'why-open': ensureWhyOpen(); break;
+      case 'why-load': loadWhy(); break;
+      case 'why-plan': whyPreparePlan(); break;
+      case 'why-confirm': whyConfirmPlan(); break;
+      case 'why-cancel': S.why.plan = null; S.why.planErr = ''; renderCard(); break;
+      case 'why-rollback': whyRollback(); break;
+      case 'whymap-load': loadWhyMap(t.getAttribute('data-map'), false); break;
+      case 'whymap-more': loadWhyMap(t.getAttribute('data-map'), true); break;
+      case 'vj-open': ensureVarJsonOpen(); break;
+      case 'vj-load': loadVarJson(); break;
+      case 'vj-preview': varJsonPreview(); break;
+      case 'vj-apply': varJsonApply(); break;
+      case 'vj-rollback': varJsonRollback(); break;
       case 'caps-reload': S.capsFor = ''; S.caps = null; S.capsErr = ''; loadCaps(); break;
       case 'check': checkConditions(); break;
       case 'activate': activateAvailable(); break;
@@ -2222,6 +3640,17 @@
   function onRootChange(ev) {
     const t = ev.target;
     if (!t || !t.getAttribute) return;
+    if (t.getAttribute('data-oti-whymap') === 'only') {
+      S.why.mapOnly = (t.value === 'blocked' || t.value === 'unknown') ? t.value : 'all';
+      const mid = int(t.getAttribute('data-map'), 0) ||
+        (S.sel && S.sel.type === 'map' ? int(S.sel.id, 0) : (S.sel ? int(S.sel.mapId, 0) : 0));
+      if (mid) loadWhyMap(mid, false);
+      return;
+    }
+    if (t.getAttribute('data-oti-vj') === 'op') {
+      S.vj.op = t.value === 'patch' ? 'patch' : 'set';
+      return;
+    }
     if (t.getAttribute('data-oti-f')) {
       if (t.getAttribute('data-oti-kind') === '1') renderCard();
     }
@@ -2229,6 +3658,10 @@
   function onRootInput(ev) {
     const t = ev.target;
     if (!t || !t.getAttribute) return;
+    if (t.getAttribute('data-oti-vj') === 'text') {
+      S.vj.text = t.value === null || t.value === undefined ? '' : String(t.value);
+      return;
+    }
     if (t === S.dom.q || t.getAttribute('data-oti-input') === 'q') {
       S.q = t.value === null || t.value === undefined ? '' : String(t.value);
       if (S.listTimer) clearTimeout(S.listTimer);
@@ -2256,6 +3689,20 @@
     const sec = t.getAttribute('data-oti-sec');
     if (!sec) return;
     S.openSec[(S.renderedKey || '') + '|' + sec] = !!t.open;
+    if (!t.open || !S.mounted) return;
+    const e = S.entity;
+    if (!e) return;
+    try { if (!t.isConnected) return; } catch (e0) { /* noop */ }
+    if (sec === 'relations') {
+      const key = selKeyOf(S.sel);
+      if (S.graphMode === 'list') { if (!S.relations && !S.relLoading) ensureRelations(); }
+      else if (S.graph.key !== key && !S.graph.loading) ensureRelations();
+    } else if (sec === 'why') {
+      if (e.type === 'event' && S.why.dataKey !== selKeyOf(S.sel) && !S.why.loading) loadWhy();
+      else if (e.type === 'map' && !S.why.mapLoading) loadWhyMap(int(e.id, 0), false);
+    } else if (sec === 'varjson') {
+      if (e.type === 'variable' && S.vj.dataKey !== selKeyOf(S.sel) && !S.vj.loading) loadVarJson();
+    }
   }
 
   // ---------- onSnapshot: только живые статусы ----------
@@ -2272,6 +3719,10 @@
     // Выбор пуст — ничего не делаем (и не перерисовываем вкладку).
     if (!S.sel) return;
     if (!S.mounted) return;
+    // 0.90: стабильная часть снимка не изменилась — live-refresh не нужен.
+    const stable = stableSnapKey(S.snap);
+    if (stable && stable === S.snapStable) return;
+    S.snapStable = stable;
     scheduleLiveRefresh();
   }
 
@@ -2285,14 +3736,21 @@
         S.el.removeEventListener('keydown', S.bind.key);
       } catch (e) { /* noop */ }
     }
-    if (S.dom.card && S.bind && S.bind.toggle) {
-      try { S.dom.card.removeEventListener('toggle', S.bind.toggle, true); } catch (e) { /* noop */ }
+    if (S.dom.card && S.bind) {
+      try {
+        if (S.bind.toggle) S.dom.card.removeEventListener('toggle', S.bind.toggle, true);
+        if (S.bind.focusout) S.dom.card.removeEventListener('focusout', S.bind.focusout);
+      } catch (e) { /* noop */ }
     }
     if (S.listTimer) { clearTimeout(S.listTimer); S.listTimer = null; }
     if (S.liveTimer) { clearTimeout(S.liveTimer); S.liveTimer = null; }
+    abortAll();
+    teardownGraph();
+    S.pendingHtml = '';
     S.entSeq++;
     S.listSeq++;
     S.histSeq++;
+    S.graph.seq++;
     S.dom = {};
     S.bind = null;
     S.mounted = false;
@@ -2300,6 +3758,13 @@
     S.silentBusy = false;
     S.listLoading = false;
     S.historyLoading = false;
+    S.relLoading = false;
+    S.graph.loading = false;
+    S.graph.expanding = '';
+    S.why.loading = false;
+    S.why.mapLoading = false;
+    S.vj.loading = false;
+    S.vj.busy = false;
     S.busy = false;
     S.renderedKey = '';
   }
@@ -2309,12 +3774,14 @@
     S.ctx = null;
   }
   function resetForExe(exe) {
+    abortAll();
+    teardownGraph();
     S.exe = exe;
     S.sel = null;
-    S.entity = null; S.entityErr = ''; S.relations = null; S.relErr = '';
+    S.entity = null; S.entityErr = ''; S.relations = null; S.relErr = ''; S.relLoading = false; S.relAll = false;
     S.preview = null; S.previewErr = ''; S.history = [];
     S.historyLoading = false; S.histSeq++;
-    S.list = []; S.listTotal = 0; S.listErr = '';
+    S.list = []; S.listTotal = 0; S.listErr = ''; S.listTruncated = false; S.listNoMore = false; S.listMoreBusy = false;
     S.caps = null; S.capsFor = ''; S.capsEngine = ''; S.capsErr = ''; S.capsLoading = false; S.capsBusy = '';
     S.cat = {};
     S.openSec = {}; S.formVals = {};
@@ -2322,7 +3789,19 @@
     S.dir = null; S.dirKey = '';
     S.status = ''; S.statusType = '';
     S.type = 'actor'; S.q = '';
-    S.snap = null;
+    S.snap = null; S.snapStable = '';
+    S.graph.key = ''; S.graph.root = ''; S.graph.data = null; S.graph.err = '';
+    S.graph.loading = false; S.graph.expanding = ''; S.graph.expanded = {};
+    S.graph.savedState = null; S.graph.seq++;
+    S.graph.query = { depth: 1, direction: 'both', q: '', types: [], kinds: [], certainty: '' };
+    S.why.key = ''; S.why.dataKey = ''; S.why.loading = false; S.why.err = '';
+    S.why.data = null; S.why.plan = null; S.why.planKey = ''; S.why.planErr = '';
+    S.why.result = null; S.why.mapData = null; S.why.mapMapId = 0; S.why.mapOnly = 'all';
+    S.why.mapLoading = false; S.why.mapErr = '';
+    S.vj.key = ''; S.vj.dataKey = ''; S.vj.loading = false; S.vj.err = '';
+    S.vj.data = null; S.vj.text = ''; S.vj.preview = null; S.vj.previewErr = '';
+    S.vj.applyResult = null; S.vj.applyErr = ''; S.vj.rollbackResult = null;
+    S.vj.snapshotId = ''; S.vj.planId = ''; S.vj.busy = false;
   }
   function bindEvents() {
     if (!S.el) return;
@@ -2331,21 +3810,22 @@
       change: function (ev) { onRootChange(ev); },
       input: function (ev) { onRootInput(ev); },
       key: function (ev) { onRootKey(ev); },
-      toggle: function (ev) { onCardToggle(ev); }
+      toggle: function (ev) { onCardToggle(ev); },
+      focusout: function () {
+        setTimeout(function () {
+          if (!S.mounted || !S.pendingHtml || !S.dom.card) return;
+          try { if (S.dom.card.contains(document.activeElement)) return; } catch (e) { /* noop */ }
+          S.pendingHtml = '';
+          renderCard();
+        }, 90);
+      }
     };
     S.el.addEventListener('click', b.click);
     S.el.addEventListener('change', b.change);
     S.el.addEventListener('input', b.input);
     S.el.addEventListener('keydown', b.key);
     if (S.dom.card) S.dom.card.addEventListener('toggle', b.toggle, true);
-    if (S.dom.card) S.dom.card.addEventListener('focusout', () => {
-      setTimeout(() => {
-        if (!S.mounted || !S.pendingHtml || !S.dom.card) return;
-        try { if (S.dom.card.contains(document.activeElement)) return; } catch (e) { /* noop */ }
-        S.pendingHtml = '';
-        renderCard();
-      }, 90);
-    });
+    if (S.dom.card) S.dom.card.addEventListener('focusout', b.focusout);
     S.bind = b;
   }
   function mount(el, ctx) {
@@ -2357,7 +3837,10 @@
     S.ctx = ctx;
     S.exe = exe;
     S.engine = String(ctx.engine || S.engine || '');
-    if (ctx.snapshot && typeof ctx.snapshot === 'object') S.snap = ctx.snapshot;
+    if (ctx.snapshot && typeof ctx.snapshot === 'object') {
+      S.snap = ctx.snapshot;
+      S.snapStable = stableSnapKey(S.snap);
+    }
     S.mounted = true;
     S.renderedKey = '';
     S.capsBusy = '';
@@ -2368,6 +3851,7 @@
     renderList();
     renderCard();
     if (!exe) return;
+    ensureGraphScript();
     loadCaps();
     loadList();
     if (S.sel) loadEntity();

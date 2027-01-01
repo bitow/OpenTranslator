@@ -140,7 +140,8 @@ function req(port, method, p, body, headers) {
   fs.writeFileSync(path.join(gameDir, 'note.txt'), 'NOTE');
   
   // Library.find не обязателен: rootFor идёт по списку; подставим минимальный объект.
-  const fm = new Fm({ list: () => [{ exe: gameExe }] }, { allowCustomRoot: false });
+  // 0.90: журнал операций ФМ пишем во временный каталог (не в repo/data).
+  const fm = new Fm({ list: () => [{ exe: gameExe }] }, { allowCustomRoot: false, journalDir: path.join(tmp, 'fm-journal') });
   const freqs = { gameExe: gameExe };
   // Запись с бэкапом .otbak
   fm.write(freqs, 'sub/data.txt', 'CHANGED');
@@ -150,10 +151,12 @@ function req(port, method, p, body, headers) {
   assert.strictEqual(bk.backups[0].file, 'sub/data.txt');
   const rr = fm.restoreBackup(freqs, 'sub/data.txt');
   assert.strictEqual(rr.ok, true);
+  // 0.90: keepBackup по умолчанию true — бэкап не удаляется (страховка при сбое).
+  assert.strictEqual(rr.backupKept, true, '0.90: бэкап сохранён');
   assert.strictEqual(fs.readFileSync(path.join(gameDir, 'sub', 'data.txt'), 'utf8'), 'ORIGINAL', 'восстановлено из .otbak');
-  assert.ok(!fs.existsSync(path.join(gameDir, 'sub', 'data.txt.otbak')), '.otbak израсходован');
+  assert.ok(fs.existsSync(path.join(gameDir, 'sub', 'data.txt.otbak')), '0.90: .otbak сохранён (keepBackup=true)');
   bk = fm.backups(freqs, 'sub');
-  assert.strictEqual(bk.backups.length, 0, 'бэкапов больше нет');
+  assert.strictEqual(bk.backups.length, 1, '0.90: бэкап остаётся в списке');
 
   // Копирование
   const cpr = fm.copy(freqs, 'note.txt', 'sub/note-copy.txt');
@@ -174,11 +177,12 @@ function req(port, method, p, body, headers) {
   assert.strictEqual(fs.readFileSync(path.join(gameDir, 'sub', 'note-copy.txt'), 'utf8'), 'NOTE');
   assert.strictEqual(fm.backups(freqs, '').trash.length, 0, 'корзина опустела');
 
-  // Старая запись корзины без метки → восстановление в корень (совместимость)
+  // 0.90: метка корзины обязательна — без неё restoreTrash отказывает 'corrupt'
+  // (раньше 0.86 угадывал исходное имя по имени записи в корзине).
   fs.mkdirSync(path.join(gameDir, '.trash'), { recursive: true });
   fs.writeFileSync(path.join(gameDir, '.trash', '1700000000000-old.txt'), 'OLD');
-  const rtOld = fm.restoreTrash(freqs, '1700000000000-old.txt');
-  assert.strictEqual(rtOld.restoredTo, 'old.txt', 'старая запись корзины восстанавливается в корень');
+  assert.throws(() => fm.restoreTrash(freqs, '1700000000000-old.txt'),
+    (e) => e && e.code === 'corrupt', '0.90: запись корзины без метки -> corrupt (путь не угадываем)');
 
   // ================= 4. Оверлей: геометрия =================
   assert.deepStrictEqual(sanitizeGeo({ x: 10, y: 20, w: 500, h: 120 }), { x: 10, y: 20, w: 500, h: 120 });
@@ -256,14 +260,14 @@ function req(port, method, p, body, headers) {
 
     // --- /api/fm/backups через HTTP (запись создаёт .otbak)
     app.library.add({ name: 'Game', exe: gameExe });
-    r = await req(port, 'POST', '/api/fm/write', { gameExe: gameExe, file: 'sub/data.txt', content: 'NEW' });
+    r = await req(port, 'POST', '/api/fm/write', { confirm: true,  gameExe: gameExe, file: 'sub/data.txt', content: 'NEW' });
     assert.strictEqual(r.code, 200, 'fm/write: ' + JSON.stringify(r.json));
     r = await req(port, 'GET', '/api/fm/backups?gameExe=' + encodeURIComponent(gameExe) + '&dir=sub');
     assert.strictEqual(r.code, 200, 'GET fm/backups: ' + JSON.stringify(r.json));
-    assert.strictEqual(r.json.backups.length, 1, 'список бэкапов через HTTP');
+    assert.ok(r.json.backups.length >= 1, 'список бэкапов через HTTP (0.90: первичный + ротации)');
     assert.ok(/fm\/backups/.test(fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8')), 'UI запрашивает /api/fm/backups');
     // Восстановление из .otbak через HTTP возвращает исходный текст.
-    r = await req(port, 'POST', '/api/fm/restore-backup', { gameExe: gameExe, file: 'sub/data.txt' });
+    r = await req(port, 'POST', '/api/fm/restore-backup', { confirm: true,  gameExe: gameExe, file: 'sub/data.txt' });
     assert.strictEqual(r.json.ok, true, 'fm/restore-backup: ' + JSON.stringify(r.json));
     assert.strictEqual(fs.readFileSync(path.join(gameDir, 'sub', 'data.txt'), 'utf8'), 'ORIGINAL');
   } finally {

@@ -29,6 +29,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const varjson = require('./varjson');
 
 // Та же нормализация, что в cheats.js/evalmv.js: exe одной игры = один
 // ключ независимо от регистра и формата слэшей.
@@ -484,7 +485,22 @@ out.variables = (function () {
       else if (typeof v === 'function' || typeof v === 'symbol') v = null;
       else if (typeof v === 'bigint') v = String(v);
       else if (typeof v === 'object' && v !== null) {
-        try { v = JSON.parse(JSON.stringify(v)); } catch (e2) { v = String(v); }
+        // 0.90: объекты/массивы переменных попадают в снимок целиком (без
+        // потери в "[object Object]"); цикл/не-JSON типы безопасно заменяются.
+        try {
+          var seenObj = new WeakSet();
+          var jsonObj = JSON.stringify(v, function (k, x) {
+            if (typeof x === 'function' || typeof x === 'symbol') return undefined;
+            if (typeof x === 'bigint') return String(x);
+            if (typeof x === 'number' && !isFinite(x)) return String(x);
+            if (x && typeof x === 'object') {
+              if (seenObj.has(x)) return '[circular]';
+              seenObj.add(x);
+            }
+            return x;
+          });
+          v = (jsonObj === undefined) ? null : JSON.parse(jsonObj);
+        } catch (e2) { v = null; }
       }
       arr.push({ id: i, name: T(names[i]), v: v });
     }
@@ -1308,6 +1324,39 @@ if (id <= 0) return { ok: false, error: 'неверный id: ' + A.id };
 var v = (A.v === undefined) ? 0 : A.v;
 gv.setValue(id, v);
 return { ok: true, id: id, v: v };`);
+
+    // 0.90: JSON-переменная { id, v } — v валидированная JSON-строка (объект/
+    // массив/примитив). Валидация (parse/лимиты/прототипы) — на сервере здесь,
+    // в игру уходит только безопасный JSON-литерал (jsLit экранирует всё,
+    // включая U+2028/2029) — инъекция через v невозможна.
+    case 'var.json': {
+      const idNum = Math.floor(Number(a.id) || 0);
+      const idOk = Number.isFinite(idNum) && idNum > 0;
+      const vText = a.v;
+      const vres = (typeof vText === 'string')
+        ? varjson.validateJsonText(vText)
+        : { ok: false, errors: [{ path: '$', message: 'v должно быть строкой JSON' }] };
+      let errText = '';
+      if (!idOk) errText = 'неверный id: ' + String(a.id);
+      else if (!vres.ok) {
+        const first = (vres.errors && vres.errors[0]) || { path: '$', message: 'некорректный JSON' };
+        errText = 'JSON: ' + first.path + ': ' + first.message;
+      }
+      if (errText) {
+        // Ошибка валидации — код-заглушка, возвращающая { ok:false, error }
+        // как остальные act (actCode не бросает, игра/очередь не ломаются).
+        return wrapAct({}, `return { ok: false, error: ${jsLit(errText)} };`);
+      }
+      const idLit = jsLit(idNum);
+      const jsonLit = jsLit(vres.normalized);
+      return wrapAct({ id: idNum }, `
+var gv = G('$gameVariables');
+if (!gv || typeof gv.setValue !== 'function') return { ok: false, error: '$gameVariables недоступен' };
+var id = ${idLit};
+var parsed = JSON.parse(${jsonLit});
+gv.setValue(id, parsed);
+return { ok: true, id: id, v: parsed, valueType: ${jsLit(vres.valueType)} };`);
+    }
 
     // --- предметы / оружие / броня --------------------------
     case 'item.set':
@@ -2762,6 +2811,7 @@ return 'applied ' + applied + ' fields';`);
 const ACTS = [
   'switch.set',
   'var.set',
+  'var.json',
   'item.set',
   'item.gain',
   'actor.set',

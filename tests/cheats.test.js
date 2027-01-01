@@ -75,7 +75,7 @@ app.server.on('listening', async () => {
     assert.strictEqual(pr.code, 200);
     assert.ok(Array.isArray(pr.json.presets) && pr.json.presets.length >= 6);
 
-    const applied = await req(port, 'POST', '/api/cheats/apply', { gameExe: 'C:\\g\\Game.exe', preset: 'mv-var1' });
+    const applied = await req(port, 'POST', '/api/cheats/apply', { confirm: true,  gameExe: 'C:\\g\\Game.exe', preset: 'mv-var1' });
     assert.strictEqual(applied.code, 200);
     assert.strictEqual(applied.json.ok, true);
     assert.ok(applied.json.commands.length >= 1, 'apply вернул команды');
@@ -87,19 +87,19 @@ app.server.on('listening', async () => {
     assert.ok(written.commands[0].includes('setValue'), 'команды в файле');
 
     // apply своим списком команд (без пресета).
-    const applied2 = await req(port, 'POST', '/api/cheats/apply', { gameExe: 'C:\\g\\Game.exe', commands: ['$gameParty.gainGold(1)'] });
+    const applied2 = await req(port, 'POST', '/api/cheats/apply', { confirm: true,  gameExe: 'C:\\g\\Game.exe', commands: ['$gameParty.gainGold(1)'] });
     assert.strictEqual(applied2.json.ok, true);
     assert.deepStrictEqual(JSON.parse(fs.readFileSync(cheatFile, 'utf8')).commands, ['$gameParty.gainGold(1)']);
 
     // Ошибки: нет exe / нет preset и commands.
-    assert.strictEqual((await req(port, 'POST', '/api/cheats/apply', { preset: 'mv-var1' })).code, 400);
-    assert.strictEqual((await req(port, 'POST', '/api/cheats/apply', { gameExe: 'C:\\g\\Game.exe' })).code, 400);
-    assert.strictEqual((await req(port, 'POST', '/api/cheats/apply', { gameExe: 'C:\\g\\Game.exe', preset: 'нет' })).code, 400);
+    assert.strictEqual((await req(port, 'POST', '/api/cheats/apply', { confirm: true,  preset: 'mv-var1' })).code, 400);
+    assert.strictEqual((await req(port, 'POST', '/api/cheats/apply', { confirm: true,  gameExe: 'C:\\g\\Game.exe' })).code, 400);
+    assert.strictEqual((await req(port, 'POST', '/api/cheats/apply', { confirm: true,  gameExe: 'C:\\g\\Game.exe', preset: 'нет' })).code, 400);
 
     // clear удаляет файл; active показывает состояние.
     const active1 = await req(port, 'GET', '/api/cheats/active?gameExe=' + encodeURIComponent('C:\\g\\Game.exe'));
     assert.ok(active1.json.active && active1.json.active.commands, 'active до clear');
-    const cleared = await req(port, 'POST', '/api/cheats/clear', { gameExe: 'C:\\g\\Game.exe' });
+    const cleared = await req(port, 'POST', '/api/cheats/clear', { confirm: true,  gameExe: 'C:\\g\\Game.exe' });
     assert.strictEqual(cleared.json.cleared, true);
     assert.ok(!fs.existsSync(cheatFile), 'файл удалён');
     const active2 = await req(port, 'GET', '/api/cheats/active?gameExe=' + encodeURIComponent('C:\\g\\Game.exe'));

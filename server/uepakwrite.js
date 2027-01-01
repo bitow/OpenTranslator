@@ -129,12 +129,22 @@ function encodedRecord(o) {
 //   version (2..11; дефолт 11), isV8A, slots, frozen, encryptedIndex,
 //   mountPoint (дефолт '../../../'), pathHashSeed, compressionMethods (имена),
 //   entries: [{ path, data, compress:'zlib'|null, utf16, deleted }]
+// 0.90: удалённые записи (deleted:true).
+//   - v3..v9: флаг flags bit1 (DeleteRecords) в записи индекса — корректно;
+//   - v10..v11: FDI Location = i32::MIN (запись удалена) — корректно;
+//   - v2: поля flags в FPakEntry ещё НЕТ (появилось в v3), поэтому пометить
+//     удаление в записи нечем. Раньше такой пак попадал в индекс как валидная
+//     пустая запись (offset/size=0). Теперь для v2 удалённые записи просто не
+//     попадают в индекс (и в NumEntries), т.е. пак не содержит их вовсе —
+//     для оверлея это безопасно, но «могилы» (delete record) v2 не выражает.
+//     Ограничение зафиксировано в docs/audit-сводке исполнителя.
 function packPak(opts) {
   const version = opts.version || 11;
   const isV8A = !!opts.isV8A;
   const slots = opts.slots !== undefined ? opts.slots : (version >= 8 ? (isV8A ? 4 : 5) : 0);
   const mountPoint = opts.mountPoint !== undefined ? opts.mountPoint : '../../../';
-  const entries = opts.entries || [];
+  // v2 не умеет флаг deleted — такие записи отбрасываем (см. шапку).
+  const entries = (opts.entries || []).filter((e) => !(e && e.deleted && version < 3));
   const dataParts = [];
   let dataEnd = 0;
   const indexRecords = []; // { pathBuf, recBuf, encoded, hash }

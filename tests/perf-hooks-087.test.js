@@ -80,28 +80,35 @@ assert.doesNotThrow(() => new vm.Script(nw, { filename: 'hooks/nw/ot_hook.js' })
   assert.ok(/var cacheKeys\s*=\s*\[\]/.test(mv), 'MV: FIFO-массив cacheKeys');
   assert.ok(/function cacheSet\(/.test(mv), 'MV: запись в кэш через cacheSet');
   assert.ok(/cacheKeys\.shift\(\)/.test(mv), 'MV: FIFO-вытеснение старых ключей (shift)');
-  assert.ok(/cacheSet\(text,\s*dst\)/.test(mv), 'MV: scheduleTranslate пишет через cacheSet');
-  assert.ok(/cacheSet\(text,\s*text\)/.test(mv), 'MV: syncTranslate пишет через cacheSet');
+  assert.ok(/cacheSet\(text,\s*dst\)/.test(mv), 'MV: фоновая очередь пишет через cacheSet');
+  // 0.90: негативный TTL (ошибка не кэшируется навсегда) и пул fetch ≤ 4–6.
+  assert.ok(/failUntil\[text\]/.test(mv), 'MV: негативный TTL (failUntil)');
+  assert.ok(/TR_POOL\s*=\s*[4-6]\b/.test(mv), 'MV: пул fetch перевода 4–6');
   // Прямых записей в cache в обход cacheSet не осталось (только внутри cacheSet).
   const rawWrites = mv.match(/cache\[[^\]]+\]\s*=(?!=)/g) || [];
   assert.strictEqual(rawWrites.length, 1, 'MV: cache[key] = val только внутри cacheSet (найдено ' + rawWrites.length + ')');
 
-  // Архитектура синхронных швов до 0.88 не менялась (не трогаем sync XHR).
-  assert.ok(/x\.open\('POST',\s*BRIDGE \+ '\/api\/game\/translate',\s*false\)/.test(mv),
-    'MV: sync XHR в syncTranslate сохранён (архитектура до 0.88)');
+  // 0.90 (аудит F-02/F-07): синхронного XHR в переводе/рендере/опросе нет.
+  assert.ok(!/\.open\([^)]*,\s*false\s*\)/.test(mv), 'MV: sync XHR отсутствует (0.90 async)');
+  assert.ok(/AbortController/.test(mv), 'MV: AbortController-тайм-аут фоновой очереди');
 }
 
 // ============================================================
 // 2. RGSS (hooks/rgss/ot_hook.rb)
 // ============================================================
 {
-  // (a) translate: open_timeout 2, read_timeout 4 (R-01).
+  // (a) translate: 0.90 — только кэш/негативный TTL, HTTP в воркере (open 1/read 2).
   const tr = rubyMethod(rb, 'translate');
-  assert.ok(/http\.open_timeout\s*=\s*2\b/.test(tr), 'RGSS translate: open_timeout = 2');
-  assert.ok(/http\.read_timeout\s*=\s*4\b/.test(tr), 'RGSS translate: read_timeout = 4');
-  assert.ok(!/open_timeout\s*=\s*10/.test(tr), 'RGSS translate: старого open_timeout 10 нет');
-  assert.ok(!/read_timeout\s*=\s*20/.test(tr), 'RGSS translate: старого read_timeout 20 нет');
+  assert.ok(!/Net::HTTP/.test(tr), 'RGSS translate: без Net::HTTP в главном потоке (0.90 async)');
+  assert.ok(/enqueue_translate/.test(tr) && /fail_active\?/.test(tr), 'RGSS translate: промах → очередь + негативный TTL');
   assert.ok(/overlay_push\(cached\)/.test(tr), 'RGSS translate: overlay_push(cached) сохранён');
+  const trHttp = rubyMethod(rb, 'translate_http');
+  assert.ok(/http\.open_timeout\s*=\s*1\b/.test(trHttp), 'RGSS translate_http: open_timeout = 1');
+  assert.ok(/http\.read_timeout\s*=\s*2\b/.test(trHttp), 'RGSS translate_http: read_timeout = 2');
+  assert.ok(!/open_timeout\s*=\s*10/.test(trHttp) && !/read_timeout\s*=\s*20/.test(trHttp), 'RGSS translate_http: старых 10/20 нет');
+  const trW = rubyMethod(rb, 'translate_worker_loop');
+  assert.ok(/INFLIGHT\[text\]/.test(trW), 'RGSS worker: dedupe INFLIGHT');
+  assert.ok(/FAIL_UNTIL\[text\]\s*=\s*Time\.now\.to_f\s*\+\s*FAIL_TTL/.test(trW), 'RGSS worker: ошибка → FAIL_UNTIL TTL');
 
   // (b) стартовые тайм-ауты (R-03).
   const hello = rubyMethod(rb, 'hello');
@@ -163,15 +170,18 @@ assert.doesNotThrow(() => new vm.Script(nw, { filename: 'hooks/nw/ot_hook.js' })
 // 3. Ren'Py (hooks/renpy/ot_hook.rpy)
 // ============================================================
 {
-  // (a) ot_translate: timeout=3 + cooldown неудачных строк (P-01).
-  const tr = between(rpy, '    def ot_translate(text):', '    def ot_translate_menu_items(', 'RenPy ot_translate');
-  assert.ok(/urlopen\(req,\s*timeout=3\)/.test(tr), "Ren'Py ot_translate: urlopen timeout=3");
-  assert.ok(!/timeout=10/.test(tr), "Ren'Py ot_translate: старого timeout=10 нет");
-  assert.ok(/_ot_fail_until/.test(tr) && /_OT_FAIL_COOLDOWN/.test(tr), "Ren'Py ot_translate: cooldown неудачных строк");
+  // (a) ot_translate: 0.90 — только кэш/негативный TTL; HTTP в воркере (timeout=2).
+  const tr = between(rpy, '    def ot_translate(text):', '    def ot_replace_text(', 'RenPy ot_translate');
+  assert.ok(!/urlopen\(/.test(tr), "Ren'Py ot_translate: без синхронного urlopen (0.90 async)");
+  assert.ok(/_ot_fail_until/.test(tr) && /_ot_translate_enqueue/.test(tr), "Ren'Py ot_translate: кэш/негативный TTL + очередь");
+  assert.ok(!/_ot_cache\[text\]\s*=/.test(tr), "Ren'Py ot_translate: прямой записи в _ot_cache нет");
+  const trHttp = between(rpy, '    def _ot_translate_http(text):', '    def _ot_translate_worker():', "Ren'Py _ot_translate_http");
+  assert.ok(/urlopen\(req,\s*timeout=2\)/.test(trHttp), "Ren'Py _ot_translate_http: urlopen timeout=2");
+  assert.ok(!/timeout=10/.test(trHttp), "Ren'Py _ot_translate_http: старого timeout=10 нет");
+  const trW = between(rpy, '    def _ot_translate_worker():', '    def _ot_translate_worker_start():', "Ren'Py _ot_translate_worker");
+  assert.ok(/_ot_cache_set\(text,\s*dst\)/.test(trW), "Ren'Py worker: запись через _ot_cache_set");
   const cd = num(/_OT_FAIL_COOLDOWN\s*=\s*([\d.]+)/, rpy, "Ren'Py cooldown");
   assert.ok(cd >= 3 && cd <= 5, "Ren'Py cooldown 3–5 с (сейчас " + cd + ")");
-  assert.ok(/_ot_cache_set\(text,\s*dst\)/.test(tr), "Ren'Py ot_translate: запись через _ot_cache_set");
-  assert.ok(!/_ot_cache\[text\]\s*=/.test(tr), "Ren'Py ot_translate: прямой записи в _ot_cache нет");
 
   // (b) _ot_ensure_bridge / selftest / mapper_load короче (P-03, P-04).
   const ping = between(rpy, '    def _ot_bridge_ping():', '    def _ot_ensure_bridge():', 'RenPy _ot_bridge_ping');
@@ -220,13 +230,17 @@ assert.doesNotThrow(() => new vm.Script(nw, { filename: 'hooks/nw/ot_hook.js' })
 // 4. NW.js (hooks/nw/ot_hook.js)
 // ============================================================
 {
-  // N-01: автозапуск моста — ping timeout 1500, цикл 6000.
+  // N-01 (0.90): автозапуск моста не блокирует страницу — setTimeout(0) +
+  // async fetch-ping (AbortController 1200 мс), опрос до 6000 мс без execFileSync.
   const auto = between(nw, '// Автозапуск моста при прямом запуске', '// : шрифт и масштаб', 'NW автозапуск');
-  assert.ok(/timeout:\s*1500\b/.test(auto), 'NW автозапуск: execFileSync ping timeout 1500');
-  assert.ok(!/timeout:\s*4000\b/.test(auto), 'NW автозапуск: старого ping timeout 4000 нет');
-  const loopMs = num(/while\s*\(Date\.now\(\)\s*-\s*t0\s*<\s*(\d+)\)/, auto, 'NW автозапуск цикл');
+  assert.ok(!/execFileSync\s*\(/.test(auto), 'NW автозапуск: без execFileSync (не блокирует страницу)');
+  assert.ok(/setTimeout\(function \(\) \{/.test(auto), 'NW автозапуск: отложенный setTimeout(0)');
+  assert.ok(/AbortController/.test(auto) && /1200/.test(auto), 'NW автозапуск: async ping с тайм-аутом 1200');
+  assert.ok(/\/api\/hook\/ping/.test(auto), 'NW автозапуск: ping /api/hook/ping');
+  const loopMs = num(/Date\.now\(\)\s*-\s*t0\s*>=\s*(\d+)/, auto, 'NW автозапуск цикл');
   assert.ok(loopMs >= 6000 && loopMs <= 8000, 'NW автозапуск: цикл 6000–8000 мс (сейчас ' + loopMs + ')');
-  assert.ok(!/<\s*20000\b/.test(auto), 'NW автозапуск: цикла 20000 мс нет');
+  assert.ok(!/4000\b/.test(auto) && !/20000\b/.test(auto), 'NW автозапуск: старых 4000/20000 нет');
+  assert.ok(/cpM\.spawn/.test(auto), 'NW автозапуск: spawn сервера');
 
   // N-02: fetch перевода с AbortController ~15 с и очисткой pending.
   const tr = between(nw, 'function tr(text) {', '// Текстовый узел:', 'NW tr');

@@ -138,21 +138,21 @@ function req(port, method, p, body) {
 
   try {
     // 3. RGSS-ошибка из хука -> ok:false.
-    let r = await req(port, 'POST', '/api/cheat/act', { gameExe: rgssExe, act: 'switch.set', id: 1, v: true });
+    let r = await req(port, 'POST', '/api/cheat/act', { confirm: true,  gameExe: rgssExe, act: 'switch.set', id: 1, v: true });
     assert.strictEqual(r.json.ok, false, 'RGSS error:... -> ok:false');
     assert.ok(String(r.json.error).includes('error:'), 'текст ошибки от хука');
     rgssMode = 'notsupported';
-    r = await req(port, 'POST', '/api/cheat/act', { gameExe: rgssExe, act: 'lock.apply', kind: 'switches', values: {} });
+    r = await req(port, 'POST', '/api/cheat/act', { confirm: true,  gameExe: rgssExe, act: 'lock.apply', kind: 'switches', values: {} });
     assert.strictEqual(r.json.ok, false, 'RGSS not supported -> ok:false');
     // История фиксирует неуспешные действия как ok:false.
     r = await req(port, 'GET', '/api/cheat/history?gameExe=' + encodeURIComponent(rgssExe));
     assert.ok(r.json.entries.length >= 2 && r.json.entries.every(e => e.ok === false), 'неуспешные действия в истории с ok:false');
 
     // 8. Пресет чужого движка -> 400.
-    r = await req(port, 'POST', '/api/cheats/apply', { gameExe: rgssExe, preset: 'mv-gold' });
+    r = await req(port, 'POST', '/api/cheats/apply', { confirm: true,  gameExe: rgssExe, preset: 'mv-gold' });
     assert.strictEqual(r.code, 400, 'MV-пресет для RGSS-игры отклонён');
     assert.ok(/не подходит/.test(r.json.error || ''));
-    r = await req(port, 'POST', '/api/cheats/apply', { gameExe: rgssExe, preset: 'rgss-gold' });
+    r = await req(port, 'POST', '/api/cheats/apply', { confirm: true,  gameExe: rgssExe, preset: 'rgss-gold' });
     assert.strictEqual(r.code, 200, 'RGSS-пресет принимается');
 
     // 7. Дедупликация одновременных одинаковых запросов.

@@ -53,7 +53,7 @@ function req(port, method, p, body) {
   assert.strictEqual(st.engine, 'mv');
   assert.strictEqual(st.full, 1, 'новый снимок полный');
   assert.strictEqual(st.gold, 1234);
-  assert.deepStrictEqual(st.variables, { 1: 500, 2: 0, 3: 'txt' }, 'нули сохраняются, объекты — нет');
+  assert.deepStrictEqual(st.variables, { 1: 500, 2: 0, 3: 'txt', 4: { obj: 1 } }, 'нули и объекты сохраняются (0.90)');
   assert.deepStrictEqual(st.switches, { 1: 1, 2: 0 }, 'выключенные переключатели тоже сохраняются');
   assert.deepStrictEqual(st.items, { 1: 3, 2: 0 });
   assert.deepStrictEqual(st.weapons, { 5: 1 });
@@ -62,14 +62,17 @@ function req(port, method, p, body) {
   // 2. restorePlan: порядок и состав штатных act (полное восстановление).
   const plan = h.restorePlan(st);
   assert.deepStrictEqual(plan.map(p => p.act),
-    ['switch.set', 'switch.set', 'var.set', 'var.set', 'var.set', 'gold.set', 'item.set', 'item.set', 'item.set']);
+    ['switch.set', 'switch.set', 'var.set', 'var.set', 'var.set', 'var.json', 'gold.set', 'item.set', 'item.set', 'item.set']);
   assert.deepStrictEqual(plan[0].args, { id: 1, v: true });
   assert.deepStrictEqual(plan[1].args, { id: 2, v: false }, 'выключенный переключатель восстанавливается');
   assert.deepStrictEqual(plan[2].args, { id: 1, v: 500 });
   assert.deepStrictEqual(plan[3].args, { id: 2, v: 0 }, 'нулевая переменная восстанавливается');
-  assert.deepStrictEqual(plan[6].args, { kind: 'item', id: 1, n: 3 });
-  assert.deepStrictEqual(plan[7].args, { kind: 'item', id: 2, n: 0 }, 'отсутствие предмета восстанавливается нулём');
-  assert.deepStrictEqual(plan[8].args, { kind: 'weapon', id: 5, n: 1 });
+  assert.strictEqual(plan[5].act, 'var.json', 'объектная переменная восстанавливается через var.json (0.90)');
+  assert.strictEqual(plan[5].args.id, 4);
+  assert.deepStrictEqual(JSON.parse(plan[5].args.v), { obj: 1 });
+  assert.deepStrictEqual(plan[7].args, { kind: 'item', id: 1, n: 3 });
+  assert.deepStrictEqual(plan[8].args, { kind: 'item', id: 2, n: 0 }, 'отсутствие предмета восстанавливается нулём');
+  assert.deepStrictEqual(plan[9].args, { kind: 'weapon', id: 5, n: 1 });
   assert.deepStrictEqual(h.restorePlan(null), []);
 
   // 2b. stateDiff: различия между состояниями.
@@ -81,12 +84,12 @@ function req(port, method, p, body) {
     weapons: { 5: 1 }
   });
   const df = h.stateDiff(st, st2);
-  assert.deepStrictEqual(df.variables, [{ id: 1, a: 500, b: 777 }]);
+  assert.deepStrictEqual(df.variables, [{ id: 1, a: 500, b: 777 }, { id: 4, a: { obj: 1 }, b: 0 }]);
   assert.deepStrictEqual(df.switches, [{ id: 1, a: 1, b: 0 }]);
   assert.deepStrictEqual(df.items, [{ id: 1, a: 3, b: 0 }]);
   assert.deepStrictEqual(df.weapons, [], 'без изменений — пусто');
   assert.deepStrictEqual(df.gold, { a: 1234, b: 999 });
-  assert.strictEqual(df.total, 4);
+  assert.strictEqual(df.total, 5);
   assert.strictEqual(h.stateDiff(st, st).total, 0, 'одинаковые состояния — нет различий');
   // Старый (неполный) снимок: отсутствующая переменная = 0 игры.
   const oldState = { engine: 'mv', variables: { 1: 500 }, switches: { 1: 1 }, items: {}, weapons: {}, armors: {}, gold: null };
@@ -117,7 +120,7 @@ function req(port, method, p, body) {
   assert.strictEqual(store.getSnap(exe, sn.id).state.gold, 1234);
   ls = store.list(exe);
   assert.strictEqual(ls.snaps.length, 1);
-  assert.strictEqual(ls.snaps[0].counts.variables, 3);
+  assert.strictEqual(ls.snaps[0].counts.variables, 4);
   const ex = store.exportSnaps(exe);
   assert.strictEqual(ex.version, 1);
   const store2 = new h.CheatHistoryStore(path.join(tmp, 'hist2'));
@@ -184,7 +187,7 @@ function req(port, method, p, body) {
     // Снимок состояния (хук отвечает фикстурой).
     r = await req(port, 'POST', '/api/cheat/snapshot', { gameExe: liveExe, name: 'Начало' });
     assert.strictEqual(r.json.ok, true, 'снимок создан: ' + JSON.stringify(r.json));
-    assert.strictEqual(r.json.counts.variables, 3);
+    assert.strictEqual(r.json.counts.variables, 4);
     assert.strictEqual(r.json.counts.switches, 2);
     assert.strictEqual(r.json.counts.items, 2);
     assert.strictEqual(r.json.truncated, false);
@@ -221,7 +224,7 @@ function req(port, method, p, body) {
     assert.strictEqual(r.json.deleted, true);
 
     // Действие → попадает в историю.
-    r = await req(port, 'POST', '/api/cheat/act', { gameExe: liveExe, act: 'var.set', id: 1, v: 42 });
+    r = await req(port, 'POST', '/api/cheat/act', { confirm: true,  gameExe: liveExe, act: 'var.set', id: 1, v: 42 });
     assert.strictEqual(r.json.ok, true, 'var.set выполнен: ' + JSON.stringify(r.json));
     r = await req(port, 'GET', '/api/cheat/history?gameExe=' + encodeURIComponent(liveExe));
     assert.strictEqual(r.json.entries.length, 1);
@@ -232,17 +235,17 @@ function req(port, method, p, body) {
     assert.strictEqual(r.json.snaps[0].name, 'Начало');
 
     // Read-only действие не пишется в историю.
-    r = await req(port, 'POST', '/api/cheat/act', { gameExe: liveExe, act: 'doc.get', which: 'party' });
+    r = await req(port, 'POST', '/api/cheat/act', { confirm: true,  gameExe: liveExe, act: 'doc.get', which: 'party' });
     assert.strictEqual(r.json.ok, true);
     r = await req(port, 'GET', '/api/cheat/history?gameExe=' + encodeURIComponent(liveExe));
     assert.strictEqual(r.json.entries.length, 1, 'doc.get не попал в историю');
 
     // Восстановление снимка: план уходит в очередь штатными командами.
     seenCodes.length = 0;
-    r = await req(port, 'POST', '/api/cheat/snapshot/restore', { gameExe: liveExe, id: snapId });
+    r = await req(port, 'POST', '/api/cheat/snapshot/restore', { confirm: true,  gameExe: liveExe, id: snapId });
     assert.strictEqual(r.json.ok, true, 'restore ok: ' + JSON.stringify(r.json));
-    assert.strictEqual(r.json.applied, 9, 'применено 9 команд');
-    assert.strictEqual(r.json.total, 9);
+    assert.strictEqual(r.json.applied, 10, 'применено 10 команд');
+    assert.strictEqual(r.json.total, 10);
     assert.ok(seenCodes.some(c => c.includes('"id":1,"v":500')), 'переменная восстановлена');
     assert.ok(seenCodes.some(c => c.includes('"id":2,"v":0')), 'нулевая переменная восстановлена');
     assert.ok(seenCodes.some(c => c.includes('"id":1,"v":true')), 'переключатель восстановлен');
@@ -259,14 +262,14 @@ function req(port, method, p, body) {
     assert.strictEqual(r.json.snap.state.gold, 1234);
     r = await req(port, 'POST', '/api/cheat/snapshot/delete', { gameExe: liveExe, id: snapId });
     assert.strictEqual(r.json.deleted, true);
-    r = await req(port, 'POST', '/api/cheat/snapshot/restore', { gameExe: liveExe, id: snapId });
+    r = await req(port, 'POST', '/api/cheat/snapshot/restore', { confirm: true,  gameExe: liveExe, id: snapId });
     assert.strictEqual(r.code, 404, 'удалённый снимок не восстановить');
 
     // Импорт снимка чужого движка и отказ восстановления.
     r = await req(port, 'POST', '/api/cheat/snapshot/import', { gameExe: liveExe, data: { snaps: [{ name: 'RGSS', state: { engine: 'rgss', gold: 5, variables: {}, switches: {}, items: {}, weapons: {}, armors: {} } }] } });
     assert.strictEqual(r.json.ok, true);
-    const otherId = r.json.snaps[0].id;
-    r = await req(port, 'POST', '/api/cheat/snapshot/restore', { gameExe: liveExe, id: otherId });
+    const otherId = ((r.json.snaps || []).find(x => x.name === 'RGSS') || r.json.snaps[0]).id;
+    r = await req(port, 'POST', '/api/cheat/snapshot/restore', { confirm: true,  gameExe: liveExe, id: otherId });
     assert.strictEqual(r.json.ok, false, 'снимок другого движка не применяется');
     assert.ok(/другого движка/.test(r.json.error || ''));
 

@@ -58,6 +58,11 @@ const assetLib = require('./gameinspector/asset');
 //  (6e): коллекции — словари пар «оригинал→перевод» (type trs) и
 // правила замены по dst кэша (type replace), аналог coll-функций оригинала.
 const collectionsLib = require('./collections');
+// 0.90: серверная защита (rate limit, replay, planId, журнал событий/хуков),
+// JSON-переменные и единый детектор движков.
+const securityLib = require('./security');
+const varjsonLib = require('./varjson');
+const engineLib = require('./engine');
 const fmLib = require('./fm');
 const themesLib = require('./themes');
 
@@ -321,7 +326,7 @@ function sendJson(res, code, obj) {
     // chrome-extension:// и file://) остаётся '*'; «своим» Origin UI
     // отдаём их Origin (res.__acao), чужие Origin блокируются выше.
     'Access-Control-Allow-Origin': res.__acao || '*',
-    'Access-Control-Allow-Headers': 'Content-Type, X-OT-Hook',
+    'Access-Control-Allow-Headers': 'Content-Type, X-OT-Hook, X-OT-Ts, X-OT-Nonce',
     'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS'
   });
   res.end(body);
@@ -381,7 +386,10 @@ function createApp(opts) {
   // верный токен, запросы этой игры без заголовка разрешены (старые хуки
   // 0.85, NW.js-страница без доступа к env); после первого верного токена
   // запросы без заголовка/с чужим токеном получают 403.
-  const hookSecretFile = path.join(path.dirname(o.configFile || path.join(DATA_DIR, 'config.json')), 'hook-secret');
+  const hooksStateDir = path.dirname(o.configFile || path.join(DATA_DIR, 'config.json'));
+  // 0.90: журнал событий безопасности/ошибок (кольцо + data/logs/events.jsonl).
+  const security = securityLib.createSecurity({ logFile: path.join(hooksStateDir, 'logs', 'events.jsonl') });
+  const hookSecretFile = path.join(hooksStateDir, 'hook-secret');
   let hookSecret = '';
   try {
     hookSecret = fs.readFileSync(hookSecretFile, 'utf8').trim();
@@ -401,29 +409,98 @@ function createApp(opts) {
     return crypto.createHash('sha256').update(hookSecret + '\n' + e, 'utf8').digest('hex').slice(0, 32);
   };
   const hookVerified = new Set(); // normExe игр, чей хук уже присылал верный токен
+  // 0.90: версия хука из hello (для диагностики устаревших хуков и строгой
+  // авторизации: хук 0.90 обязан слать X-OT-Hook + X-OT-Nonce/X-OT-Ts).
+  const hookVer = new Map();
+  const hookHdr = (req, name) => String((req && req.headers && req.headers[name]) || '').trim();
+  const sameSecret = (a, b) => {
+    try {
+      const ba = Buffer.from(String(a || ''), 'utf8');
+      const bb = Buffer.from(String(b || ''), 'utf8');
+      return ba.length > 0 && ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
+    } catch (e) { return false; }
+  };
   // true — запрос можно пускать; false — 403.
-  // 0.87-фикс (аудит): запросы своего UI (Origin = http://127.0.0.1:<наш порт>)
-  // не являются хуком и токену не подлежат — иначе после верификации любого
-  // хука ломались POST /api/game/translate из UI и GET /api/mapper?gameExe=.
+  // 0.90: строгая схема для хуков 0.90 (версия из hello): токен обязателен,
+  // плюс проверка повтора (X-OT-Nonce/X-OT-Ts). Устаревшие хуки (версия
+  // неизвестна или < 0.90) допускаются в режиме совместимости, но
+  // фиксируются в диагностике (/api/security/status) и журнале.
+  // Запросы своего UI (Origin = наш порт) токену не подлежат.
   function hookAuth(exe, req) {
     if (req && req.__otOwnOrigin) return true;
     const e = hookNormExe(exe);
     if (!e) return true;
-    const got = String((req.headers && req.headers['x-ot-hook']) || '').trim();
+    const got = hookHdr(req, 'x-ot-hook');
     const want = hookTokenFor(e);
-    if (got && got === want) { hookVerified.add(e); return true; }
-    if (got) return false;           // чужой/испорченный токен
-    return !hookVerified.has(e);     // без заголовка: пока не проверялись — можно
+    const v = hookVer.get(e) || '';
+    const isNewHook = !!v && !securityLib.isLegacyVersion(v);
+    if (got && sameSecret(got, want)) {
+      const nonce = hookHdr(req, 'x-ot-nonce');
+      const tsRaw = hookHdr(req, 'x-ot-ts');
+      if (nonce || tsRaw) {
+        const chk = security.checkReplay(e, nonce, Number(tsRaw));
+        if (!chk.ok) {
+          security.noteReject(e, 'replay:' + chk.reason);
+          security.event({ kind: 'replay', exe: e, route: String(req.url || ''), status: 409, msg: chk.reason });
+          return false;
+        }
+      } else if (isNewHook) {
+        security.noteReject(e, 'missing_nonce');
+        security.event({ kind: 'hook_reject', exe: e, route: String(req.url || ''), status: 403, msg: 'missing X-OT-Nonce/X-OT-Ts' });
+        return false;
+      }
+      hookVerified.add(e);
+      security.noteHook(e, { version: v, verified: true });
+      return true;
+    }
+    if (got) {                       // чужой/испорченный токен
+      security.noteReject(e, 'bad_token');
+      security.event({ kind: 'hook_reject', exe: e, route: String(req.url || ''), status: 403, msg: 'bad token' });
+      return false;
+    }
+    if (hookVerified.has(e)) {       // после верификации — только с токеном
+      security.noteReject(e, 'missing_token');
+      securitiesEvent(e, req, 'missing_token');
+      return false;
+    }
+    if (isNewHook) {                 // хук 0.90 без токена не пускаем
+      security.noteReject(e, 'missing_token');
+      securitiesEvent(e, req, 'missing_token');
+      return false;
+    }
+    security.noteHook(e, { version: v, legacy: true, verified: false });
+    return true;                     // старый хук: режим совместимости (диагностика)
   }
-  // 0.87: строгая проверка для body-эндпоинтов моста. Раньше hookAuth('')
-  // возвращал true, и запрос без gameExe в теле обходил проверку токена
-  // после верификации игры. Теперь запрос без привязки к игре проходит,
-  // только пока ни одна игра не верифицирована (мягкая схема 0.87/T-05).
+  function securitiesEvent(exe, req, msg) {
+    try { security.event({ kind: 'hook_reject', exe: exe, route: String(req && req.url || ''), status: 403, msg: msg }); } catch (e) { /* noop */ }
+  }
+  // 0.87: строгая проверка для body-эндпоинтов моста. Запрос без привязки к
+  // игре проходит, только пока ни одна игра не верифицирована.
   function hookAuthFor(exe, req) {
     if (req && req.__otOwnOrigin) return true;
     const e = hookNormExe(exe);
     if (!e) return hookVerified.size === 0;
     return hookAuth(exe, req);
+  }
+  // 0.90: HTTP-коды отказа авторизации: 403 (совместимо с 0.87).
+  const rateRules = Object.assign({
+    'bridge/translate': { rate: 200, burst: 600 },
+    'game/commands': { rate: 200, burst: 600 },
+    'overlay': { rate: 120, burst: 360 },
+    'inspector': { rate: 150, burst: 500 },
+    'cheat/fm': { rate: 200, burst: 600 },
+    'hello/ping': { rate: 30, burst: 90 },
+    'api': { rate: 600, burst: 2000 }
+  }, (o.rateLimits && typeof o.rateLimits === 'object') ? o.rateLimits : {});
+  function rateScopeOf(p) {
+    if (p === '/api/game/translate' || p === '/api/krkr/translate' || p === '/api/wolf/translate' || p === '/api/ue/translate') return 'bridge/translate';
+    if (p.startsWith('/api/game/commands') || p === '/api/mapper' || p === '/api/renpy/commands' || p === '/api/game/font') return 'game/commands';
+    if (p.startsWith('/api/overlay')) return 'overlay';
+    if (p.startsWith('/api/inspector')) return 'inspector';
+    if (p.startsWith('/api/cheat') || p.startsWith('/api/cheats') || p.startsWith('/api/fm')) return 'cheat/fm';
+    if (p === '/api/hook/hello' || p === '/api/hook/ping') return 'hello/ping';
+    if (p.startsWith('/api/ui/')) return '';   // heartbeat окна не лимитируем
+    return 'api';
   }
   // : маппер контроллеров/клавиш — таблица «действие -> клавиша/геймпад»
   // в data/mappings.json (дефолты — server/mapper.js). Опция mapperFile нужна
@@ -463,16 +540,13 @@ function createApp(opts) {
     if (!exe || !path.isAbsolute(String(exe))) return '';
     const k = String(exe || '').toLowerCase().replace(/\//g, '\\');
     if (cheatEngByExe.has(k)) return cheatEngByExe.get(k);
-    const d = path.dirname(String(exe || ''));
+    // 0.90: единый детектор движков (server/engine.js). Имена совместимы с
+    // прежними значениями ('mv','mz','rgss','renpy','nw'); прочие движки не
+    // имеют читов/инспектора и возвращают '' (как и раньше для неизвестных).
     try {
-      if (fs.existsSync(path.join(d, 'www', 'js', 'rpg_objects.js')) || fs.existsSync(path.join(d, 'js', 'rpg_objects.js'))) return 'mv';
-      if (fs.existsSync(path.join(d, 'www', 'js', 'rmmz_core.js')) || fs.existsSync(path.join(d, 'js', 'rmmz_core.js'))) return 'mv';
-      const gp = path.join(d, 'game');
-      if (fs.existsSync(gp) && fs.readdirSync(gp).some(x => /\.rpy$/i.test(x))) return 'renpy';
-      if (fs.existsSync(path.join(d, 'package.json'))) return 'nw';
-      // : VX (RGSS2) хранит Scripts.rvdata — без него движок не определялся.
-      if (fs.existsSync(path.join(d, 'Data', 'Scripts.rvdata2')) || fs.existsSync(path.join(d, 'Data', 'Scripts.rvdata')) || fs.existsSync(path.join(d, 'Data', 'Scripts.rxdata'))) return 'rgss';
-    } catch (e) { /* noop */ }
+      const e = engineLib.detectEngine(String(exe));
+      if (e === 'mv' || e === 'mz' || e === 'rgss' || e === 'renpy' || e === 'nw') return e;
+    } catch (e2) { /* fallback ниже */ }
     return '';
   }
   function cheatLibFor(eng) {
@@ -603,6 +677,48 @@ function createApp(opts) {
     } catch (e) {
       return { ok: false, error: String(e && e.message || e) };
     }
+  }
+  // 0.90: опасные операции — серверное подтверждение, автоснимок «до»,
+  // транзакционная проверка planId (см. docs/SECURITY-REPORT-090.md).
+  function isLiveHook(exe) {
+    try {
+      const k = String(exe || '').toLowerCase().replace(/\//g, '\\');
+      return !!(cheatLive && cheatLive.list().some(x => String(x.exe || '').toLowerCase().replace(/\//g, '\\') === k));
+    } catch (e) { return false; }
+  }
+  async function savePreSnapshot(exe, label) {
+    if (!exe || !isLiveHook(exe)) return null;
+    try {
+      const live = await liveSnapshotFor(exe);
+      if (!live || !live.ok) return null;
+      const state = cheathistLib.extractState(live.snapshot);
+      const snap = cheathist.saveSnap(exe, label || ('pre-restore ' + new Date().toISOString()), state, { source: 'pre-restore', auto: 1 });
+      return { id: snap.id, name: snap.name };
+    } catch (e) { return null; }
+  }
+  function needConfirm(res, b, plan) {
+    if (b && b.confirm === true) return false;
+    sendJson(res, 400, {
+      ok: false, status: 'confirm_required',
+      error: 'требуется подтверждение (confirm:true)',
+      plan: plan || null
+    });
+    return true;
+  }
+  function planHashOf(v) {
+    try { return crypto.createHash('sha256').update(JSON.stringify(v)).digest('hex'); } catch (e) { return ''; }
+  }
+  function issuePlan(op, exe, payload, ttlMs) {
+    try { return security.issuePlan(Object.assign({ op: op, exe: hookNormExe(exe) }, payload), { ttlMs: ttlMs || 60000 }); } catch (e) { return null; }
+  }
+  function checkPlan(b, op, exe, payload) {
+    if (!b || !b.planId) return { ok: true };
+    try {
+      const r = security.consumePlan(String(b.planId), Object.assign({ op: op, exe: hookNormExe(exe) }, payload));
+      if (r && r.ok) return { ok: true };
+      security.event({ kind: 'plan', exe: hookNormExe(exe), route: op, status: 409, msg: String(r && r.reason || 'mismatch') });
+      return { ok: false, status: 'stale_plan', error: 'план устарел или уже использован (' + String(r && r.reason || 'mismatch') + ')' };
+    } catch (e) { return { ok: false, status: 'stale_plan', error: 'план недействителен' }; }
   }
   // : выполнить план штатных act-действий пачками (восстановление снимка).
   // Каждая пачка ставится в очередь сразу и ждётся параллельно — так хук
@@ -803,7 +919,7 @@ function createApp(opts) {
   const fmAllowAnyRoot = o.fmAllowCustomRoot !== undefined
     ? !!o.fmAllowCustomRoot
     : process.env.OT_FM_ANY_ROOT === '1';
-  const fm = new fmLib.Fm(library, { allowCustomRoot: fmAllowAnyRoot });
+  const fm = new fmLib.Fm(library, { allowCustomRoot: fmAllowAnyRoot, journalDir: path.join(hooksStateDir, 'fm-journal') });
 
   // --- 0.87: инспектор игровых объектов (server/gameinspector) ---
   // Фасад получает сервисы приложения: движок игры, живой снимок, eval-очередь
@@ -933,13 +1049,15 @@ function createApp(opts) {
   // not_found 404, exists 409, too_large 413.
   function fmFail(res, e) {
     const code = e && e.code;
+    // 0.90: corrupt/conflict -> 409, encrypted -> 422 (типизированные ошибки ФМ).
     const status = code === 'not_found' ? 404
       : code === 'forbidden' ? 403
-      : code === 'exists' ? 409
+      : code === 'exists' || code === 'corrupt' || code === 'conflict' ? 409
+      : code === 'encrypted' ? 422
       : code === 'too_large' ? 413
       : (code === 'traversal' || code === 'invalid' || code === 'unsupported') ? 400
       : 500;
-    return sendJson(res, status, { ok: false, error: String((e && e.message) || e) });
+    return sendJson(res, status, { ok: false, code: code || 'error', error: String((e && e.message) || e) });
   }
   // Параметры корня из query: gameExe (библиотека) или root (с разрешения).
   // Список запущенных игр (для контекста ИИ-помощника): {pid, name, exe, at}.
@@ -1495,10 +1613,21 @@ function createApp(opts) {
         if (req.method === 'OPTIONS') {
           res.writeHead(204, {
             'Access-Control-Allow-Origin': res.__acao || '*',
-            'Access-Control-Allow-Headers': 'Content-Type, X-OT-Hook',
+            'Access-Control-Allow-Headers': 'Content-Type, X-OT-Hook, X-OT-Ts, X-OT-Nonce',
             'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS'
           });
           return res.end();
+        }
+        // 0.90: ограничение частоты запросов (token-bucket по scope/key).
+        const rlScope = rateScopeOf(p);
+        if (rlScope) {
+          const rlKey = String(u.searchParams.get('gameExe') || u.searchParams.get('exe') || req.socket.remoteAddress || 'local').toLowerCase();
+          const rl = security.rateLimit(rlScope, rlKey, rateRules[rlScope] || rateRules.api);
+          if (!rl.ok) {
+            security.event({ kind: 'rate_limit', exe: rlKey, route: p, status: 429, msg: 'retryAfter=' + rl.retryAfter });
+            try { res.setHeader('Retry-After', String(rl.retryAfter)); } catch (e) { /* noop */ }
+            return sendJson(res, 429, { ok: false, status: 'rate_limit', error: 'слишком много запросов', retryAfter: rl.retryAfter });
+          }
         }
       }
       // --- API ---
@@ -2468,6 +2597,11 @@ function createApp(opts) {
       // (хук MV шлёт POST /api/overlay/toggle); overlay.html опрашивает
       // состояние и прячет/показывает плашку.
       if (p === '/api/overlay/toggle' && req.method === 'POST') {
+        // 0.90: bridge-путь — проверяем токен хука (раньше любая file://-
+        // страница могла переключить плашку). Свой UI проходит без токена.
+        const tb = await readBody(req);
+        const tExe = tb.gameExe || tb.exe || u.searchParams.get('gameExe') || u.searchParams.get('exe') || '';
+        if (!hookAuthFor(tExe, req)) return sendJson(res, 403, { ok: false, error: 'нужен токен хука (X-OT-Hook)' });
         return sendJson(res, 200, { ok: true, visible: overlay.toggle() });
       }
       if (p === '/api/overlay/state' && req.method === 'GET') {
@@ -2939,8 +3073,17 @@ function createApp(opts) {
       }
       if (p === '/api/hook/hello' && req.method === 'POST') {
         const b = await readBody(req);
+        // 0.90: версия хука из hello — строгая авторизация новых хуков (0.90
+        // обязан слать токен+nonce) и диагностика устаревших хуков.
+        const helloExe = hookNormExe(b.exe || b.gameExe || '');
+        const helloVer = String((b.info && b.info.version) || b.version || '').slice(0, 40);
+        if (helloExe && helloVer) hookVer.set(helloExe, helloVer);
         // 0.87/T-05: токен хука (перед записью маркера рядом с игрой).
-        if (!hookAuthFor(b.exe || b.gameExe, req)) return sendJson(res, 403, { ok: false, error: 'нужен токен хука (X-OT-Hook)' });
+        if (!hookAuthFor(b.exe || b.gameExe, req)) {
+          if (helloExe) security.noteReject(helloExe, 'hello_without_token');
+          return sendJson(res, 403, { ok: false, error: 'нужен токен хука (X-OT-Hook)' });
+        }
+        if (helloExe) security.noteHook(helloExe, { version: helloVer, verified: !!hookHdr(req, 'x-ot-hook') });
         console.log('[hook-hello]', JSON.stringify(b.info || {}));
         if (b.exe) {
           // Реестр для ожидания batch-очереди (шаг «hello»): игра жива.
@@ -2984,6 +3127,7 @@ function createApp(opts) {
         const b = await readBody(req, 32 * 1024 * 1024);
         const exe = b.gameExe || b.exe;
         if (!exe || !b.file) return sendJson(res, 400, { error: 'нужны exe и file' });
+        if (needConfirm(res, b, { exe: exe, consequences: 'словарь будет влит в кэш переводов игры' })) return;
         let doc = null;
         // Путь — короткий (реальные пути < 4К; base64 документа длиннее).
         // existsSync на base64-строке просто вернёт false — без рисков.
@@ -3268,6 +3412,7 @@ function createApp(opts) {
         const exe = b.gameExe || b.exe || '';
         const data = (b.data && typeof b.data === 'object') ? b.data : (b.terms && typeof b.terms === 'object' ? b : null);
         if (!data) return sendJson(res, 400, { ok: false, error: 'нет terms' });
+        if (needConfirm(res, b, { consequences: 'термины будут добавлены в глоссарий (глобальный или игры)' })) return;
         const r = glossary.importDoc(exe, data);
         if (!r.ok) return sendJson(res, 400, r);
         return sendJson(res, 200, Object.assign({ global: glossary.getOwn(''), game: exe ? glossary.getOwn(exe) : {} }, r));
@@ -3337,6 +3482,7 @@ function createApp(opts) {
         if (!id || !exe) return sendJson(res, 400, { error: 'нужны id и gameExe' });
         const doc = collections.get(id);
         if (!doc) return sendJson(res, 404, { error: 'коллекция не найдена: ' + id });
+        if (needConfirm(res, b, { id: doc.id, type: doc.type, consequences: 'правила коллекции будут применены к кэшу переводов игры' })) return;
         try {
           const r = collectionsLib.applyCollection(doc, trs, exe, {
             // from — per-game override (record.fromLang), иначе настройка
@@ -3426,14 +3572,17 @@ function createApp(opts) {
         } else {
           return sendJson(res, 400, { error: 'нужен preset или список commands' });
         }
+        if (needConfirm(res, b, { commands: doc.commands.slice(0, 20), count: doc.commands.length, consequences: 'команды будут записаны в файл читов игры и выполнены хуком' })) return;
+        const preSnap = await savePreSnapshot(exe, 'pre-cheats-apply');
         cheats.put(exe, doc);
-        return sendJson(res, 200, { ok: true, file: cheats.fileFor(exe), commands: doc.commands });
+        return sendJson(res, 200, { ok: true, file: cheats.fileFor(exe), commands: doc.commands, snapshot: preSnap });
       }
       // Снять читы с игры (удаляем файл — хук перестанет применять).
       if (p === '/api/cheats/clear' && req.method === 'POST') {
         const b = await readBody(req);
         const exe = b.gameExe || b.exe;
         if (!exe) return sendJson(res, 400, { error: 'нужен gameExe' });
+        if (needConfirm(res, b, { gameExe: exe, consequences: 'файл читов игры будет удалён, активные читы перестанут применяться' })) return;
         return sendJson(res, 200, { ok: true, cleared: cheats.clear(exe) });
       }
       // Активные читы игры (для UI): null, если файла нет.
@@ -3483,6 +3632,7 @@ function createApp(opts) {
         const b = await readBody(req, 4 * 1024 * 1024, { strict: true });
         const data = (b.data && typeof b.data === 'object') ? b.data : (b.presets ? { presets: b.presets } : null);
         if (!data) return sendJson(res, 400, { ok: false, error: 'нет presets' });
+        if (needConfirm(res, b, { consequences: 'импорт добавит пресеты (выключенными, source=import)' })) return;
         const r = cheatPresets.importDoc(data);
         if (!r.ok) return sendJson(res, 400, r);
         return sendJson(res, 200, Object.assign({ presets: cheatPresets.list() }, r));
@@ -3524,12 +3674,15 @@ function createApp(opts) {
           }
           applyCmds = built;
         }
+        const presetPlan = { id: pr.id, commands: applyCmds, engine: pr.engine };
         if (b.dryRun === true) {
+          const pt = issuePlan('preset.apply', exe, presetPlan);
           return sendJson(res, 200, {
             ok: true, dryRun: true, id: pr.id, name: pr.name, desc: pr.desc || '', engine: pr.engine,
             category: pr.category || '', commands: applyCmds, compatible: compat,
             game: gEng || '', bound: boundToGame, gameExe: pr.gameExe || '',
-            enabled: !!pr.enabled, source: pr.source || 'user'
+            enabled: !!pr.enabled, source: pr.source || 'user',
+            planId: pt && pt.planId, expiresAt: pt && pt.expiresAt
           });
         }
         if (!pr.enabled) return sendJson(res, 400, { ok: false, error: 'пресет отключён' });
@@ -3539,9 +3692,13 @@ function createApp(opts) {
         if (!boundToGame) {
           return sendJson(res, 400, { ok: false, error: 'пресет привязан к другой игре' });
         }
+        const pc = checkPlan(b, 'preset.apply', exe, presetPlan);
+        if (!pc.ok) return sendJson(res, 409, { ok: false, status: pc.status, error: pc.error });
+        if (needConfirm(res, b, { preset: pr.name, commands: applyCmds.slice(0, 20), count: applyCmds.length, consequences: 'пресет будет записан в файл читов и применён хуком игры' })) return;
+        const preSnap = await savePreSnapshot(exe, 'pre-preset-apply');
         const doc = { preset: 'user:' + pr.id, engine: pr.engine, commands: applyCmds, t: Date.now() };
         cheats.put(exe, doc);
-        return sendJson(res, 200, { ok: true, file: cheats.fileFor(exe), commands: doc.commands });
+        return sendJson(res, 200, { ok: true, file: cheats.fileFor(exe), commands: doc.commands, snapshot: preSnap });
       }
       // --- Читы живой игры: аналог MCenter (по скриншотам MTool) ---
       // GET /api/cheat/live — какие игры сейчас запущены (хук опрашивает очередь).
@@ -3570,7 +3727,7 @@ function createApp(opts) {
       // game_not_connected | timeout | execution_error. Поле ok сохранено для
       // старого UI. Неподдерживаемое действие НЕ ставится в очередь хука.
       function cheatArgError(act, b) {
-        const needId = ['switch.set', 'var.set', 'item.set', 'item.gain', 'actor.set', 'actor.party',
+        const needId = ['switch.set', 'var.set', 'var.json', 'item.set', 'item.gain', 'actor.set', 'actor.party',
           'map.tpEvent', 'map.eventStart', 'map.eventSelfSwitch', 'map.eventErase', 'map.eventMove', 'common.run',
           'skill.learn', 'skill.forget', 'state.add', 'state.remove', 'equip.set', 'actor.recover'];
         if (needId.indexOf(act) >= 0) {
@@ -3608,6 +3765,14 @@ function createApp(opts) {
           const vv = b.v;
           if (vv !== undefined && vv !== null && typeof vv === 'object') return 'переменная: значение — только число, строка или true/false';
           if (typeof vv === 'string' && vv.length > 4000) return 'переменная: строка длиннее 4000 символов';
+        }
+        if (act === 'var.json') {
+          if (typeof b.v !== 'string') return 'var.json: v должен быть JSON-строкой';
+          const vj = varjsonLib.validateJsonText(b.v);
+          if (!vj || !vj.ok) {
+            const e0 = vj && vj.errors && vj.errors[0];
+            return 'var.json: ' + (e0 ? (e0.path + ': ' + e0.message) : 'некорректный JSON');
+          }
         }
         if (act === 'gold.set') {
           if (!numArg(b.v) || Number(b.v) < 0) return 'золото: нужно число ≥ 0';
@@ -3680,6 +3845,19 @@ function createApp(opts) {
           histAdd(false, 'invalid_input', null, argErr);
           return sendJson(res, 200, { ok: false, status: 'invalid_input', act: act, error: argErr });
         }
+        // 0.90: серверное подтверждение мутирующих действий.
+        if (cheathistLib.isMutatingAct(act) && b.confirm !== true) {
+          return sendJson(res, 400, {
+            ok: false, status: 'confirm_required', act: act,
+            error: 'требуется подтверждение (confirm:true)',
+            plan: { act: act, count: 1, consequences: 'изменение состояния игры штатным действием движка' }
+          });
+        }
+        // 0.90: снимок «до» для массовых действий карты.
+        let preActSnap = null;
+        if (act === 'map.toggleAllSelfSwitch' || act === 'map.toggleAllConditions') {
+          preActSnap = await savePreSnapshot(exe, 'pre-' + act);
+        }
         // 0.86: игра не подключена (хук не опрашивал очередь 12 с) — сразу
         // game_not_connected вместо 5-секундного ожидания таймаута.
         let liveNow = false;
@@ -3717,7 +3895,9 @@ function createApp(opts) {
             actRes = null;
           }
           histAdd(ok, status, actRes, err);
-          return sendJson(res, 200, ok ? { ok: true, status: 'ok', result: actRes === undefined ? null : actRes } : { ok: false, status: status, error: err });
+          const actOut = ok ? { ok: true, status: 'ok', result: actRes === undefined ? null : actRes } : { ok: false, status: status, error: err };
+          if (preActSnap) actOut.snapshot = preActSnap;
+          return sendJson(res, 200, actOut);
         } catch (e) { return sendJson(res, 200, { ok: false, status: 'execution_error', error: String(e && e.message || e) }); }
       }
       // Lock-статусы (Save/Load Lock Status переключателей/переменных/предметов).
@@ -3797,12 +3977,15 @@ function createApp(opts) {
         // после — проверка перечитыванием состояния игры.
         const info = cheathistLib.restorePlanInfo(snap.state);
         const plan = cheathistLib.restorePlan(snap.state);
+        const planPayload = { id: snap.id, engine: (snap.state && snap.state.engine) || '', total: plan.length, planHash: planHashOf(plan) };
         if (b.dryRun === true) {
+          const pt = issuePlan('restore', exe, planPayload);
           return sendJson(res, 200, {
             ok: true, dryRun: true, id: snap.id, name: snap.name,
             total: plan.length, fullTotal: info.fullTotal, capped: info.capped,
             kinds: info.kinds, batches: info.batches,
             needsConfirm: plan.length > 0,
+            planId: pt && pt.planId, expiresAt: pt && pt.expiresAt,
             preview: plan.slice(0, 40).map(x => ({ act: x.act, args: x.args }))
           });
         }
@@ -3813,15 +3996,26 @@ function createApp(opts) {
             total: info.fullTotal, kinds: info.kinds
           });
         }
+        const pc = checkPlan(b, 'restore', exe, planPayload);
+        if (!pc.ok) return sendJson(res, 409, { ok: false, status: pc.status, error: pc.error });
+        if (needConfirm(res, b, {
+          id: snap.id, name: snap.name, total: plan.length, fullTotal: info.fullTotal,
+          kinds: info.kinds, batches: info.batches,
+          preview: plan.slice(0, 20).map(x => ({ act: x.act, args: x.args })),
+          consequences: 'текущие значения переменных, переключателей, золота и предметов будут перезаписаны значениями снимка'
+        })) return;
+        // 0.90: снимок «до» массового изменения (если игра на связи).
+        const preSnap = await savePreSnapshot(exe, 'pre-restore: ' + (snap.name || snap.id));
         // Фоновое задание с прогрессом (UI опрашивает restore/status).
         if (b.async === true) {
           const job = restoreJobNew(exe, snap, plan, snap.state);
-          return sendJson(res, 200, { ok: true, job: job.id, state: job.state, total: job.total, applied: 0, failed: 0, kinds: info.kinds, batches: info.batches });
+          try { job.preSnapshot = preSnap; } catch (e0) { /* noop */ }
+          return sendJson(res, 200, { ok: true, job: job.id, state: job.state, total: job.total, applied: 0, failed: 0, kinds: info.kinds, batches: info.batches, snapshot: preSnap });
         }
         const r = await applyActPlan(exe, plan);
         let verify = null;
         if (r.applied > 0) verify = await verifyRestoreState(exe, snap.state);
-        const out = Object.assign({ id: snap.id, name: snap.name, kinds: info.kinds, batches: info.batches }, r, { verify: verify });
+        const out = Object.assign({ id: snap.id, name: snap.name, kinds: info.kinds, batches: info.batches, snapshot: preSnap }, r, { verify: verify });
         // Частичный результат честно помечается: ok:false + partial:true.
         if (r.ok && verify && !verify.ok) { out.ok = false; out.partial = true; }
         if (!r.ok && r.applied > 0) out.partial = true;
@@ -3976,6 +4170,50 @@ function createApp(opts) {
             }
             return sendJson(res, 200, await inspector.relations(exe, { type: type, id: renpyVar ? idRaw : id, mapId: mapId, eventId: eventId || (type === 'event' ? id : 0) }));
           }
+          if (p === '/api/inspector/graph' && req.method === 'GET') {
+            const exe = inspExe(null);
+            if (!exe) return sendJson(res, 400, { ok: false, error: 'нужен gameExe' });
+            const type = String(u.searchParams.get('type') || '').trim();
+            const idRaw = String(u.searchParams.get('id') === null ? '' : u.searchParams.get('id')).trim();
+            const id = inspNum(idRaw);
+            const mapId = inspNum(u.searchParams.get('mapId'));
+            const eventId = inspNum(u.searchParams.get('eventId'));
+            if (type && inspEntityTypes.indexOf(type) < 0) return sendJson(res, 400, { ok: false, status: 'invalid_input', error: 'неизвестный type: ' + type });
+            if (type === 'event' && !mapId) return sendJson(res, 400, { ok: false, status: 'invalid_input', error: 'нужен mapId (событие адресуется mapId + eventId)' });
+            let renpyVar = false;
+            if (type === 'variable' && !id && idRaw) {
+              try { renpyVar = (cheatEngineOf(exe) === 'renpy'); } catch (e0) { renpyVar = false; }
+            }
+            return sendJson(res, 200, await inspector.graph(exe, {
+              type: type, id: renpyVar ? idRaw : id, mapId: mapId, eventId: eventId || (type === 'event' ? id : 0),
+              depth: u.searchParams.get('depth'), direction: u.searchParams.get('direction'),
+              kinds: u.searchParams.get('kinds'), types: u.searchParams.get('types'),
+              certainty: u.searchParams.get('certainty'), q: u.searchParams.get('q'),
+              limit: u.searchParams.get('limit')
+            }));
+          }
+          if (p === '/api/inspector/why' && req.method === 'GET') {
+            const exe = inspExe(null);
+            if (!exe) return sendJson(res, 400, { ok: false, error: 'нужен gameExe' });
+            const mapId = inspNum(u.searchParams.get('mapId'));
+            if (!mapId) return sendJson(res, 400, { ok: false, status: 'invalid_input', error: 'нужен mapId' });
+            const evId = inspNum(u.searchParams.get('eventId'));
+            const pgRaw = u.searchParams.get('page');
+            return sendJson(res, 200, await inspector.why(exe, {
+              mapId: mapId, eventId: evId || undefined,
+              page: pgRaw === null || pgRaw === '' ? undefined : pgRaw
+            }));
+          }
+          if (p === '/api/inspector/why-map' && req.method === 'GET') {
+            const exe = inspExe(null);
+            if (!exe) return sendJson(res, 400, { ok: false, error: 'нужен gameExe' });
+            const mapId = inspNum(u.searchParams.get('mapId'));
+            if (!mapId) return sendJson(res, 400, { ok: false, status: 'invalid_input', error: 'нужен mapId' });
+            return sendJson(res, 200, await inspector.whyMap(exe, {
+              mapId: mapId, only: u.searchParams.get('only') || undefined,
+              limit: inspNum(u.searchParams.get('limit')) || undefined, offset: inspNum(u.searchParams.get('offset')) || undefined
+            }));
+          }
           if (p === '/api/inspector/preview' && req.method === 'GET') {
             const exe = inspExe(null);
             if (!exe) return sendJson(res, 400, { ok: false, error: 'нужен gameExe' });
@@ -4006,7 +4244,7 @@ function createApp(opts) {
               return sendJson(res, 200, await inspector.activatePlan(exe, { target: target, conditionIds: ids }));
             }
             // 0.87/аудит F-11: снимок перед активацией — всегда (клиент не отключает).
-            return sendJson(res, 200, await inspector.activate(exe, { target: target, conditionIds: ids, snapshot: true }));
+            return sendJson(res, 200, await inspector.activate(exe, { target: target, conditionIds: ids, snapshot: true, planId: b.planId ? String(b.planId).slice(0, 128) : undefined }));
           }
           if (p === '/api/inspector/run-event' && req.method === 'POST') {
             const b = await inspBody();
@@ -4044,6 +4282,129 @@ function createApp(opts) {
               name: name, desc: String(b.desc == null ? '' : b.desc), target: target,
               conditionIds: ids, gameBind: b.gameBind === true
             }));
+          }
+          // --- 0.90: редактор сложных (JSON) значений переменных ---
+          const ivarOf = (snap, id) => {
+            try {
+              const arr = (snap && Array.isArray(snap.variables)) ? snap.variables : [];
+              const it = arr.find(x => Number(x && x.id) === Number(id));
+              return it ? it.v : 0;
+            } catch (e) { return 0; }
+          };
+          const ivarName = (snap, id) => {
+            try {
+              const arr = (snap && Array.isArray(snap.variables)) ? snap.variables : [];
+              const it = arr.find(x => Number(x && x.id) === Number(id));
+              return (it && it.name) ? String(it.name) : '';
+            } catch (e) { return ''; }
+          };
+          const ivarParse = (b, cur) => {
+            if (typeof b.json !== 'string') return { ok: false, error: 'json должен быть строкой' };
+            const op = String(b.op || 'set').toLowerCase();
+            if (op !== 'set' && op !== 'patch') return { ok: false, error: 'op должен быть set или patch' };
+            const vr = varjsonLib.validateJsonText(b.json);
+            if (!vr.ok) {
+              const e0 = vr.errors && vr.errors[0];
+              return { ok: false, errors: vr.errors, error: 'некорректный JSON: ' + (e0 ? (e0.path + ': ' + e0.message) : 'ошибка') };
+            }
+            let nv = vr.value;
+            if (op === 'patch') {
+              if (varjsonLib.valueType(cur) !== 'object' || varjsonLib.valueType(nv) !== 'object') {
+                return { ok: false, errors: [{ path: '$', message: 'patch требует объект и текущее значение-объект' }], error: 'patch требует объект' };
+              }
+              nv = Object.assign({}, cur, nv);
+            }
+            const vv = varjsonLib.validateValue(nv);
+            if (!vv.ok) {
+              const e1 = vv.errors && vv.errors[0];
+              return { ok: false, errors: vv.errors, error: 'значение вне лимитов: ' + (e1 ? (e1.path + ': ' + e1.message) : 'ошибка') };
+            }
+            return { ok: true, op: op, value: nv, normalized: varjsonLib.normalize(nv), depth: vv.depth };
+          };
+          if (p === '/api/inspector/var-json' && req.method === 'GET') {
+            const exe = inspExe(null);
+            const id = inspNum(u.searchParams.get('id'));
+            if (!exe || !id) return sendJson(res, 400, { ok: false, status: 'invalid_input', error: 'нужен gameExe и id' });
+            const live = await liveSnapshotFor(exe);
+            if (!live.ok) return sendJson(res, 200, { ok: false, status: 'no_live_state', error: live.error });
+            const val = ivarOf(live.snapshot, id);
+            const vv = varjsonLib.validateValue(val);
+            const norm = varjsonLib.normalize(val);
+            return sendJson(res, 200, {
+              ok: true, id: id, name: ivarName(live.snapshot, id), value: val,
+              valueType: varjsonLib.valueType(val), bytes: Buffer.byteLength(norm || '', 'utf8'),
+              depth: vv.depth || 0, truncated: !vv.ok, limits: varjsonLib.DEFAULT_LIMITS
+            });
+          }
+          if (p === '/api/inspector/var-json/preview' && req.method === 'POST') {
+            const b = await inspBody();
+            const exe = inspExe(b);
+            const id = inspNum(b.id);
+            if (!exe || !id) return sendJson(res, 400, { ok: false, status: 'invalid_input', error: 'нужен gameExe и id' });
+            const live = await liveSnapshotFor(exe);
+            if (!live.ok) return sendJson(res, 200, { ok: false, status: 'no_live_state', error: live.error });
+            const cur = ivarOf(live.snapshot, id);
+            const pv = ivarParse(b, cur);
+            if (!pv.ok) return sendJson(res, 200, { ok: true, valid: false, errors: pv.errors || [], error: pv.error, normalized: null, bytes: 0, depth: 0, diff: [] });
+            return sendJson(res, 200, {
+              ok: true, valid: true, errors: [], normalized: pv.normalized,
+              bytes: Buffer.byteLength(pv.normalized, 'utf8'), depth: pv.depth,
+              diff: varjsonLib.diffJson(cur, pv.value).slice(0, 200)
+            });
+          }
+          if (p === '/api/inspector/var-json/apply' && req.method === 'POST') {
+            const b = await inspBody();
+            const exe = inspExe(b);
+            const id = inspNum(b.id);
+            if (!exe || !id) return sendJson(res, 400, { ok: false, status: 'invalid_input', error: 'нужен gameExe и id' });
+            if (needConfirm(res, b, { variable: id, op: String(b.op || 'set'), consequences: 'значение переменной будет заменено JSON-значением; перед изменением создаётся снимок' })) return;
+            const eng = cheatEngineOf(exe);
+            const cl = cheatLibFor(eng);
+            if (!cl || !Array.isArray(cl.ACTS) || cl.ACTS.indexOf('var.json') < 0) {
+              return sendJson(res, 200, { ok: false, status: 'unsupported', error: 'JSON-переменные поддерживаются только для MV/MZ' });
+            }
+            const live = await liveSnapshotFor(exe);
+            if (!live.ok) return sendJson(res, 200, { ok: false, status: 'no_live_state', error: live.error });
+            const cur = ivarOf(live.snapshot, id);
+            const pv = ivarParse(b, cur);
+            if (!pv.ok) return sendJson(res, 400, { ok: false, status: 'invalid_input', error: pv.error });
+            const state = cheathistLib.extractState(live.snapshot);
+            let snap = null;
+            try {
+              snap = cheathist.saveSnap(exe, 'pre-var-json: ' + id, state, { source: 'pre-restore', auto: 1 });
+              if (!snap && cheathistLib && cheathistLib.saveSnap) snap = cheathistLib.saveSnap(exe, 'pre-var-json: ' + id, state, { source: 'pre-restore', auto: 1 });
+            } catch (e) { snap = null; }
+            let r = null;
+            try {
+              const code = cl.actCode('var.json', { id: id, v: pv.normalized });
+              const entry = mveval.enqueue(exe, code);
+              r = await waitEvalResult(entry.id, 5000);
+            } catch (e) { r = { ok: false, error: String(e && e.message || e) }; }
+            const live2 = await liveSnapshotFor(exe);
+            const rb = live2.ok ? ivarOf(live2.snapshot, id) : null;
+            const equal = live2.ok ? (varjsonLib.normalize(rb) === pv.normalized) : null;
+            return sendJson(res, 200, {
+              ok: !!(r && r.ok), dryRun: false,
+              snapshot: snap ? { id: snap.id, name: snap.name } : null,
+              readback: { value: rb, equal: equal },
+              recheck: { bytes: Buffer.byteLength(pv.normalized, 'utf8'), depth: pv.depth },
+              undo: snap ? { snapshotId: snap.id } : null,
+              error: (r && !r.ok) ? String(r.error || 'действие не выполнено игрой') : undefined
+            });
+          }
+          if (p === '/api/inspector/var-json/rollback' && req.method === 'POST') {
+            const b = await inspBody();
+            const exe = inspExe(b);
+            const id = inspNum(b.id);
+            if (!exe || !id) return sendJson(res, 400, { ok: false, status: 'invalid_input', error: 'нужен gameExe и id' });
+            const snap = cheathist.getSnap(exe, String(b.snapshotId || ''));
+            if (!snap) return sendJson(res, 404, { ok: false, status: 'not_found', error: 'снимок не найден' });
+            const plan = cheathistLib.restorePlan(snap.state).filter(x => (x.act === 'var.set' || x.act === 'var.json') && x.args && Number(x.args.id) === id);
+            if (!plan.length) return sendJson(res, 200, { ok: false, status: 'not_found', error: 'в снимке нет значения этой переменной' });
+            const r = await applyActPlan(exe, plan);
+            const live2 = await liveSnapshotFor(exe);
+            const rb = live2.ok ? ivarOf(live2.snapshot, id) : null;
+            return sendJson(res, 200, { ok: !!r.ok, restored: !!r.ok, applied: r.applied, failed: r.failed, readback: { value: rb } });
           }
           // GET /api/inspector/asset?gameExe=&file=img/... — картинка из папки
           // игры (иконки/спрайты) для карточки инспектора. Песочница — та же,
@@ -4186,6 +4547,7 @@ function createApp(opts) {
       // Поставить JS-команду в очередь живой игры: {gameExe, code} -> {id}.
       if (p === '/api/mv/eval' && req.method === 'POST') {
         const b = await readBody(req, 512 * 1024, { strict: true });
+        if (needConfirm(res, b, { code: String(b.code == null ? '' : b.code).slice(0, 200), consequences: 'произвольный JS выполнится в запущенной игре' })) return;
         try {
           const entry = mveval.enqueue(b.gameExe || b.exe, b.code);
           return sendJson(res, 200, { ok: true, id: entry.id });
@@ -4412,6 +4774,7 @@ function createApp(opts) {
       // возвращает результат POST /api/renpy/commands/result.
       if (p === '/api/renpy/vars/set' && req.method === 'POST') {
         const b = await readBody(req);
+        if (needConfirm(res, b, { name: String(b.name || ''), value: b.value, delta: b.delta, consequences: 'переменная store будет изменена в запущенной игре' })) return;
         const exe = String(b.gameExe || b.exe || '');
         const r = renpyVars.set(exe, b.name, b);
         if (!r.ok) return sendJson(res, 400, { error: r.error });
@@ -4509,7 +4872,8 @@ function createApp(opts) {
       // POST /api/fm/write {gameExe|root, file, content, encoding?} —
       // запись с авто-бэкапом <file>.otbak при перезаписи.
       if (p === '/api/fm/write' && req.method === 'POST') {
-        const b = await readBody(req);
+        const b = await readBody(req, 6 * 1024 * 1024, { strict: true });
+        if (needConfirm(res, b, { file: b.file, consequences: 'файл в папке игры будет перезаписан (с авто-бэкапом оригинала)' })) return;
         try {
           return sendJson(res, 200, fm.write(
             { gameExe: b.gameExe || b.exe || '', root: b.root || '' },
@@ -4519,6 +4883,7 @@ function createApp(opts) {
       // POST /api/fm/rename {gameExe|root, from, to}
       if (p === '/api/fm/rename' && req.method === 'POST') {
         const b = await readBody(req);
+        if (needConfirm(res, b, { file: b.from, to: b.to, consequences: 'файл в папке игры будет переименован' })) return;
         try {
           return sendJson(res, 200, fm.rename(
             { gameExe: b.gameExe || b.exe || '', root: b.root || '' }, b.from, b.to));
@@ -4527,6 +4892,7 @@ function createApp(opts) {
       // POST /api/fm/mkdir {gameExe|root, dir}
       if (p === '/api/fm/mkdir' && req.method === 'POST') {
         const b = await readBody(req);
+        if (needConfirm(res, b, { dir: b.dir, consequences: 'в папке игры будет создан каталог' })) return;
         try {
           return sendJson(res, 200, fm.mkdir(
             { gameExe: b.gameExe || b.exe || '', root: b.root || '' }, b.dir));
@@ -4535,6 +4901,7 @@ function createApp(opts) {
       // POST /api/fm/delete {gameExe|root, file} — перенос в .trash/ под корнем.
       if (p === '/api/fm/delete' && req.method === 'POST') {
         const b = await readBody(req);
+        if (needConfirm(res, b, { file: b.file, consequences: 'файл будет перенесён в корзину .trash (восстановим из ФМ)' })) return;
         try {
           return sendJson(res, 200, fm.remove(
             { gameExe: b.gameExe || b.exe || '', root: b.root || '' }, b.file));
@@ -4543,6 +4910,7 @@ function createApp(opts) {
       // : копирование файла и восстановление (из .otbak / из .trash).
       if (p === '/api/fm/copy' && req.method === 'POST') {
         const b = await readBody(req);
+        if (needConfirm(res, b, { file: b.from, to: b.to, consequences: 'в папке игры будет создана копия файла' })) return;
         try {
           return sendJson(res, 200, fm.copy(
             { gameExe: b.gameExe || b.exe || '', root: b.root || '' }, b.from, b.to));
@@ -4550,6 +4918,7 @@ function createApp(opts) {
       }
       if (p === '/api/fm/restore-backup' && req.method === 'POST') {
         const b = await readBody(req);
+        if (needConfirm(res, b, { file: b.file, consequences: 'текущий файл будет заменён проверенной резервной копией .otbak' })) return;
         try {
           return sendJson(res, 200, fm.restoreBackup(
             { gameExe: b.gameExe || b.exe || '', root: b.root || '' }, b.file));
@@ -4557,6 +4926,7 @@ function createApp(opts) {
       }
       if (p === '/api/fm/restore-trash' && req.method === 'POST') {
         const b = await readBody(req);
+        if (needConfirm(res, b, { file: b.file, consequences: 'файл будет возвращён из корзины .trash' })) return;
         try {
           return sendJson(res, 200, fm.restoreTrash(
             { gameExe: b.gameExe || b.exe || '', root: b.root || '' }, b.file));
@@ -4584,7 +4954,9 @@ function createApp(opts) {
       // GET /api/fm/archive/list?gameExe=&archive= — записи архива (xp3/pak/pck/wolf).
       if (p === '/api/fm/archive/list' && req.method === 'GET') {
         try {
-          return sendJson(res, 200, fm.archiveList(fmReqFromQuery(u), u.searchParams.get('archive') || ''));
+          return sendJson(res, 200, fm.archiveList(fmReqFromQuery(u), u.searchParams.get('archive') || '', {
+            offset: u.searchParams.get('offset'), limit: u.searchParams.get('limit'), q: u.searchParams.get('q') || ''
+          }));
         } catch (e) { return fmFail(res, e); }
       }
       // GET /api/fm/archive/read?gameExe=&archive=&entry=[&mode=base64] —
@@ -4596,6 +4968,91 @@ function createApp(opts) {
             u.searchParams.get('entry') || '',
             { base64: u.searchParams.get('mode') === 'base64' }));
         } catch (e) { return fmFail(res, e); }
+      }
+      // --- 0.90: новые маршруты ФМ (хэши, проверка, сравнение, журнал, пакетное восстановление, архивы) ---
+      if (p === '/api/fm/hash' && req.method === 'GET') {
+        try { return sendJson(res, 200, fm.hash(fmReqFromQuery(u), u.searchParams.get('file') || '')); } catch (e) { return fmFail(res, e); }
+      }
+      if (p === '/api/fm/verify' && req.method === 'POST') {
+        const b = await readBody(req, 64 * 1024, { strict: true });
+        try {
+          const req0 = { gameExe: b.gameExe || b.exe || '', root: b.root || '' };
+          return sendJson(res, 200, fm.verify(req0, b.file, b.expect || null));
+        } catch (e) { return fmFail(res, e); }
+      }
+      if (p === '/api/fm/compare' && req.method === 'GET') {
+        try {
+          return sendJson(res, 200, fm.compare(fmReqFromQuery(u), u.searchParams.get('file') || '', u.searchParams.get('against') || 'otbak', parseInt(u.searchParams.get('max') || '', 10) || undefined));
+        } catch (e) { return fmFail(res, e); }
+      }
+      if (p === '/api/fm/journal' && req.method === 'GET') {
+        try {
+          return sendJson(res, 200, fm.journal(fmReqFromQuery(u), { limit: u.searchParams.get('limit'), since: u.searchParams.get('since') }));
+        } catch (e) { return fmFail(res, e); }
+      }
+      if (p === '/api/fm/restore-batch' && req.method === 'POST') {
+        const b = await readBody(req, 512 * 1024, { strict: true });
+        try {
+          const req0 = { gameExe: b.gameExe || b.exe || '', root: b.root || '' };
+          if (b.dryRun !== true && needConfirm(res, b, { count: Array.isArray(b.items) ? b.items.length : 0, consequences: 'файлы игры будут восстановлены из .otbak/.trash (с проверкой целостности)' })) return;
+          return sendJson(res, 200, fm.restoreBatch(req0, b.items, { dryRun: b.dryRun === true, keepBackup: b.keepBackup !== false, batchId: b.batchId }));
+        } catch (e) { return fmFail(res, e); }
+      }
+      if (p === '/api/fm/archive/search' && req.method === 'GET') {
+        try {
+          return sendJson(res, 200, fm.archiveSearch(fmReqFromQuery(u), u.searchParams.get('q') || '', {
+            archive: u.searchParams.get('archive') || '', content: u.searchParams.get('content') === '1',
+            limit: parseInt(u.searchParams.get('limit') || '', 10) || undefined,
+            max: parseInt(u.searchParams.get('max') || '', 10) || undefined
+          }));
+        } catch (e) { return fmFail(res, e); }
+      }
+      if (p === '/api/fm/archive/diag' && req.method === 'GET') {
+        try { return sendJson(res, 200, fm.archiveDiag(fmReqFromQuery(u), u.searchParams.get('archive') || '')); } catch (e) { return fmFail(res, e); }
+      }
+      if (p === '/api/fm/archive/verify' && req.method === 'POST') {
+        const b = await readBody(req, 64 * 1024, { strict: true });
+        try {
+          const req0 = { gameExe: b.gameExe || b.exe || '', root: b.root || '' };
+          return sendJson(res, 200, fm.archiveVerify(req0, b.archive, { deep: b.deep === true, maxEntries: b.maxEntries }));
+        } catch (e) { return fmFail(res, e); }
+      }
+      // --- 0.90: безопасность (диагностика хуков, журнал событий) ---
+      if (p === '/api/security/status' && req.method === 'GET') {
+        return sendJson(res, 200, {
+          ok: true, auth: 'strict-0.90+legacy-grace', hooks: security.hooks(), legacy: security.legacy(),
+          stats: security.stats(), limits: security.limits, events: security.events(50)
+        });
+      }
+      if (p === '/api/security/events' && req.method === 'GET') {
+        const limit = Math.max(1, Math.min(500, parseInt(u.searchParams.get('limit') || '', 10) || 100));
+        return sendJson(res, 200, { ok: true, events: security.events(limit) });
+      }
+      // --- 0.90: статус/удаление хуков игры ---
+      if (p === '/api/hooks/status' && req.method === 'GET') {
+        const exe = u.searchParams.get('gameExe') || u.searchParams.get('exe') || '';
+        if (!exe) return sendJson(res, 400, { ok: false, error: 'нужен gameExe' });
+        let manifest = null;
+        try { manifest = launchLib.hookManifest(exe); } catch (e) { manifest = null; }
+        const hk = security.hooks().filter(h => hookNormExe(h.exe) === hookNormExe(exe));
+        return sendJson(res, 200, { ok: true, gameExe: exe, manifest: manifest, hook: hk[0] || null, hooks: hk });
+      }
+      if (p === '/api/hooks/remove' && req.method === 'POST') {
+        const b = await readBody(req, 64 * 1024, { strict: true });
+        const exe = b.gameExe || b.exe || '';
+        if (!exe) return sendJson(res, 400, { ok: false, error: 'нужен gameExe' });
+        if (b.dryRun !== true && needConfirm(res, b, { gameExe: exe, consequences: 'файлы хуков OpenTranslator будут удалены, оригиналы восстановлены из .otbak с проверкой' })) return;
+        try {
+          const rr = launchLib.removeHooks(exe, ROOT, { dryRun: b.dryRun === true });
+          return sendJson(res, 200, Object.assign({ ok: true }, rr));
+        } catch (e) { return sendJson(res, 400, { ok: false, error: String(e && e.message || e) }); }
+      }
+      // --- 0.90: единый детектор движков (диагностика) ---
+      if (p === '/api/engine/detect' && req.method === 'GET') {
+        const exe = u.searchParams.get('gameExe') || u.searchParams.get('exe') || '';
+        if (!exe) return sendJson(res, 400, { ok: false, error: 'нужен gameExe' });
+        try { return sendJson(res, 200, Object.assign({ ok: true }, engineLib.detectEngineInfo(exe))); }
+        catch (e) { return sendJson(res, 200, { ok: false, error: String(e && e.message || e) }); }
       }
       // --- статика UI ---
       if (!p.startsWith('/api/')) {
@@ -4726,7 +5183,7 @@ function refreshInstalledHooks(app) {
             const cur = fs.readFileSync(dst);
             if (cur.length !== src.length || !cur.equals(src)) { fs.writeFileSync(dst, src); n++; }
             // Конфиг автозапуска моста рядом с хуком (otDir + nodeExe).
-            launchLib.writeHookConfig(path.dirname(dst), ROOT);
+            launchLib.writeHookConfig(path.dirname(dst), ROOT, g.exe);
           } catch (e) { /* пропускаем игру */ }
         }
       }

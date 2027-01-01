@@ -140,13 +140,13 @@ app.server.on('listening', async () => {
     r = await req(port, 'GET', '/api/glossary/export');
     assert.strictEqual(r.json.version, 1);
     assert.strictEqual(r.json.terms['テスト'], 'тест');
-    r = await req(port, 'POST', '/api/glossary/import', { terms: { 'メニュー': 'меню', '': 'x' } });
+    r = await req(port, 'POST', '/api/glossary/import', { confirm: true,  terms: { 'メニュー': 'меню', '': 'x' } });
     assert.strictEqual(r.code, 200, JSON.stringify(r.json));
     assert.strictEqual(r.json.imported, 1);
     assert.strictEqual(r.json.global['メニュー'], 'меню');
-    r = await req(port, 'POST', '/api/glossary/import', { gameExe: exe, data: { terms: { 'テスト': 'ТЕСТ-ИГРА' } } });
+    r = await req(port, 'POST', '/api/glossary/import', { confirm: true,  gameExe: exe, data: { terms: { 'テスト': 'ТЕСТ-ИГРА' } } });
     assert.strictEqual(r.json.game['テスト'], 'ТЕСТ-ИГРА');
-    r = await req(port, 'POST', '/api/glossary/import', {});
+    r = await req(port, 'POST', '/api/glossary/import', { confirm: true, });
     assert.strictEqual(r.code, 400);
     r = await req(port, 'GET', '/api/glossary/export?gameExe=' + encodeURIComponent(exe));
     assert.strictEqual(r.json.scope, exe);

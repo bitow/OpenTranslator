@@ -16,8 +16,10 @@
 // включая нули и выключенные переключатели, чтобы восстановление снимка
 // возвращало состояние целиком, а не только ненулевые значения
 // (старые снимки без full читаются и восстанавливаются как раньше).
+// 0.90: значения переменных-объектов/массивов сохраняются как JSON и
+// восстанавливаются act'ом var.json (примитивы — как раньше var.set).
 // Восстановление идёт через штатные act-действия движка
-// (var.set/switch.set/gold.set/item.set), в файлы сохранений игры
+// (var.set/var.json/switch.set/gold.set/item.set), в файлы сохранений игры
 // напрямую ничего не пишется.
 //
 // Запись атомарная (tmp + rename); битый JSON читается как пустая
@@ -26,6 +28,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const varjson = require('./varjson');
 
 function normExe(exe) {
   return String(exe || '').trim().toLowerCase().replace(/\//g, '\\');
@@ -59,6 +62,11 @@ const MAX_STATE_STR = 4000;
 // Суммарный бюджет состояния одного снимка (≈1.5 МБ): лишние записи
 // отбрасываются, снимок помечается truncated:1.
 const MAX_STATE_BYTES = Math.floor(1.5 * 1024 * 1024);
+// 0.90: объектные/массивные значения переменных (JSON) сохраняются в снимке
+// и восстанавливаются act'ом var.json. Слишком большое/невалидное значение
+// отбрасывается целиком (не режется), снимок помечается truncated:1.
+// Предел JSON-значения — как у var.json (65536 байт), плюс общий бюджет.
+const MAX_STATE_OBJ = varjson.DEFAULT_LIMITS.maxBytes;
 const BAD_STATE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 // Допустимые источники снимка (saveSnap opts.source).
 const SNAP_SOURCES = ['user', 'pre-restore', 'inspector', 'auto', 'import'];
@@ -140,14 +148,40 @@ function trimSnaps(doc, max) {
   return doc.snaps;
 }
 
+// 0.90: проверка/очистка объектного (или массивного) значения переменной
+// для снимка. Возвращает { ok, value, json, tooBig }:
+//   value  — чистый JSON-клон (ключи отсортированы, без прототипных ключей);
+//   json   — нормализованная JSON-строка (для var.json/подсчёта размера);
+//   tooBig — значение превысило лимиты (глубина/ключи/массив/строки/байты):
+//            вызывающий отбрасывает его целиком и ставит truncated:1.
+function cleanStateObjectValue(val) {
+  const lim = varjson.DEFAULT_LIMITS;
+  const vres = varjson.validateValue(val, {
+    maxDepth: lim.maxDepth, maxKeys: lim.maxKeys,
+    maxArray: lim.maxArray, maxString: lim.maxString, maxBytes: MAX_STATE_OBJ
+  });
+  if (!vres.ok) {
+    const tooBig = vres.errors.some(e => /глубина|ключей|массив|строк|байт/.test(String(e && e.message || '')));
+    return { ok: false, value: undefined, json: '', tooBig: tooBig };
+  }
+  let json = '';
+  try { json = varjson.normalize(val); } catch (e) { return { ok: false, value: undefined, json: '', tooBig: false }; }
+  if (json.length > MAX_STATE_OBJ) return { ok: false, value: undefined, json: '', tooBig: true };
+  let value;
+  try { value = JSON.parse(json); } catch (e) { return { ok: false, value: undefined, json: '', tooBig: false }; }
+  return { ok: true, value: value, json: json, tooBig: false };
+}
+
 // Нормализация состояния снимка из ЛЮБОГО из двух форматов:
 //   map:   variables:{ "1": 5 }, switches:{ "1": 1 }, items:{ "3": 2 }
 //          (формат exportSnaps/saveSnap, результат extractState);
 //   array: variables:[{ id:1, v:5 }], switches:[{ id:1, v:true }],
 //          items:[{ id:3, count:2 }] (формат живого снимка игры).
-// Объекты/массивы в значениях переменных не сохраняются; строки длиннее
-// MAX_STATE_STR отбрасываются (не режутся), при превышении лимитов/бюджета
-// ставится truncated:1. full:1 — сохраняются все значения (включая 0/false).
+// Примитивы сохраняются как раньше; объекты/массивы в значениях переменных
+// сохраняются как JSON (в пределах лимитов var.json и бюджета снимка).
+// Строки длиннее MAX_STATE_STR и слишком большие объекты отбрасываются
+// (не режутся), при превышении лимитов/бюджета ставится truncated:1.
+// full:1 — сохраняются все значения (включая 0/false).
 function normalizeStateInput(snap) {
   const s = (snap && typeof snap === 'object' && !Array.isArray(snap)) ? snap : {};
   const st = {
@@ -166,6 +200,18 @@ function normalizeStateInput(snap) {
   };
   const prim = (v) => (v === null || v === undefined) ? false
     : (typeof v === 'number' && isFinite(v)) || typeof v === 'string' || typeof v === 'boolean';
+  // Одно значение переменной: примитив как раньше, объект/массив — через
+  // var.json-совместимую проверку. Возвращает { kind:'prim'|'obj'|'skip', value }.
+  const varEntry = (raw) => {
+    if (raw !== null && typeof raw === 'object') {
+      const c = cleanStateObjectValue(raw);
+      if (!c.ok) return { kind: c.tooBig ? 'tooBig' : 'skip', value: undefined };
+      return { kind: 'obj', value: c.value };
+    }
+    if (!prim(raw)) return { kind: 'skip', value: undefined };
+    if (typeof raw === 'string' && raw.length > MAX_STATE_STR) return { kind: 'tooBig', value: undefined };
+    return { kind: 'prim', value: raw };
+  };
 
   // variables
   let nv = 0;
@@ -173,14 +219,15 @@ function normalizeStateInput(snap) {
   if (Array.isArray(vars)) {
     for (const v of vars) {
       if (!v || v.id == null) continue;
-      if (!prim(v.v)) continue;
       const id = Number(v.id);
       // только целые id (иначе снимок с id:1.5 восстанавливался в переменную 1)
       if (!Number.isFinite(id) || id <= 0 || !Number.isInteger(id)) continue;
       if (nv >= MAX_STATE_VARS) { truncated = true; break; }
-      if (typeof v.v === 'string' && v.v.length > MAX_STATE_STR) { truncated = true; continue; }
-      if (!fits(stateEntryBytes(id, v.v))) break;
-      st.variables[String(id)] = v.v;
+      const ent = varEntry(v.v);
+      if (ent.kind === 'tooBig') { truncated = true; continue; }
+      if (ent.kind === 'skip') continue;
+      if (!fits(stateEntryBytes(id, ent.value))) break;
+      st.variables[String(id)] = ent.value;
       nv++;
     }
   } else if (isPlainMap(vars)) {
@@ -188,12 +235,12 @@ function normalizeStateInput(snap) {
       if (BAD_STATE_KEYS.has(key)) continue;
       const id = Number(key);
       if (!Number.isFinite(id) || id <= 0 || !Number.isInteger(id)) continue;
-      const val = vars[key];
-      if (!prim(val)) continue;
       if (nv >= MAX_STATE_VARS) { truncated = true; break; }
-      if (typeof val === 'string' && val.length > MAX_STATE_STR) { truncated = true; continue; }
-      if (!fits(stateEntryBytes(id, val))) break;
-      st.variables[String(id)] = val;
+      const ent = varEntry(vars[key]);
+      if (ent.kind === 'tooBig') { truncated = true; continue; }
+      if (ent.kind === 'skip') continue;
+      if (!fits(stateEntryBytes(id, ent.value))) break;
+      st.variables[String(id)] = ent.value;
       nv++;
     }
   }
@@ -293,7 +340,33 @@ function stateDiff(a, b) {
   };
   const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
   const sw = (v) => (v ? 1 : 0);
-  diffMap('variables', 'variables', 0, (v) => (typeof v === 'number' ? v : (typeof v === 'boolean' ? (v ? 1 : 0) : String(v))), 'variables');
+  // 0.90: переменные сравниваются с учётом объектов/массивов (канонический
+  // JSON), чтобы откат объекта проверялся по содержимому, а не по
+  // "[object Object]"; примитивы — как раньше.
+  const varCmp = (v) => {
+    if (typeof v === 'number') return 'n:' + v;
+    if (typeof v === 'boolean') return 'n:' + (v ? 1 : 0);
+    if (typeof v === 'string') return 's:' + v;
+    if (v && typeof v === 'object') {
+      let j = '';
+      try { j = varjson.normalize(v); } catch (e) { j = String(v); }
+      return 'o:' + j;
+    }
+    return 'x:' + String(v);
+  };
+  const showVar = (v) => (typeof v === 'number') ? v
+    : (typeof v === 'boolean' ? (v ? 1 : 0)
+      : ((v && typeof v === 'object') ? v : String(v)));
+  {
+    const ma = (A.variables && typeof A.variables === 'object') ? A.variables : {};
+    const mb = (B.variables && typeof B.variables === 'object') ? B.variables : {};
+    const ids = new Set(Object.keys(ma).concat(Object.keys(mb)));
+    for (const id of Array.from(ids).sort((x, y) => Number(x) - Number(y))) {
+      const va = Object.prototype.hasOwnProperty.call(ma, id) ? ma[id] : 0;
+      const vb = Object.prototype.hasOwnProperty.call(mb, id) ? mb[id] : 0;
+      if (varCmp(va) !== varCmp(vb)) out.variables.push({ id: Number(id), a: showVar(va), b: showVar(vb) });
+    }
+  }
   diffMap('switches', 'switches', 0, sw, 'switches');
   diffMap('items', 'items', 0, num, 'items');
   // self switch сравниваются, только если они есть в обоих состояниях.
@@ -336,11 +409,22 @@ function restorePlan(state, opts) {
   const vv = state.variables && typeof state.variables === 'object' ? state.variables : {};
   for (const id of Object.keys(vv)) {
     const n = Math.floor(Number(id));
-    // Только примитивы: объект/массив в переменной штатным var.set не восстановить.
+    if (!(n > 0)) continue;
+    if (!Object.prototype.hasOwnProperty.call(vv, id)) continue;
     const val = vv[id];
-    const prim = val === null ? null
-      : ((typeof val === 'number' && isFinite(val)) || typeof val === 'string' || typeof val === 'boolean') ? val : undefined;
-    if (n > 0 && prim !== undefined) plan.push({ act: 'var.set', args: { id: n, v: prim } });
+    // Примитивы — штатным var.set (как раньше).
+    if (val === null) { plan.push({ act: 'var.set', args: { id: n, v: null } }); continue; }
+    const tv = typeof val;
+    if ((tv === 'number' && isFinite(val)) || tv === 'string' || tv === 'boolean') {
+      plan.push({ act: 'var.set', args: { id: n, v: val } });
+      continue;
+    }
+    // 0.90: объект/массив — act var.json с JSON-строкой (проверяем лимиты,
+    // невалидное/слишком большое значение в план не попадает).
+    if (val && tv === 'object') {
+      const clean = cleanStateObjectValue(val);
+      if (clean.ok) plan.push({ act: 'var.json', args: { id: n, v: clean.json } });
+    }
   }
   if (typeof state.gold === 'number' && isFinite(state.gold) && state.gold >= 0) {
     plan.push({ act: 'gold.set', args: { v: Math.floor(state.gold) } });
@@ -367,7 +451,7 @@ function restorePlanInfo(state, opts) {
   for (const p of full) {
     if (p.act === 'selfswitch.restore') kinds.selfSwitches = 1;
     else if (p.act === 'switch.set') kinds.switches++;
-    else if (p.act === 'var.set') kinds.variables++;
+    else if (p.act === 'var.set' || p.act === 'var.json') kinds.variables++;
     else if (p.act === 'gold.set') kinds.gold++;
     else if (p.act === 'item.set') {
       if (p.args.kind === 'weapon') kinds.weapons++;
@@ -578,7 +662,8 @@ class CheatHistoryStore {
 module.exports = {
   CheatHistoryStore, isMutatingAct, sanitizeArgs, extractState, normalizeStateInput, restorePlan, restorePlanInfo,
   sanitizeState, stateDiff,
-  MAX_ENTRIES, MAX_SNAPS, MAX_RESTORE, RESTORE_CHUNK, RESTORE_HARD_LIMIT, MAX_STATE_STR, MAX_STATE_BYTES, maxStateCaps: () => ({
+  MAX_ENTRIES, MAX_SNAPS, MAX_RESTORE, RESTORE_CHUNK, RESTORE_HARD_LIMIT, MAX_STATE_STR, MAX_STATE_BYTES, MAX_STATE_OBJ,
+  maxStateCaps: () => ({
     vars: MAX_STATE_VARS, switches: MAX_STATE_SWITCHES, items: MAX_STATE_ITEMS
   }), normExe, keyFor
 };

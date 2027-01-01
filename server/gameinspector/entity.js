@@ -41,14 +41,46 @@ function pruneEmpty(v) {
   return v;
 }
 
-// Маркеры источника данных сущности: {static:'game'|'', live:'game'|'calculated'|'', calculated}.
+// Классы данных сущности (0.90): игра/расчёт/предположение/неизвестно/
+// изменение пользователя/ожидает подтверждения.
+const DATA_CLASSES = ['game', 'calculated', 'assumed', 'unknown', 'user', 'pending'];
+function normDataClass(v, dflt) {
+  const s = String(v === null || v === undefined ? '' : v).toLowerCase();
+  if (DATA_CLASSES.indexOf(s) >= 0) return s;
+  return (dflt === undefined) ? 'unknown' : dflt;
+}
+
+// Маркеры источника данных сущности:
+// {static:'game'|'', live:'game'|'calculated'|'', calculated, fields:{поле:класс}}.
 function sourceMarkers(src) {
   const s = (src && typeof src === 'object') ? src : {};
   const st = (s.static === 'game') ? 'game' : '';
   let live = '';
   if (s.live === 'game' || s.live === 'calculated') live = s.live;
   else if (s.live === true) live = 'game';
-  return { static: st, live: live, calculated: !!s.calculated };
+  const fields = {};
+  if (isPlainObject(s.fields)) {
+    for (const k of Object.keys(s.fields)) {
+      const v = s.fields[k];
+      if (v === undefined || v === null || v === '') continue;
+      fields[String(k)] = normDataClass(v, 'unknown');
+    }
+  }
+  if (!Object.keys(fields).length) {
+    // Минимальный маркер для адаптеров без полевых origins.
+    fields.data = (st === 'game' || live === 'game') ? 'game' : 'unknown';
+  }
+  return { static: st, live: live, calculated: !!s.calculated, fields: fields };
+}
+
+function collectDataClasses(source) {
+  const seen = new Set();
+  if (source.static === 'game' || source.live === 'game') seen.add('game');
+  if (source.calculated || source.live === 'calculated') seen.add('calculated');
+  const fields = (source && isPlainObject(source.fields)) ? source.fields : {};
+  for (const k of Object.keys(fields)) seen.add(normDataClass(fields[k]));
+  if (!seen.size) seen.add('unknown');
+  return DATA_CLASSES.filter(c => seen.has(c));
 }
 
 function iconOf(index) {
@@ -88,6 +120,9 @@ function makeEntity(init) {
     : null;
   const conditions = Array.isArray(e.conditions) ? e.conditions : [];
   const unlock = Array.isArray(e.unlockRequirements) ? e.unlockRequirements : [];
+  const src = sourceMarkers(e.source);
+  const origData = isPlainObject(e.originalData) ? e.originalData
+    : (isPlainObject(e.original) ? e.original : null);
   const out = {
     id: Number.isInteger(Number(e.id)) ? Number(e.id) : 0,
     type: String(e.type || ''),
@@ -104,7 +139,10 @@ function makeEntity(init) {
     unlockRequirements: unlock,
     currentState: isPlainObject(e.currentState) ? e.currentState : {},
     availableActions: Array.isArray(e.availableActions) ? e.availableActions : [],
-    source: sourceMarkers(e.source),
+    source: src,
+    dataClasses: collectDataClasses(src),
+    origins: Object.assign({}, src.fields),
+    originalData: origData ? pruneEmpty(origData) : {},
     supported: e.supported !== false,
     warnings: Array.isArray(e.warnings) ? e.warnings.map(String) : []
   };
@@ -142,11 +180,97 @@ function param(key, label, value, group, extra) {
     source: 'game'
   };
   if (extra && typeof extra === 'object') {
-    for (const k of ['base', 'plus', 'buffRate', 'final', 'source']) {
+    for (const k of ['base', 'plus', 'buffRate', 'final', 'source', 'breakdown']) {
       if (extra[k] !== undefined && extra[k] !== null) p[k] = extra[k];
     }
   }
   return p;
+}
+
+// --- Статические поля «как в данных игры» (originalData, без тяжёлых массивов) ---
+function pickOriginal(src, scalarKeys, arrayKeys, extra) {
+  const out = {};
+  const s = isPlainObject(src) ? src : {};
+  for (const k of (Array.isArray(scalarKeys) ? scalarKeys : [])) {
+    const v = s[k];
+    if (v === undefined || v === null) continue;
+    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') out[k] = v;
+  }
+  for (const k of (Array.isArray(arrayKeys) ? arrayKeys : [])) {
+    const v = s[k];
+    if (!Array.isArray(v)) continue;
+    const items = [];
+    for (const x of v.slice(0, 16)) {
+      if (typeof x === 'string' || typeof x === 'number' || typeof x === 'boolean') items.push(x);
+      else if (x === null) items.push(null);
+    }
+    if (items.length || v.length === 0) out[k] = items;
+  }
+  if (isPlainObject(extra)) {
+    for (const k of Object.keys(extra)) if (extra[k] !== undefined) out[k] = extra[k];
+  }
+  return pruneEmpty(out);
+}
+
+// --- Особенности (traits/features) и иммунитеты ---
+function traitsOfData(obj) {
+  if (!isPlainObject(obj)) return [];
+  if (Array.isArray(obj.traits)) return obj.traits.filter(isPlainObject);
+  if (Array.isArray(obj.features)) return obj.features.filter(isPlainObject);
+  return [];
+}
+function traitDataIdOf(t) {
+  if (!isPlainObject(t)) return null;
+  const v = t.dataId !== undefined ? t.dataId : t.data_id;
+  return v === undefined ? null : v;
+}
+function traitEntriesOf(traits, origin, originId, originName) {
+  const out = [];
+  for (const t of (Array.isArray(traits) ? traits : [])) {
+    if (!isPlainObject(t)) continue;
+    const code = Number(t.code);
+    if (!isFinite(code)) continue;
+    const dataId = traitDataIdOf(t);
+    out.push(pruneEmpty({
+      code: code, dataId: dataId, value: t.value,
+      text: traitText(code, dataId, t.value),
+      origin: String(origin || ''),
+      originId: originId === undefined ? null : originId,
+      originName: str(originName)
+    }));
+  }
+  return out;
+}
+function immunitiesOfTraits(traits, origin, originId, originName, stateNameOf) {
+  const out = [];
+  for (const t of (Array.isArray(traits) ? traits : [])) {
+    if (!isPlainObject(t)) continue;
+    if (Number(t.code) !== 14) continue;
+    const did = traitDataIdOf(t);
+    const sid = posInt(did);
+    const nm = (typeof stateNameOf === 'function' && sid) ? str(stateNameOf(sid)) : '';
+    out.push(pruneEmpty({
+      kind: 'state', code: 14,
+      stateId: sid || null, dataId: did,
+      stateName: nm || null,
+      text: traitText(14, did, t.value),
+      origin: String(origin || ''),
+      originId: originId === undefined ? null : originId,
+      originName: str(originName)
+    }));
+  }
+  return out;
+}
+function uniqByKey(list, keyFn) {
+  const seen = new Set();
+  const out = [];
+  for (const it of (Array.isArray(list) ? list : [])) {
+    const k = keyFn(it);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(it);
+  }
+  return out;
 }
 
 // ============================================================
@@ -212,6 +336,7 @@ function buildActorEntity(o) {
   const id = posInt(opt.id);
   const engine = String(opt.engine || ctx.engine || '');
   const actorData = isPlainObject(opt.actorData) ? opt.actorData : null;
+  const classData = isPlainObject(opt.classData) ? opt.classData : null;
   const snapActor = isPlainObject(opt.snapActor) ? opt.snapActor : null;
   const inspect = isPlainObject(opt.inspect) ? opt.inspect : null;
   const terms = isPlainObject(opt.terms) ? opt.terms : null;
@@ -233,6 +358,47 @@ function buildActorEntity(o) {
   if (!ins) {
     warnings.push('детали персонажа (составляющие параметров, экипировка, навыки) недоступны: нет ответа inspectCode — показаны статика и снимок');
   }
+
+  // --- экипировка и активные состояния: разбор статики один раз ---------
+  const equipSlotsRaw = (ins && Array.isArray(ins.equipSlots)) ? ins.equipSlots
+    : (Array.isArray(opt.equipSlots) ? opt.equipSlots : null);
+  const resolvedEquips = [];
+  if (ins && Array.isArray(ins.equips)) {
+    for (const e of ins.equips) {
+      if (!e) continue;
+      const slot = intOr(e.slot, 0);
+      const equipId = posInt(e.equipId !== undefined ? e.equipId : (e.id !== undefined ? e.id : e.itemId));
+      let kind = (e.kind === 'weapon' || e.kind === 'armor') ? e.kind : '';
+      let itemData = null;
+      if (equipId > 0) {
+        if (!kind) {
+          const w = weaponsById(equipId);
+          if (w) { kind = 'weapon'; itemData = w; }
+          else {
+            const a = armorsById(equipId);
+            if (a) { kind = 'armor'; itemData = a; }
+          }
+        } else {
+          itemData = kind === 'weapon' ? weaponsById(equipId) : armorsById(equipId);
+        }
+      }
+      resolvedEquips.push({ raw: e, slot: slot, equipId: equipId, kind: kind, itemData: itemData });
+    }
+  }
+  const insStates = (ins && Array.isArray(ins.states)) ? ins.states : null;
+  const snapStates = (snapActor && Array.isArray(snapActor.states)) ? snapActor.states : null;
+  const activeStateList = insStates !== null ? insStates : snapStates;
+  // Двойное оружие (trait 55 value 1) переводит слот 1 в тип «оружие» —
+  // учитываем статику, даже если inspectCode не прислал equipSlots/slotType.
+  let staticDualWield = false;
+  {
+    const allTr = [];
+    if (actorData) allTr.push.apply(allTr, traitsOfData(actorData));
+    if (classData) allTr.push.apply(allTr, traitsOfData(classData));
+    for (const re of resolvedEquips) if (re.itemData) allTr.push.apply(allTr, traitsOfData(re.itemData));
+    staticDualWield = allTr.some(t => Number(t.code) === 55 && Number(t.value) === 1);
+  }
+
   const pick = (...vs) => {
     for (const v of vs) if (v !== undefined && v !== null) return v;
     return undefined;
@@ -295,8 +461,48 @@ function buildActorEntity(o) {
   if (tp !== undefined) parameters.push(param('tp', 'TP', tp));
   if (mtp !== undefined) parameters.push(param('mtp', 'Макс. TP', mtp));
   if (inParty !== undefined) parameters.push(param('inParty', 'В отряде', inParty));
-  if (classId) parameters.push(param('classId', 'Класс', classId, 'basic', className ? { final: className } : null));
+  if (classId) parameters.push(param('classId', 'Класс', classId));
   if (className) parameters.push(param('className', 'Название класса', className));
+
+  // --- разложение параметров (calculated, только по реальным данным) -----
+  // MV/MZ: param = (paramBase + paramPlus) * paramBuffRate, где paramPlus =
+  // params экипировки (оружие/броня в слотах) + traits code 21 (paramPlus)
+  // активных состояний (+ прочие traits класса/актёра — они в other).
+  function equipParamSum(pidx) {
+    if (!ins || !Array.isArray(ins.equips)) return { ok: false };
+    let sum = 0;
+    for (const eq of resolvedEquips) {
+      if (!eq.equipId) continue;
+      if (!eq.itemData) return { ok: false };
+      const pr = eq.itemData.params;
+      if (!Array.isArray(pr) || pr.length <= pidx) return { ok: false };
+      const n = Number(pr[pidx]);
+      if (!isFinite(n)) return { ok: false };
+      sum += n;
+    }
+    return { ok: true, value: sum };
+  }
+  function stateParamSum(pidx) {
+    if (!activeStateList) return { ok: false };
+    let sum = 0;
+    for (const s of activeStateList) {
+      if (!s) continue;
+      const sid = posInt(s.id);
+      if (!sid) continue;
+      const st = statesById(sid);
+      if (!isPlainObject(st)) return { ok: false };
+      const tr = Array.isArray(st.traits) ? st.traits : (Array.isArray(st.features) ? st.features : null);
+      if (!tr) return { ok: false };
+      for (const t of tr) {
+        if (!isPlainObject(t)) continue;
+        if (Number(t.code) !== 21) continue;
+        if (Number(traitDataIdOf(t)) !== pidx) continue;
+        const n = Number(t.value);
+        if (isFinite(n)) sum += n;
+      }
+    }
+    return { ok: true, value: sum };
+  }
 
   // --- параметры (group:'params', param0..param7) ------------------------
   const termParams = (terms && Array.isArray(terms.params)) ? terms.params : null;
@@ -322,6 +528,25 @@ function buildActorEntity(o) {
       if (plus !== undefined) extra.plus = plus;
       if (buffRate !== undefined) extra.buffRate = buffRate;
       if (val !== undefined) extra.final = val;
+      // breakdown: base (движок), equip (params экипировки), state (traits 21
+      // активных состояний), buff (buffRate — множитель), other (остаток plus
+      // от прочих traits), final. Если статики не хватает — не выдумываем.
+      if (base !== undefined) {
+        const eqB = equipParamSum(idx);
+        const stB = stateParamSum(idx);
+        if (eqB.ok && stB.ok) {
+          const bd = {
+            base: base,
+            equip: eqB.value,
+            state: stB.value,
+            buff: buffRate === undefined ? null : buffRate,
+            final: val === undefined ? null : val,
+            source: 'calculated'
+          };
+          if (plus !== undefined) bd.other = plus - eqB.value - stB.value;
+          extra.breakdown = pruneEmpty(bd);
+        }
+      }
       const entry = param('param' + idx, label, val === undefined ? null : val, 'params', extra);
       parameters.push(entry);
     }
@@ -408,8 +633,6 @@ function buildActorEntity(o) {
   if (skillsChildren.length || (insSkills && insSkills.length === 0)) children.skills = skillsChildren;
 
   // --- состояния ----------------------------------------------------------
-  const insStates = (ins && Array.isArray(ins.states)) ? ins.states : null;
-  const snapStates = (snapActor && Array.isArray(snapActor.states)) ? snapActor.states : null;
   const statesChildren = [];
   const stateIds = [];
   if (insStates !== null || snapStates) {
@@ -437,23 +660,20 @@ function buildActorEntity(o) {
   // --- экипировка (только из inspectCode — снимок её не содержит) --------
   if (ins && Array.isArray(ins.equips)) {
     const eqs = [];
-    for (const e of ins.equips) {
-      if (!e) continue;
-      const slot = intOr(e.slot, 0);
-      const equipId = posInt(e.equipId !== undefined ? e.equipId : (e.id !== undefined ? e.id : e.itemId));
-      let kind = (e.kind === 'weapon' || e.kind === 'armor') ? e.kind : '';
-      let itemData = null;
-      if (equipId > 0 && !kind) {
-        if (weaponsById(equipId)) { kind = 'weapon'; itemData = weaponsById(equipId); }
-        else if (armorsById(equipId)) { kind = 'armor'; itemData = armorsById(equipId); }
-      } else if (equipId > 0) {
-        itemData = kind === 'weapon' ? weaponsById(equipId) : armorsById(equipId);
-      }
+    for (const re of resolvedEquips) {
+      const e = re.raw;
+      const slot = re.slot;
+      const equipId = re.equipId;
+      const kind = re.kind;
+      const itemData = re.itemData;
       let slotName = str(pick(e.slotName, ''));
       if (!slotName && terms && Array.isArray(terms.equipTypes)) {
-        // В System.json equipTypes 1-базовый (index 0 — пустой), а slot
-        // в MV/MZ 0-базовый: без slotType берём slot+1 (обычный порядок).
-        const st = (e.slotType !== undefined && e.slotType !== null) ? Number(e.slotType) : (slot + 1);
+        // 0.90-фикс (P2-19): тип слота — из slotType/equipSlots движка
+        // (actor.equipSlots()), а не только эвристика slot+1 (ломается
+        // при двойном оружии и нестандартных слотах).
+        let st = (e.slotType !== undefined && e.slotType !== null) ? Number(e.slotType)
+          : (equipSlotsRaw && equipSlotsRaw[slot] !== undefined && equipSlotsRaw[slot] !== null ? Number(equipSlotsRaw[slot]) : NaN);
+        if (!isFinite(st) || st <= 0) st = (slot === 1 && staticDualWield) ? 1 : (slot + 1);
         if (terms.equipTypes[st]) slotName = String(terms.equipTypes[st]);
       }
       const itemName = str(pick(e.name, itemData && itemData.name, ''));
@@ -462,6 +682,8 @@ function buildActorEntity(o) {
         slot: slot,
         slotName: slotName,
         kind: kind,
+        slotType: (e.slotType !== undefined && e.slotType !== null) ? Number(e.slotType)
+          : (equipSlotsRaw && equipSlotsRaw[slot] !== undefined ? Number(equipSlotsRaw[slot]) : undefined),
         equipId: equipId,
         icon: iconOf(pick(e.iconIndex, itemData && itemData.iconIndex)),
         subtitle: equipId > 0 ? (slotName || kind || '') : 'пусто',
@@ -469,6 +691,46 @@ function buildActorEntity(o) {
       })));
     }
     children.equips = eqs;
+  }
+
+  // --- особенности (traits) и иммунитеты: актёр + класс + экипировка ------
+  const actorLabel = nm.originalName || ('Персонаж #' + id);
+  const classLabel = str((classData && classData.name) || className || (classId ? ('Класс #' + classId) : ''));
+  const stateNameOf = (sid) => { const st = statesById(sid); return st && st.name ? str(st.name) : ''; };
+  const traitEntries = [];
+  const immunities = [];
+  if (actorData) {
+    traitEntries.push.apply(traitEntries, traitEntriesOf(traitsOfData(actorData), 'actor', id, actorLabel));
+    immunities.push.apply(immunities, immunitiesOfTraits(traitsOfData(actorData), 'actor', id, actorLabel, stateNameOf));
+  }
+  if (classData) {
+    traitEntries.push.apply(traitEntries, traitEntriesOf(traitsOfData(classData), 'class', classId, classLabel));
+    immunities.push.apply(immunities, immunitiesOfTraits(traitsOfData(classData), 'class', classId, classLabel, stateNameOf));
+  }
+  for (const re of resolvedEquips) {
+    if (!re.equipId || !re.itemData) continue;
+    const itemLabel = str(re.itemData.name);
+    traitEntries.push.apply(traitEntries, traitEntriesOf(traitsOfData(re.itemData), 'equip', re.equipId, itemLabel));
+    immunities.push.apply(immunities, immunitiesOfTraits(traitsOfData(re.itemData), 'equip', re.equipId, itemLabel, stateNameOf));
+  }
+  if (activeStateList) {
+    for (const s of activeStateList) {
+      if (!s) continue;
+      const sid = posInt(s.id);
+      if (!sid) continue;
+      const st = statesById(sid);
+      if (!st) continue;
+      immunities.push.apply(immunities, immunitiesOfTraits(traitsOfData(st), 'state', sid, str(st.name), stateNameOf));
+    }
+  }
+  children.traits = traitEntries;
+  children.immunities = uniqByKey(immunities, (x) => [x.origin, x.originId, x.code, x.stateId].join(':'));
+  if (classId) {
+    children.class = childSummary('class', classId, Object.assign(
+      {},
+      locName(ctx, (classData && classData.name) || className, 'Класс #' + classId),
+      { classId: classId }
+    ));
   }
 
   // --- изучаемые навыки и условия уровня (calculated) ---------------------
@@ -557,6 +819,13 @@ function buildActorEntity(o) {
     { act: 'actor.recover', label: 'Полностью восстановить', argsTemplate: { id: id }, supported: true }
   ];
 
+  const originalData = actorData ? pickOriginal(actorData,
+    ['id', 'name', 'nickname', 'profile', 'description', 'classId',
+      'characterName', 'characterIndex', 'faceName', 'faceIndex', 'battlerName', 'iconIndex'], []) : {};
+  const hasLive = !!(ins || snapActor);
+  const hasBreakdown = parameters.some(p => p && p.breakdown);
+  const hasStaticTraits = !!(actorData || classData);
+
   return makeEntity({
     id: id,
     type: 'actor',
@@ -575,8 +844,21 @@ function buildActorEntity(o) {
     source: {
       static: (actorData || snapActor) ? 'game' : '',
       live: (ins || snapActor) ? 'game' : '',
-      calculated: conditions.length > 0
+      calculated: conditions.length > 0,
+      fields: {
+        name: (nameRaw !== undefined && nameRaw !== null && String(nameRaw) !== '') ? 'game' : 'unknown',
+        description: descRaw !== undefined ? 'game' : 'unknown',
+        parameters: hasLive ? 'game' : 'unknown',
+        paramBreakdown: hasBreakdown ? 'calculated' : 'unknown',
+        children: (ins || actorData || snapActor) ? 'game' : 'unknown',
+        traits: hasStaticTraits ? 'game' : (ins ? 'game' : 'unknown'),
+        immunities: hasStaticTraits ? 'game' : 'unknown',
+        currentState: hasLive ? 'game' : 'unknown',
+        conditions: 'calculated',
+        originalData: actorData ? 'game' : 'unknown'
+      }
     },
+    originalData: originalData,
     supported: true,
     warnings: warnings
   });
@@ -705,8 +987,17 @@ function buildEventEntity(o) {
     source: {
       static: 'game',
       live: isCurrent ? (live ? 'game' : '') : '',
-      calculated: false
+      calculated: false,
+      fields: {
+        name: (ev.name !== undefined && ev.name !== null && String(ev.name) !== '') ? 'game' : 'unknown',
+        parameters: 'game',
+        pages: 'game',
+        conditions: allConditions.length ? 'game' : 'unknown',
+        currentState: isCurrent ? (live ? 'game' : 'calculated') : 'unknown',
+        originalData: 'game'
+      }
     },
+    originalData: pickOriginal(ev, ['id', 'name', 'note', 'x', 'y'], []),
     supported: true,
     warnings: warnings
   });
@@ -724,6 +1015,8 @@ function reportSelfSwitches(live, eventId) {
 module.exports = {
   makeEntity, childSummary, pruneEmpty, sourceMarkers, iconOf, locName, param,
   effectText, traitText, stypeNameOf, skillSubtitle,
+  traitsOfData, traitDataIdOf, traitEntriesOf, immunitiesOfTraits, pickOriginal, uniqByKey,
+  DATA_CLASSES, normDataClass,
   buildActorEntity, buildEventEntity, reportSelfSwitches,
   isPlainObject, posInt, intOr, str
 };

@@ -28,8 +28,13 @@ if (typeof launch.uninstallTool !== 'function') {
   process.exit(2);
 }
 const r = launch.uninstallTool(gameExe, otDir, { keepRemoveBat: true });
+const nameOf = (x) => typeof x === 'string' ? x : (x && x.file ? x.file : String(x));
+const reasonOf = (x) => (x && x.reason ? ' (' + x.reason + ')' : '');
 console.log('OpenTranslator удалён из игры: ' + path.dirname(gameExe));
-console.log('Восстановлено из .otbak: ' + r.restored.length + (r.restored.length ? ' (' + r.restored.slice(0, 8).join(', ') + ')' : ''));
+console.log('Восстановлено из .otbak: ' + r.restored.length + (r.restored.length ? ' (' + r.restored.slice(0, 8).map(nameOf).join(', ') + ')' : ''));
 console.log('Удалено файлов/папок: ' + r.removed.length);
-if (r.failed.length) console.log('Не удалось (файл занят?): ' + r.failed.slice(0, 8).join(', '));
+if (r.skipped && r.skipped.length) {
+  console.log('Пропущено (файл новее бэкапа или чужой): ' + r.skipped.slice(0, 8).map(x => nameOf(x) + reasonOf(x)).join(', '));
+}
+if (r.failed.length) console.log('Не удалось (файл занят?): ' + r.failed.slice(0, 8).map(x => nameOf(x) + reasonOf(x)).join(', '));
 process.exit(r.failed.length ? 1 : 0);

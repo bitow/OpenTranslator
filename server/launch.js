@@ -16,6 +16,236 @@ const { spawn, spawnSync } = require('child_process');
 const wolfLib = require('./wolf');
 const fontsLib = require('./fonts');
 
+// ============================================================
+// 0.90: безопасные бэкапы хуков, манифест установки, откат.
+// ============================================================
+const HOOK_VERSION = '0.90';
+const HOOK_MANIFEST_FILE = 'ot_hook_manifest.json';
+const BACKUP_META_VER = 1;
+
+// Пути в манифесте/ответах — относительные с прямыми слешами.
+function normRelPath(root, p) {
+  return path.relative(root, p).split(path.sep).join('/');
+}
+function sha256Buf(buf) {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+function sha256File(p) {
+  try { return sha256Buf(fs.readFileSync(p)); } catch (e) { return null; }
+}
+function atomicWriteFile(file, data) {
+  const tmp = file + '.ot-tmp-' + process.pid + '-' + Date.now() + '-' + Math.floor(Math.random() * 1e6);
+  try {
+    fs.writeFileSync(tmp, data);
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch (e2) { /* noop */ }
+    throw e;
+  }
+}
+function manifestPathFor(gameExe) {
+  return path.join(path.dirname(String(gameExe || '')), HOOK_MANIFEST_FILE);
+}
+function readManifest(gameExe) {
+  try {
+    if (!gameExe) return null;
+    const p = manifestPathFor(gameExe);
+    if (!fs.existsSync(p)) return null;
+    const j = JSON.parse(fs.readFileSync(p, 'utf8'));
+    if (!j || typeof j !== 'object' || j.v !== 1) return null;
+    if (!Array.isArray(j.files)) j.files = [];
+    if (!Array.isArray(j.backups)) j.backups = [];
+    j.version = HOOK_VERSION;
+    return j;
+  } catch (e) { return null; }
+}
+// Публичное чтение манифеста установки хуков (ot_hook_manifest.json).
+function hookManifest(gameExe) {
+  if (!gameExe) return null;
+  return readManifest(gameExe);
+}
+function ensureManifestDoc(gameExe) {
+  let m = readManifest(gameExe);
+  if (!m) m = { v: 1, version: HOOK_VERSION, engine: null, files: [], backups: [], t: 0 };
+  m.v = 1;
+  m.version = HOOK_VERSION;
+  if (!Array.isArray(m.files)) m.files = [];
+  if (!Array.isArray(m.backups)) m.backups = [];
+  return m;
+}
+function saveManifest(gameExe, m) {
+  try {
+    if (!gameExe || !m) return false;
+    const root = path.dirname(String(gameExe));
+    if (!root || !fs.existsSync(root)) return false;
+    m.v = 1;
+    m.version = HOOK_VERSION;
+    m.t = Date.now();
+    atomicWriteFile(manifestPathFor(gameExe), JSON.stringify(m, null, 1));
+    return true;
+  } catch (e) { return false; }
+}
+function manifestSetEngine(gameExe, engine) {
+  if (!gameExe || !engine) return false;
+  try {
+    const m = ensureManifestDoc(gameExe);
+    if (m.engine !== engine) { m.engine = engine; return saveManifest(gameExe, m); }
+    return true;
+  } catch (e) { return false; }
+}
+// Добавить/обновить наш файл в манифесте (sha256 считается по факту на диске).
+function manifestAddFile(gameExe, filePath, role, engine) {
+  try {
+    if (!gameExe || !filePath) return false;
+    const root = path.dirname(String(gameExe));
+    const abs = path.isAbsolute(String(filePath)) ? String(filePath) : path.join(root, String(filePath));
+    let st = null;
+    try { st = fs.statSync(abs); } catch (e) { return false; }
+    if (!st || !st.isFile()) return false;
+    const sha = sha256File(abs);
+    if (!sha) return false;
+    const rel = normRelPath(root, abs);
+    const m = ensureManifestDoc(gameExe);
+    if (engine) m.engine = engine;
+    const ent = { path: rel, sha256: sha, role: role || 'file' };
+    const i = m.files.findIndex(f => f && String(f.path) === rel);
+    if (i >= 0) m.files[i] = ent; else m.files.push(ent);
+    return saveManifest(gameExe, m);
+  } catch (e) { return false; }
+}
+// Добавить/обновить запись о бэкапе (.otbak / .otorig / ротация).
+function manifestAddBackup(gameExe, bakPath, engine) {
+  try {
+    if (!gameExe || !bakPath) return false;
+    const root = path.dirname(String(gameExe));
+    const abs = path.isAbsolute(String(bakPath)) ? String(bakPath) : path.join(root, String(bakPath));
+    let st = null;
+    try { st = fs.statSync(abs); } catch (e) { return false; }
+    if (!st || !st.isFile()) return false;
+    const sha = sha256File(abs);
+    if (!sha) return false;
+    const rel = normRelPath(root, abs);
+    const m = ensureManifestDoc(gameExe);
+    if (engine) m.engine = engine;
+    const ent = { path: rel, sha256: sha, size: st.size };
+    const i = m.backups.findIndex(b => b && String(b.path) === rel);
+    if (i >= 0) m.backups[i] = ent; else m.backups.push(ent);
+    return saveManifest(gameExe, m);
+  } catch (e) { return false; }
+}
+function recordBackupResult(gameExe, res, engine) {
+  if (!res || !res.ok) return;
+  if (res.backup && fs.existsSync(res.backup)) manifestAddBackup(gameExe, res.backup, engine);
+  if (res.rotatedTo && fs.existsSync(res.rotatedTo)) manifestAddBackup(gameExe, res.rotatedTo, engine);
+}
+
+// Sidecar бэкапа: <file>.otbak.otmeta.json -> {v:1,size,sha256,mtime,t,op}.
+function readBackupMeta(bakPath) {
+  const mp = bakPath + '.otmeta.json';
+  if (!fs.existsSync(mp)) return { exists: false, meta: null, invalid: false };
+  try {
+    const j = JSON.parse(fs.readFileSync(mp, 'utf8'));
+    if (!j || typeof j !== 'object' || j.v !== BACKUP_META_VER ||
+        typeof j.sha256 !== 'string' || typeof j.size !== 'number') {
+      return { exists: true, meta: j && typeof j === 'object' ? j : null, invalid: true };
+    }
+    return { exists: true, meta: j, invalid: false };
+  } catch (e) { return { exists: true, meta: null, invalid: true }; }
+}
+function writeBackupMeta(bakPath, info) {
+  const meta = {
+    v: BACKUP_META_VER,
+    size: info.size,
+    sha256: info.sha256,
+    mtime: info.mtime,
+    t: info.t || Date.now(),
+    op: info.op || 'hook'
+  };
+  atomicWriteFile(bakPath + '.otmeta.json', JSON.stringify(meta, null, 1));
+  return meta;
+}
+function removeBackupMeta(bakPath) {
+  try { const mp = bakPath + '.otmeta.json'; if (fs.existsSync(mp)) fs.unlinkSync(mp); } catch (e) { /* noop */ }
+}
+function uniqueRotatedName(bakPath) {
+  const ts = new Date().toISOString().replace(/[:.]/g, '-');
+  let p = bakPath + '.' + ts;
+  for (let i = 1; fs.existsSync(p) || fs.existsSync(p + '.otmeta.json'); i++) {
+    p = bakPath + '.' + ts + '-' + i;
+  }
+  return p;
+}
+function moveBackupWithMeta(from, to) {
+  try { fs.renameSync(from, to); }
+  catch (e) {
+    fs.copyFileSync(from, to);
+    fs.unlinkSync(from);
+  }
+  const fm = from + '.otmeta.json';
+  if (fs.existsSync(fm)) {
+    try { fs.renameSync(fm, to + '.otmeta.json'); }
+    catch (e) {
+      try { fs.copyFileSync(fm, to + '.otmeta.json'); fs.unlinkSync(fm); } catch (e2) { /* noop */ }
+    }
+  }
+}
+// Создать/обновить бэкап оригинала перед изменением.
+//   rotate-primary  — старый .otbak уходит в .otbak.<ts>, новый пишется в .otbak
+//                     (index.html/mkxp.json: бэкапом остаётся актуальный оригинал);
+//   append-rotated  — первый .otbak неизменяем (P1-4), изменённый оригинал
+//                     сохраняется в .otbak.<ts> (Unity Managed DLL).
+// Если оригинал не изменился (sha256/mtime) — существующий бэкап не трогаем.
+function createHookBackup(filePath, opts) {
+  const o = opts || {};
+  const op = o.op || 'hook';
+  const mode = o.mode || 'rotate-primary';
+  try {
+    if (!fs.existsSync(filePath)) return { ok: false, reason: 'missing' };
+    const st = fs.statSync(filePath);
+    if (!st.isFile()) return { ok: false, reason: 'not-file' };
+    const buf = fs.readFileSync(filePath);
+    const sha = sha256Buf(buf);
+    const size = buf.length;
+    const mtime = st.mtimeMs;
+    const bak = filePath + '.otbak';
+    if (fs.existsSync(bak)) {
+      let bakSha = null, bakSize = null;
+      try { const b = fs.readFileSync(bak); bakSha = sha256Buf(b); bakSize = b.length; } catch (e) { /* noop */ }
+      const mi = readBackupMeta(bak);
+      const metaOk = !!(mi.exists && !mi.invalid && mi.meta);
+      const shaSame = bakSha !== null && bakSha === sha;
+      let mtimeSame = true;
+      if (metaOk && typeof mi.meta.mtime === 'number' && isFinite(mi.meta.mtime)) {
+        mtimeSame = Math.abs(mi.meta.mtime - mtime) <= 2;
+      }
+      const changed = !shaSame || !mtimeSame;
+      if (!changed) {
+        // Оригинал тот же — бэкап не трогаем; мету восстановим, если её не было.
+        if (!mi.exists && bakSha !== null) {
+          try { writeBackupMeta(bak, { size: bakSize, sha256: bakSha, mtime, t: Date.now(), op }); } catch (e) { /* noop */ }
+        }
+        return { ok: true, created: false, unchanged: true, rotated: false, rotatedTo: null, backup: bak, size: bakSize, sha256: bakSha };
+      }
+      if (mode === 'append-rotated') {
+        const rot = uniqueRotatedName(bak);
+        atomicWriteFile(rot, buf);
+        writeBackupMeta(rot, { size, sha256: sha, mtime, t: Date.now(), op });
+        return { ok: true, created: false, unchanged: false, rotated: true, rotatedTo: rot, backup: bak, size, sha256: sha, primarySha256: bakSha };
+      }
+      const rot = uniqueRotatedName(bak);
+      moveBackupWithMeta(bak, rot);
+      atomicWriteFile(bak, buf);
+      writeBackupMeta(bak, { size, sha256: sha, mtime, t: Date.now(), op });
+      return { ok: true, created: false, unchanged: false, rotated: true, rotatedTo: rot, backup: bak, size, sha256: sha };
+    }
+    atomicWriteFile(bak, buf);
+    writeBackupMeta(bak, { size, sha256: sha, mtime, t: Date.now(), op });
+    return { ok: true, created: true, unchanged: false, rotated: false, rotatedTo: null, backup: bak, size, sha256: sha };
+  } catch (e) {
+    return { ok: false, error: String(e && e.message || e) };
+  }
+}
+
 // Установить хук RPG Maker MV/MZ: скопировать hooks/mv/ot_hook.js
 // в js/ игры и добавить script-строку в index.html (бэкап .otbak).
 // Понимает обе раскладки: MV (www/...) и MZ (плоская, index.html в корне).
@@ -34,15 +264,20 @@ function installMvHook(gameExe, otDir) {
   if (!webDir) return null;
   const src = path.join(otDir, 'hooks', 'mv', 'ot_hook.js');
   if (!fs.existsSync(src)) return null;
-  fs.copyFileSync(src, path.join(webDir, 'js', 'ot_hook.js'));
+  const isMz = fs.existsSync(path.join(webDir, 'js', 'rmmz_objects.js')) ||
+               fs.existsSync(path.join(webDir, 'js', 'rmmz_core.js'));
+  const engine = isMz ? 'mz' : 'mv';
+  const hookDst = path.join(webDir, 'js', 'ot_hook.js');
+  fs.copyFileSync(src, hookDst);
   writeHookConfig(path.join(webDir, 'js'), otDir, gameExe);
   const idxPath = path.join(webDir, 'index.html');
   let html = fs.readFileSync(idxPath, 'utf8');
   if (!html.includes('ot_hook.js')) {
-    const bak = idxPath + '.otbak';
     // Тега хука нет — это чистый файл игры (в т.ч. после обновления):
-    // бэкап обновляем, иначе удаление вернуло бы старую версию.
-    fs.writeFileSync(bak, html, 'utf8');
+    // бэкап обновляем с ротацией старого (index.html.otbak.<ts>), иначе
+    // удаление вернуло бы старую версию, а прежний оригинал потерялся бы.
+    const bres = createHookBackup(idxPath, { op: 'mv-index', mode: 'rotate-primary' });
+    recordBackupResult(gameExe, bres, engine);
     const lines = html.split('\n');
     const out = [];
     const HOOK_TAG = '    <script type="text/javascript" src="js/ot_hook.js"></script>';
@@ -63,7 +298,10 @@ function installMvHook(gameExe, otDir) {
     if (!inserted) out.push('    <script type="text/javascript" src="js/ot_hook.js"></script>');
     fs.writeFileSync(idxPath, out.join('\n'), 'utf8');
   }
-  return path.join(webDir, 'js', 'ot_hook.js');
+  manifestAddFile(gameExe, hookDst, 'hook', engine);
+  manifestAddFile(gameExe, path.join(webDir, 'js', 'ot_hook_config.json'), 'config', engine);
+  manifestAddFile(gameExe, idxPath, 'modified', engine);
+  return hookDst;
 }
 
 // Хук RGSS (XP/VX/VXAce): Ruby-скрипт в _OtScripts/ + конфиг mkxp
@@ -91,10 +329,51 @@ function installRgssLauncher(gameExe, otDir) {
     const src = path.join(otDir, 'runtime', 'rgss-launcher', 'ot_rgss_launcher.exe');
     if (!fs.existsSync(src)) return false;
     const orig = gameExe + '.otorig';
-    if (!fs.existsSync(orig) && !isOtRgssLauncher(gameExe)) {
-      fs.renameSync(gameExe, orig);
-      try { fs.copyFileSync(src, gameExe); }
-      catch (e) { try { fs.renameSync(orig, gameExe); } catch (e2) { /* noop */ } return false; }
+    const curIsStub = isOtRgssLauncher(gameExe);
+    if (!curIsStub) {
+      if (!fs.existsSync(gameExe)) return false;
+      if (!fs.existsSync(orig)) {
+        const st = fs.statSync(gameExe);
+        const sha = sha256File(gameExe);
+        fs.renameSync(gameExe, orig);
+        try {
+          writeBackupMeta(orig, { size: st.size, sha256: sha, mtime: st.mtimeMs, t: Date.now(), op: 'rgss-launcher' });
+        } catch (e) { /* мета — не критична */ }
+        try { fs.copyFileSync(src, gameExe); }
+        catch (e) {
+          try { fs.renameSync(orig, gameExe); removeBackupMeta(orig); } catch (e2) { /* noop */ }
+          return false;
+        }
+      } else {
+        // .otorig уже есть: если игра обновила exe (sha не совпадает с
+        // оригиналом) — старый .otorig ротируем, новый оригинал кладём в
+        // .otorig, чтобы удаление вернуло АКТУАЛЬНУЮ версию игры.
+        const curSha = sha256File(gameExe);
+        const origSha = sha256File(orig);
+        if (curSha !== origSha) {
+          const st = fs.statSync(gameExe);
+          const rot = uniqueRotatedName(orig);
+          moveBackupWithMeta(orig, rot);
+          try { manifestAddBackup(gameExe, rot, 'rgss'); } catch (e) { /* noop */ }
+          fs.renameSync(gameExe, orig);
+          try {
+            writeBackupMeta(orig, { size: st.size, sha256: curSha, mtime: st.mtimeMs, t: Date.now(), op: 'rgss-launcher' });
+          } catch (e) { /* noop */ }
+          try { fs.copyFileSync(src, gameExe); }
+          catch (e) {
+            // откат: вернуть обновлённый exe на место, старый .otorig — из ротации.
+            try { fs.renameSync(orig, gameExe); } catch (e2) { /* noop */ }
+            try { if (fs.existsSync(rot)) moveBackupWithMeta(rot, orig); } catch (e3) { /* noop */ }
+            return false;
+          }
+        } else {
+          // Оригинал тот же — просто ставим заглушку поверх exe (байты в .otorig).
+          try { fs.copyFileSync(src, gameExe); } catch (e) { return false; }
+        }
+      }
+    } else {
+      // Заглушка уже стоит: .otorig — наш оригинал; обновляем заглушку при смене.
+      try { if (fs.existsSync(orig) && !sameFileContent(gameExe, src)) fs.copyFileSync(src, gameExe); } catch (e) { /* noop */ }
     }
     const dir = path.join(path.dirname(gameExe), '_OtScripts');
     fs.mkdirSync(dir, { recursive: true });
@@ -233,10 +512,11 @@ function installRgssHook(gameExe, otDir) {
   // заменяем список только нашим хуком.
   cfgObj.preloadScript = [HOOK_REL];
   cfgObj.postloadScript = [];
-  if (raw !== null) {
-    const bak = mkxpCfgPath + '.otbak';
+  if (raw !== null && !raw.includes('_OtScripts/ot_hook.rb')) {
     // Конфиг без нашего хука — оригинал (возможно, после обновления игры).
-    if (!fs.existsSync(bak) || !raw.includes('_OtScripts/ot_hook.rb')) fs.writeFileSync(bak, raw, 'utf8');
+    // Бэкап обновляем с ротацией старого mkxp.json.otbak.<ts>.
+    const bres = createHookBackup(mkxpCfgPath, { op: 'rgss-mkxp', mode: 'rotate-primary' });
+    recordBackupResult(gameExe, bres, 'rgss');
   }
   cfgObj.execName = 'OtGame';
   // stdlib mkxp-z (net/http и пр.) не в дефолтном load path — добавляем
@@ -281,6 +561,23 @@ function installRgssHook(gameExe, otDir) {
   // Лаунчер вместо exe: прямой запуск Game.exe → mkxp-z + хук.
   try { installRgssLauncher(gameExe, otDir); } catch (e) { /* лаунчер — опция */ }
   const cfgPath = mkxpCfgPath;
+  // 0.90: манифест установки (наши файлы и бэкапы с sha256).
+  {
+    const eng = 'rgss';
+    const otScripts = path.join(gameRoot, '_OtScripts');
+    manifestAddFile(gameExe, path.join(otScripts, 'ot_hook.rb'), 'hook', eng);
+    manifestAddFile(gameExe, path.join(otScripts, 'ot_hook_config.json'), 'config', eng);
+    manifestAddFile(gameExe, path.join(otScripts, 'ot_launch.txt'), 'config', eng);
+    manifestAddFile(gameExe, iniPath, 'created', eng);
+    const mkBak = mkxpCfgPath + '.otbak';
+    if (fs.existsSync(mkBak)) manifestAddBackup(gameExe, mkBak, eng);
+    if (fs.existsSync(mkxpCfgPath)) {
+      manifestAddFile(gameExe, mkxpCfgPath, fs.existsSync(mkBak) ? 'modified' : 'created', eng);
+    }
+    const otorig = String(gameExe) + '.otorig';
+    if (fs.existsSync(otorig)) manifestAddBackup(gameExe, otorig, eng);
+    if (isOtRgssLauncher(gameExe)) manifestAddFile(gameExe, gameExe, 'launcher', eng);
+  }
   return { config: cfgPath, gameRoot: gameRoot };
 }
 
@@ -317,10 +614,10 @@ function installNwHook(gameExe, otDir) {
   const idxPath = path.join(webDir, 'index.html');
   let html = fs.readFileSync(idxPath, 'utf8');
   if (!html.includes('ot_hook.js')) {
-    const bak = idxPath + '.otbak';
     // Тега хука нет — это чистый файл игры (в т.ч. после обновления):
-    // бэкап обновляем, иначе удаление вернуло бы старую версию.
-    fs.writeFileSync(bak, html, 'utf8');
+    // бэкап обновляем с ротацией старого index.html.otbak.<ts>.
+    const bres = createHookBackup(idxPath, { op: 'nw-index', mode: 'rotate-primary' });
+    recordBackupResult(gameExe, bres, 'nw');
     const lines = html.split('\n');
     const out = [];
     let inserted = false;
@@ -334,6 +631,9 @@ function installNwHook(gameExe, otDir) {
     if (!inserted) out.push('    <script type="text/javascript" src="ot_hook.js"></script>');
     fs.writeFileSync(idxPath, out.join('\n'), 'utf8');
   }
+  manifestAddFile(gameExe, dst, 'hook', 'nw');
+  manifestAddFile(gameExe, path.join(webDir, 'ot_hook_config.json'), 'config', 'nw');
+  manifestAddFile(gameExe, idxPath, 'modified', 'nw');
   return dst;
 }
 
@@ -392,7 +692,7 @@ function setBridgePort(p) {
   if (n > 0) runtimeBridgePort = n;
 }
 function hookRuntimeInfo(gameExe) {
-  const out = {};
+  const out = { version: HOOK_VERSION };
   try {
     const root = path.join(__dirname, '..');
     const dataDir = path.join(root, 'data');
@@ -415,16 +715,59 @@ function hookRuntimeInfo(gameExe) {
   return out;
 }
 
-function writeHookConfig(dir, otDir, gameExe) {
+// 0.90 (P1-5): вызов writeHookConfig без gameExe (например, периодическое
+// обновление хуков) не должен терять hookToken. Восстанавливаем exe из
+// прошлого ot_hook_config.json или по ближайшему .exe вверх по каталогу.
+function inferGameExeFromDir(dir) {
   try {
-    const cfg = { otDir: otDir, nodeExe: process.execPath, v: 1 };
+    let cur = path.resolve(String(dir || ''));
+    for (let i = 0; i < 6; i++) {
+      let ents = [];
+      try { ents = fs.readdirSync(cur, { withFileTypes: true }); } catch (e) { ents = []; }
+      const exes = ents.filter(e => e.isFile() && /\.exe$/i.test(e.name))
+        .map(e => e.name).sort((a, b) => a.localeCompare(b));
+      if (exes.length) {
+        const pick = exes.find(n => /^game.*\.exe$/i.test(n)) || exes[0];
+        return path.join(cur, pick);
+      }
+      const up = path.dirname(cur);
+      if (up === cur) break;
+      cur = up;
+    }
+  } catch (e) { /* noop */ }
+  return null;
+}
+
+function writeHookConfig(dir, otDir, gameExe) {
+  const out = { ok: false, version: HOOK_VERSION, file: path.join(String(dir || ''), 'ot_hook_config.json') };
+  try {
+    if (!dir) { out.error = 'no-dir'; return out; }
+    const cfgFile = path.join(dir, 'ot_hook_config.json');
+    let existing = null;
+    try { existing = JSON.parse(fs.readFileSync(cfgFile, 'utf8')); } catch (e) { existing = null; }
+    if (!existing || typeof existing !== 'object' || Array.isArray(existing)) existing = null;
+    let exe = gameExe || (existing && typeof existing.gameExe === 'string' && existing.gameExe) || inferGameExeFromDir(dir);
+    const cfg = { otDir: otDir, nodeExe: process.execPath, v: 1, version: HOOK_VERSION };
     try {
-      const rt = hookRuntimeInfo(gameExe);
+      const rt = hookRuntimeInfo(exe);
       if (rt.bridge) cfg.bridge = rt.bridge;
       if (rt.hookToken) cfg.hookToken = rt.hookToken;
-    } catch (eRt) { /* без доп-полей */ }
-    fs.writeFileSync(path.join(dir, 'ot_hook_config.json'), JSON.stringify(cfg, null, 1), 'utf8');
-  } catch (e) { /* папка read-only и т.п. */ }
+      else if (existing && typeof existing.hookToken === 'string' && existing.hookToken) cfg.hookToken = existing.hookToken;
+    } catch (eRt) {
+      if (existing && typeof existing.hookToken === 'string' && existing.hookToken) cfg.hookToken = existing.hookToken;
+    }
+    if (exe) cfg.gameExe = String(exe);
+    fs.writeFileSync(cfgFile, JSON.stringify(cfg, null, 1), 'utf8');
+    out.ok = true;
+    out.bridge = cfg.bridge || null;
+    out.hookToken = cfg.hookToken || null;
+    out.gameExe = cfg.gameExe || null;
+    out.tokenPreserved = !!(existing && existing.hookToken && existing.hookToken === cfg.hookToken);
+    return out;
+  } catch (e) {
+    out.error = String(e && e.message || e);
+    return out;
+  }
 }
 
 function installRenpyHook(gameExe, otDir) {
@@ -443,8 +786,9 @@ function installRenpyHook(gameExe, otDir) {
   writeHookConfig(path.dirname(dst), otDir, gameExe);
   const cur = fs.existsSync(dst) ? fs.readFileSync(dst, 'utf8') : null;
   const next = fs.readFileSync(src, 'utf8');
-  if (cur === next) return dst;
-  fs.writeFileSync(dst, next, 'utf8');
+  if (cur !== next) fs.writeFileSync(dst, next, 'utf8');
+  manifestAddFile(gameExe, dst, 'hook', 'renpy');
+  manifestAddFile(gameExe, path.join(gameDir, 'game', 'ot_hook_config.json'), 'config', 'renpy');
   return dst;
 }
 
@@ -537,24 +881,124 @@ function generateBat(gameExe, otDir, port) {
 
 // ============================================================
 // Удаление OpenTranslator из конкретной игры (RemoveOpenTranslator.bat):
-//   1) все файлы *.otbak в папке игры возвращаются на место оригинала
-//      (index.html, gamefont.css, mkxp.json, .pck Godot, Data Wolf и т.п.);
+//   1) *.otbak возвращаются на место только если текущий файл — наш
+//      (sha256 совпадает с манифестом/нашим файлом) либо оригинала нет;
+//      иначе skipped (newer-than-backup/foreign) — обновлённый файл игры
+//      не перетирается устаревшим бэкапом;
 //   2) удаляются наши файлы: хуки (ot_hook.*), конфиги (ot_hook_config.json),
-//      маркеры (ot_hook_ok.json/ot_hook_boot.txt/ot_hook_init.txt), шрифты
-//      (OtFont.ttf, ot_cyrillic.ttf), плагины Unity (OtHook.dll, Plugin.cs,
-//      OtAutoPlay.dll, OtMonoBoot.dll), ot-il2cpp-hook.md, melonloader_config.ini,
-//      оверлейный pak UE (OpenTranslator_1_P.pak), StartWithTool.bat и этот bat;
+//      маркеры, шрифты, плагины Unity, ot-il2cpp-hook.md, melonloader_config.ini,
+//      оверлейный pak UE, StartWithTool.bat и этот bat + манифест;
 //   3) удаляются каталоги ot-tr (перевод/маркеры), _OtScripts (если опустел);
-//   4) RGSS-лаунчер: Game.exe.otorig возвращается на место Game.exe.
-// Возвращает { restored: [...], removed: [...], failed: [...] } (пути от корня игры).
+//   4) RGSS-лаунчер: Game.exe.otorig возвращается на место Game.exe только
+//      если на месте наша заглушка (обновлённый exe игры не трогаем).
+// opts: {dryRun, keepRemoveBat}. Возвращает
+//   {restored:[{file,size,sha256,verified}], removed:[...], skipped:[{file,reason}],
+//    failed:[{file,reason}], dryRun, ok}.
 // ============================================================
-function uninstallTool(gameExe, otDir, opts) {
-  const out = { restored: [], removed: [], failed: [] };
-  const gameRoot = path.dirname(String(gameExe || ''));
-  if (!gameExe || !fs.existsSync(gameRoot)) return out;
-  const rel = (p) => path.relative(gameRoot, p);
+function verifyBackupForRestore(bakPath, manifestBackup) {
+  try {
+    if (!fs.existsSync(bakPath)) return { ok: false, reason: 'missing' };
+    const st = fs.statSync(bakPath);
+    if (!st.isFile()) return { ok: false, reason: 'not-file' };
+    if (st.size === 0) return { ok: false, reason: 'empty' };
+    const buf = fs.readFileSync(bakPath);
+    const sha = sha256Buf(buf);
+    const mi = readBackupMeta(bakPath);
+    if (mi.invalid) return { ok: false, reason: 'meta-corrupt' };
+    if (mi.meta) {
+      if (Number(mi.meta.size) !== buf.length || String(mi.meta.sha256) !== sha) {
+        return { ok: false, reason: 'meta-mismatch' };
+      }
+    } else if (manifestBackup && manifestBackup.sha256) {
+      if (Number(manifestBackup.size) !== buf.length || String(manifestBackup.sha256) !== sha) {
+        return { ok: false, reason: 'manifest-mismatch' };
+      }
+    }
+    return { ok: true, size: buf.length, sha256: sha, buf: buf };
+  } catch (e) { return { ok: false, reason: 'read-error' }; }
+}
 
-  // 1) .otbak → оригинал.
+// Атомарная запись оригинала из бэкапа + контрольное перечитывание sha256.
+// При расхождении возвращает прежний файл (наш) как был.
+function restoreOriginalSafely(orig, buf, expectedSha) {
+  let prev = null;
+  const existed = fs.existsSync(orig);
+  if (existed) {
+    try { prev = fs.readFileSync(orig); } catch (e) { return { ok: false, error: 'read-current' }; }
+  }
+  const dir = path.dirname(orig);
+  const tmp = path.join(dir, '.' + path.basename(orig) + '.otrestore-' + process.pid + '-' + Date.now() + '-' + Math.floor(Math.random() * 1e6) + '.tmp');
+  try {
+    fs.writeFileSync(tmp, buf);
+    try { fs.renameSync(tmp, orig); }
+    catch (e) {
+      try { fs.unlinkSync(orig); fs.renameSync(tmp, orig); }
+      catch (e2) {
+        try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch (e3) { /* noop */ }
+        // Если успели удалить текущий файл, но переименовать не вышло —
+        // возвращаем прежнее содержимое (наш файл) обратно.
+        if (existed && prev !== null) {
+          try {
+            if (!fs.existsSync(orig)) fs.writeFileSync(orig, prev);
+          } catch (e4) { /* best-effort */ }
+        }
+        return { ok: false, error: 'rename' };
+      }
+    }
+    const actual = fs.readFileSync(orig);
+    const sha = sha256Buf(actual);
+    if (sha !== expectedSha || actual.length !== buf.length) {
+      try {
+        if (existed && prev !== null) {
+          const rb = tmp + '.rb';
+          fs.writeFileSync(rb, prev);
+          fs.renameSync(rb, orig);
+        } else if (!existed) {
+          fs.unlinkSync(orig);
+        }
+      } catch (e) { /* best-effort откат */ }
+      return { ok: false, error: 'verify-failed' };
+    }
+    return { ok: true, size: actual.length, sha256: sha };
+  } catch (e) {
+    try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch (e2) { /* noop */ }
+    return { ok: false, error: String(e && e.message || e) };
+  }
+}
+
+function uninstallTool(gameExe, otDir, opts) {
+  const o = opts || {};
+  const dryRun = !!o.dryRun;
+  const out = { restored: [], removed: [], skipped: [], failed: [] };
+  const gameRoot = path.dirname(String(gameExe || ''));
+  if (!gameExe || !fs.existsSync(gameRoot)) {
+    out.ok = false; out.dryRun = dryRun; return out;
+  }
+  const rel = (p) => normRelPath(gameRoot, p);
+  const pushFailed = (p, reason) => out.failed.push({
+    file: typeof p === 'string' ? p : rel(p),
+    reason: reason || 'error'
+  });
+
+  const manifest = readManifest(gameExe);
+  const manifestFiles = new Map();
+  const manifestBackups = new Map();
+  const manifestOwned = new Map();
+  const OWNED_ROLES = new Set(['hook', 'config', 'created', 'font', 'proxy', 'ue4ss-proxy', 'ue4ss-mod', 'mod']);
+  if (manifest) {
+    for (const f of manifest.files || []) {
+      if (!f || !f.path) continue;
+      const rp = String(f.path);
+      manifestFiles.set(rp, String(f.sha256 || ''));
+      if (OWNED_ROLES.has(String(f.role || ''))) manifestOwned.set(rp, String(f.sha256 || ''));
+    }
+    for (const b of manifest.backups || []) {
+      if (b && b.path) manifestBackups.set(String(b.path), b);
+    }
+  }
+  const manifestT = (manifest && Number(manifest.t)) || 0;
+
+  // 1) .otbak → оригинал (с проверкой принадлежности файла и целостности бэкапа).
   const restoreBaks = (dir, depth) => {
     if (depth > 6) return;
     let ents = [];
@@ -563,28 +1007,80 @@ function uninstallTool(gameExe, otDir, opts) {
       const full = path.join(dir, e.name);
       if (e.isDirectory()) { restoreBaks(full, depth + 1); continue; }
       if (!/\.otbak$/i.test(e.name)) continue;
+      const orig = full.slice(0, -6);
+      const relO = rel(orig);
+      const relB = rel(full);
       try {
-        const orig = full.slice(0, -6);
-        // Игру обновили поверх: в index.html уже нет нашего тега — он свежее
-        // бэкапа, старую копию просто убираем.
-        if (/^index\.html$/i.test(path.basename(orig)) && fs.existsSync(orig) &&
-            !fs.readFileSync(orig, 'utf8').includes('ot_hook.js')) {
-          fs.unlinkSync(full);
+        const integ = verifyBackupForRestore(full, manifestBackups.get(relB));
+        if (!integ.ok) {
+          // Повреждённый/пустой бэкап не затирает текущий файл и не удаляется.
+          pushFailed(relO, 'corrupt-backup:' + integ.reason);
           continue;
         }
-        // То же для mkxp.json (RGSS): конфиг игры обновился — нашего хука в нём
-        // уже нет, и старый бэкап новее не станет.
-        if (/^mkxp\.json$/i.test(path.basename(orig)) && fs.existsSync(orig) &&
-            !fs.readFileSync(orig, 'utf8').includes('_OtScripts/ot_hook.rb')) {
-          fs.unlinkSync(full);
+        const origExists = fs.existsSync(orig);
+        let curBuf = null, curStat = null, curSha = null;
+        if (origExists) {
+          try {
+            curStat = fs.statSync(orig);
+            curBuf = fs.readFileSync(orig);
+            curSha = sha256Buf(curBuf);
+          } catch (e) { curStat = null; }
+        }
+        let markerFile = false;
+        const base = path.basename(orig).toLowerCase();
+        if (origExists && curStat) {
+          const mSha = manifestFiles.get(relO);
+          let ours = false;
+          if (mSha && curSha === mSha) ours = true;
+          try {
+            if (base === 'index.html') {
+              markerFile = curBuf.toString('utf8').includes('ot_hook.js');
+              if (markerFile) ours = true;
+            } else if (base === 'mkxp.json') {
+              markerFile = curBuf.toString('utf8').includes('_OtScripts/ot_hook.rb');
+              if (markerFile) ours = true;
+            }
+          } catch (e) { /* бинарный/нечитаемый — не наш маркер */ }
+          // 0.89-совместимость: наша подмена Managed/MonoMod.Utils.dll
+          // (можно опознать по core-файлу из otDir) — восстанавливаем.
+          if (!ours && base === 'monomod.utils.dll') {
+            try {
+              const corePath = path.join(otDir || path.join(__dirname, '..'), 'hooks', 'unity', 'bepinex', 'core', 'MonoMod.Utils.dll');
+              if (sameFileContent(orig, corePath)) ours = true;
+            } catch (e) { /* noop */ }
+          }
+          if (!ours && curSha === integ.sha256) ours = true; // файл не менялся с бэкапа
+          if (!ours) {
+            let reason = 'foreign';
+            if (mSha) reason = 'newer-than-backup';
+            else {
+              const mi = readBackupMeta(full);
+              const ref = manifestT || (mi.meta && Number(mi.meta.t)) || 0;
+              let bakM = 0;
+              try { bakM = fs.statSync(full).mtimeMs; } catch (e) { bakM = 0; }
+              if ((ref && curStat.mtimeMs >= ref) || (bakM && curStat.mtimeMs > bakM)) reason = 'newer-than-backup';
+            }
+            out.skipped.push({ file: relO, reason: reason });
+            // 0.89-совместимость: у игры без манифеста обновлённый чистый
+            // index.html/mkxp.json — устаревший .otbak убираем, оригинал не трогаем.
+            if (!manifest && ((base === 'index.html' && !markerFile) || (base === 'mkxp.json' && !markerFile))) {
+              if (!dryRun) {
+                try { fs.unlinkSync(full); removeBackupMeta(full); } catch (e) { /* noop */ }
+              }
+            }
+            continue;
+          }
+        }
+        if (dryRun) {
+          out.restored.push({ file: relO, size: integ.size, sha256: integ.sha256, verified: false });
           continue;
         }
-        // Оригинала может не быть (0Harmony.dll мы переименовываем в .otbak):
-        // copyFile создаст его заново, и только после этого бэкап удаляется.
-        fs.copyFileSync(full, orig);
-        fs.unlinkSync(full);
-        out.restored.push(rel(orig));
-      } catch (err) { out.failed.push(rel(full)); }
+        const wr = restoreOriginalSafely(orig, integ.buf, integ.sha256);
+        if (!wr.ok) { pushFailed(relO, wr.error || 'restore-failed'); continue; }
+        try { fs.unlinkSync(full); } catch (e) { /* бэкап останется — не критично */ }
+        removeBackupMeta(full);
+        out.restored.push({ file: relO, size: wr.size, sha256: wr.sha256, verified: true });
+      } catch (err) { pushFailed(relO, 'error'); }
     }
   };
   restoreBaks(gameRoot, 0);
@@ -598,7 +1094,8 @@ function uninstallTool(gameExe, otDir, opts) {
     'ot_font.ttf.otsrc', 'ot_cyrillic.ttf.otsrc',
     'othook.dll', 'otautoplay.dll', 'plugin.cs', 'otmonoboot.dll',
     'ot-il2cpp-hook.md', 'melonloader_config.ini', 'ot_cyrillic.ttf',
-    'opentranslator_1_p.pak', 'startwithtool.bat', 'removeopentranslator.bat', 'otgame.ini'
+    'opentranslator_1_p.pak', 'startwithtool.bat', 'removeopentranslator.bat', 'otgame.ini',
+    'ot_hook_manifest.json'
   ]);
   const sweep = (dir, depth) => {
     if (depth > 5) return;
@@ -608,8 +1105,11 @@ function uninstallTool(gameExe, otDir, opts) {
       const full = path.join(dir, e.name);
       if (e.isDirectory()) {
         if (depth < 4 && e.name.toLowerCase() === 'ot-tr') {
-          try { fs.rmSync(full, { recursive: true, force: true }); out.removed.push(rel(full) + '/'); }
-          catch (err) { out.failed.push(rel(full)); }
+          if (dryRun) { out.removed.push(rel(full) + '/'); }
+          else {
+            try { fs.rmSync(full, { recursive: true, force: true }); out.removed.push(rel(full) + '/'); }
+            catch (err) { pushFailed(full, 'rm-dir'); }
+          }
           continue;
         }
         sweep(full, depth + 1);
@@ -617,59 +1117,115 @@ function uninstallTool(gameExe, otDir, opts) {
       }
       const low = e.name.toLowerCase();
       // bat удаления не трогаем, пока он выполняется: cmd читает его с диска.
-      if (opts && opts.keepRemoveBat && low === 'removeopentranslator.bat') continue;
+      if (o.keepRemoveBat && low === 'removeopentranslator.bat') continue;
       // Plugin.cs — распространённое имя: удаляем только наш файл.
       if (low === 'plugin.cs') {
         try { if (!fs.readFileSync(full, 'utf8').includes('OtHook')) continue; } catch (err) { continue; }
       }
-      if (NAMES.has(low)) {
-        try { fs.unlinkSync(full); out.removed.push(rel(full)); }
-        catch (err) { out.failed.push(rel(full)); }
+      const relF = rel(full);
+      let remove = NAMES.has(low);
+      if (!remove && manifestOwned.has(relF)) {
+        try {
+          if (sha256Buf(fs.readFileSync(full)) === manifestOwned.get(relF)) remove = true;
+        } catch (err) { /* не прочитался — не трогаем */ }
+      }
+      if (remove) {
+        if (dryRun) { out.removed.push(relF); }
+        else {
+          try { fs.unlinkSync(full); out.removed.push(relF); }
+          catch (err) { pushFailed(relF, 'unlink'); }
+        }
       }
     }
     // _OtScripts (RGSS) и Fonts (наши шрифты): удаляем каталог, если после чистки он пуст.
     const bname = path.basename(dir).toLowerCase();
-    if (bname === '_otscripts' || bname === 'fonts') {
+    if (!dryRun && (bname === '_otscripts' || bname === 'fonts')) {
       try { if (fs.readdirSync(dir).length === 0) { fs.rmdirSync(dir); out.removed.push(rel(dir) + '/'); } } catch (e) { /* noop */ }
     }
   };
   sweep(gameRoot, 0);
 
-  // 3) RGSS: вернуть оригинальный exe вместо лаунчера-заглушки.
+  // 3) RGSS: вернуть оригинальный exe вместо лаунчера-заглушки (только если
+  //    на месте наша заглушка; обновлённый игрой exe не перетираем).
   try {
     const orig = String(gameExe) + '.otorig';
     if (fs.existsSync(orig)) {
-      try { fs.unlinkSync(gameExe); } catch (e) { /* запущена игра — файл занят */ }
-      fs.renameSync(orig, gameExe);
-      out.restored.push(path.basename(gameExe));
+      const curExists = fs.existsSync(gameExe);
+      const curIsStub = curExists && isOtRgssLauncher(gameExe);
+      const relExe = rel(gameExe);
+      if (curExists && !curIsStub) {
+        // exe игры обновился (или подменён) — старый .otorig не наш файл.
+        let reason = 'foreign';
+        try {
+          const st = fs.statSync(gameExe);
+          let bakM = 0;
+          try { bakM = fs.statSync(orig).mtimeMs; } catch (e) { bakM = 0; }
+          if ((manifestT && st.mtimeMs >= manifestT) || (bakM && st.mtimeMs > bakM)) reason = 'newer-than-backup';
+        } catch (e) { /* noop */ }
+        out.skipped.push({ file: relExe, reason: reason });
+      } else {
+        const relO = rel(orig);
+        const integ = verifyBackupForRestore(orig, manifestBackups.get(relO));
+        if (!integ.ok) {
+          pushFailed(relExe, 'corrupt-otorig:' + integ.reason);
+        } else if (dryRun) {
+          out.restored.push({ file: relExe, size: integ.size, sha256: integ.sha256, verified: false });
+        } else {
+          const wr = restoreOriginalSafely(String(gameExe), integ.buf, integ.sha256);
+          if (!wr.ok) pushFailed(relExe, wr.error || 'restore-failed');
+          else {
+            try { fs.unlinkSync(orig); } catch (e) { /* noop */ }
+            removeBackupMeta(orig);
+            out.restored.push({ file: relExe, size: wr.size, sha256: wr.sha256, verified: true });
+          }
+        }
+      }
     }
-  } catch (e2) { out.failed.push(path.basename(String(gameExe)) + '.otorig'); }
+  } catch (e2) { pushFailed(path.basename(String(gameExe)) + '.otorig', 'error'); }
 
   // 4) mkxp.json, созданный нами с нуля (без бэкапа), ссылается на удалённый хук.
   try {
     const cfg = path.join(gameRoot, 'mkxp.json');
     if (fs.existsSync(cfg) && fs.readFileSync(cfg, 'utf8').includes('_OtScripts/ot_hook.rb')) {
-      fs.unlinkSync(cfg); out.removed.push('mkxp.json');
+      if (dryRun) out.removed.push('mkxp.json');
+      else { fs.unlinkSync(cfg); out.removed.push('mkxp.json'); }
     }
-  } catch (e) { out.failed.push('mkxp.json'); }
+  } catch (e) { pushFailed('mkxp.json', 'error'); }
 
   // 5) наши загрузчики (BepInEx / MelonLoader / UE4SS).
-  try { removeLoaders(gameRoot, otDir || path.join(__dirname, '..'), out); }
-  catch (e) { out.failed.push('mod loader'); }
+  try { removeLoaders(gameRoot, otDir || path.join(__dirname, '..'), out, dryRun); }
+  catch (e) { pushFailed('mod loader', 'error'); }
+
+  out.ok = out.failed.length === 0;
+  out.dryRun = dryRun;
   return out;
+}
+
+// removeHooks — безопасное удаление хуков/откат бэкапов (контракт 0.90);
+// поддерживает dryRun (план без изменений на диске).
+function removeHooks(gameExe, otDir, opts) {
+  return uninstallTool(gameExe, otDir, opts || {});
 }
 
 // Убирает загрузчик модов, только если это наша копия (прокси-DLL побайтно
 // совпадает) и пользователь не держит в нём чужие плагины.
-function removeLoaders(gameRoot, otDir, out) {
-  const rel = (p) => path.relative(gameRoot, p) || path.basename(p);
+function removeLoaders(gameRoot, otDir, out, dryRun) {
+  const rel = (p) => normRelPath(gameRoot, p) || path.basename(p);
+  const pushFail = (p, reason) => out.failed.push({
+    file: typeof p === 'string' ? p : rel(p),
+    reason: reason || 'error'
+  });
   const list = (d) => { try { return fs.readdirSync(d); } catch (e) { return []; } };
   const rm = (p) => {
     if (!fs.existsSync(p)) return;
+    if (dryRun) { out.removed.push(rel(p)); return; }
     try { fs.rmSync(p, { recursive: true, force: true }); out.removed.push(rel(p)); }
-    catch (e) { out.failed.push(rel(p)); }
+    catch (e) { pushFail(p, 'rm'); }
   };
-  const rmIfEmpty = (d) => { try { fs.rmdirSync(d); } catch (e) { /* не пуст / нет */ } };
+  const rmIfEmpty = (d) => {
+    if (dryRun) return;
+    try { fs.rmdirSync(d); } catch (e) { /* не пуст / нет */ }
+  };
   const hasDll = (d) => list(d).some(f => /\.dll$/i.test(f));
   const hooks = path.join(otDir, 'hooks');
   const unityDir = path.join(hooks, 'unity');
@@ -725,6 +1281,88 @@ function removeLoaders(gameRoot, otDir, out) {
 // : OT_MAPPER=1 — env-флаг маппера контроллеров/клавиш;
 // скелеты Ren'Py/RGSS-хуков по нему включают загрузку таблицы привязок
 // с моста (MV-хук слушает keydown всегда — таблица сама по себе фильтр).
+// 0.90: манифест установки при запуске (launchGame) — если его ещё нет,
+// собираем по фактически установленным файлам/бэкапам (старые установки 0.89,
+// ручная установка хуков). installAllHooks/инсталлеры пишут манифест сами.
+function ensureManifestOnLaunch(gameExe) {
+  try {
+    if (!gameExe) return null;
+    const root = path.dirname(String(gameExe));
+    if (!fs.existsSync(root)) return null;
+    const m0 = readManifest(gameExe);
+    if (m0) return m0;
+    let engine = null;
+    const add = (abs, role, eng) => {
+      try {
+        if (!fs.existsSync(abs)) return false;
+        if (eng) engine = eng;
+        return manifestAddFile(gameExe, abs, role, eng);
+      } catch (e) { return false; }
+    };
+    const tryMv = (web) => {
+      const isMv = fs.existsSync(path.join(web, 'js', 'rpg_objects.js')) ||
+        fs.existsSync(path.join(web, 'js', 'rmmz_objects.js')) || fs.existsSync(path.join(web, 'js', 'rmmz_core.js'));
+      if (!isMv || !fs.existsSync(path.join(web, 'index.html'))) return false;
+      const eng = (fs.existsSync(path.join(web, 'js', 'rmmz_objects.js')) || fs.existsSync(path.join(web, 'js', 'rmmz_core.js'))) ? 'mz' : 'mv';
+      add(path.join(web, 'js', 'ot_hook.js'), 'hook', eng);
+      add(path.join(web, 'js', 'ot_hook_config.json'), 'config', eng);
+      add(path.join(web, 'index.html'), 'modified', eng);
+      return true;
+    };
+    let found = tryMv(path.join(root, 'www')) || tryMv(root);
+    if (!found) {
+      if (fs.existsSync(path.join(root, 'game', 'ot_hook.rpy'))) {
+        add(path.join(root, 'game', 'ot_hook.rpy'), 'hook', 'renpy');
+        add(path.join(root, 'game', 'ot_hook_config.json'), 'config', 'renpy');
+        found = true;
+      } else if (fs.existsSync(path.join(root, '_OtScripts', 'ot_hook.rb'))) {
+        add(path.join(root, '_OtScripts', 'ot_hook.rb'), 'hook', 'rgss');
+        add(path.join(root, '_OtScripts', 'ot_hook_config.json'), 'config', 'rgss');
+        add(path.join(root, 'OtGame.ini'), 'created', 'rgss');
+        add(path.join(root, 'mkxp.json'), 'modified', 'rgss');
+        found = true;
+      } else if (fs.existsSync(path.join(root, 'ot_hook.js'))) {
+        add(path.join(root, 'ot_hook.js'), 'hook', 'nw');
+        add(path.join(root, 'ot_hook_config.json'), 'config', 'nw');
+        add(path.join(root, 'index.html'), 'modified', 'nw');
+        found = true;
+      } else if (fs.existsSync(path.join(root, 'BepInEx', 'plugins', 'Plugin.cs'))) {
+        add(path.join(root, 'BepInEx', 'plugins', 'Plugin.cs'), 'hook', 'unity');
+        add(path.join(root, 'BepInEx', 'plugins', 'OtHook.dll'), 'hook', 'unity');
+        found = true;
+      } else if (fs.existsSync(path.join(root, 'Mods', 'OtHook.dll')) ||
+                 fs.existsSync(path.join(root, 'melonloader_config.ini'))) {
+        add(path.join(root, 'Mods', 'OtHook.dll'), 'hook', 'il2cpp');
+        add(path.join(root, 'melonloader_config.ini'), 'config', 'il2cpp');
+        found = true;
+      } else if (fs.existsSync(path.join(root, 'ot-tr', 'wolf', 'ot_wolf.json'))) {
+        add(path.join(root, 'ot-tr', 'wolf', 'ot_wolf.json'), 'config', 'wolf');
+        found = true;
+      }
+    }
+    // Бэкапы (.otbak/.otorig) — в манифест (если найдены).
+    const walkBak = (dir, depth) => {
+      if (depth > 4) return;
+      let ents = [];
+      try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return; }
+      for (const e of ents) {
+        const full = path.join(dir, e.name);
+        if (e.isDirectory()) {
+          if (e.name.toLowerCase() === 'ot-tr' || e.name.toLowerCase() === 'data') continue;
+          walkBak(full, depth + 1);
+          continue;
+        }
+        if (/\.(otbak|otorig)$/i.test(e.name)) {
+          manifestAddBackup(gameExe, full, engine);
+          found = true;
+        }
+      }
+    };
+    walkBak(root, 0);
+    return found ? readManifest(gameExe) : null;
+  } catch (e) { return null; }
+}
+
 function launchGame(exe, args, cwdOpt, gameExeOverride, extraEnv) {
   // UE5: рантайм-перевод через UE4SS. Ставим вендор-дерево
   // (dwmapi.dll + ue4ss/ + Lua-мод OtHook) в каталог shipping-exe и
@@ -761,6 +1399,9 @@ function launchGame(exe, args, cwdOpt, gameExeOverride, extraEnv) {
       ];
     }
   } catch (e) { /* не NW — без флагов */ }
+  // 0.90: манифест установки хуков (для отката/статуса) — пишем/дополняем
+  // после всех установок (включая UE4SS/шрифты) перед стартом процесса.
+  try { ensureManifestOnLaunch(gameExeOverride || exe); } catch (e) { /* не критично */ }
   const child = spawn(exe, parseArgs(args).concat(nwLiveArgs), {
     cwd: cwdOpt || path.dirname(exe),
     // detached:false — на Windows не-detached потомок не убивается с родителем,
@@ -958,6 +1599,8 @@ function installKrkrHook(gameExe, otDir) {
   if (!isXp3 && !isLoose) return null;
   let hooks = [];
   try { hooks = require('./scn').writeKrkrHooks(gameRoot); } catch (e) { hooks = []; }
+  for (const hp of hooks || []) manifestAddFile(gameExe, hp, 'hook', 'krkr');
+  if (hooks && hooks.length) manifestSetEngine(gameExe, 'krkr');
   return { gameRoot: gameRoot, via: isXp3 ? 'xp3' : 'loose', hooks: hooks };
 }
 
@@ -965,20 +1608,146 @@ function installKrkrHook(gameExe, otDir) {
 // MV/MZ → Ren'Py → NW.js; RGSS — отдельно, через mkxp-z).
 // Возвращает {mv, renpy, nw, rgss, rgssGameRoot, krkr} — что установилось.
 function installAllHooks(gameExe, otDir) {
+  // 0.90: возвращаем {installed, skipped, errors[]} (ошибки установки больше
+  // не проглатываются) + легаси-поля {mv, renpy, nw, rgss, rgssGameRoot, ...}
+  // для существующих вызывающих (batch/index).
   const info = { mv: null, renpy: null, nw: null, rgss: null, rgssGameRoot: null, krkr: null,
-    unity: null, il2cpp: null, wolf: null };
-  try { info.mv = installMvHook(gameExe, otDir); } catch (e) { /* не MV/MZ */ }
-  if (!info.mv) { try { info.renpy = installRenpyHook(gameExe, otDir); } catch (e) { /* не renpy */ } }
-  if (!info.mv && !info.renpy) { try { info.nw = installNwHook(gameExe, otDir); } catch (e) { /* не nw */ } }
-  try {
-    const rgss = installRgssHook(gameExe, otDir);
-    if (rgss) { info.rgss = rgss.config; info.rgssGameRoot = rgss.gameRoot; }
-  } catch (e) { /* не RGSS */ }
-  try { info.krkr = installKrkrHook(gameExe, otDir); } catch (e) { /* не krkr */ }
+    unity: null, il2cpp: null, wolf: null, ue4ss: null, godot: null };
+  const installed = [];
+  const skipped = [];
+  const errors = [];
+  const errMsg = (e) => String(e && e.message || e);
+  const skip = (hook, reason) => skipped.push({ hook: hook, reason: reason });
+  const step = (hook, fn, assign) => {
+    try {
+      const r = fn();
+      if (r) {
+        if (assign) assign(r);
+        installed.push(hook);
+        return r;
+      }
+      skip(hook, 'not-detected');
+      return null;
+    } catch (e) {
+      errors.push({ hook: hook, error: errMsg(e) });
+      return null;
+    }
+  };
+
+  const mv = step('mv', () => installMvHook(gameExe, otDir), (r) => { info.mv = r; });
+  if (!mv) {
+    const renpy = step('renpy', () => installRenpyHook(gameExe, otDir), (r) => { info.renpy = r; });
+    if (!renpy) {
+      step('nw', () => installNwHook(gameExe, otDir), (r) => { info.nw = r; });
+    } else {
+      skip('nw', 'superseded');
+    }
+  } else {
+    skip('renpy', 'superseded');
+    skip('nw', 'superseded');
+  }
+  step('rgss', () => installRgssHook(gameExe, otDir), (r) => {
+    info.rgss = r.config;
+    info.rgssGameRoot = r.gameRoot;
+  });
+  step('krkr', () => installKrkrHook(gameExe, otDir), (r) => { info.krkr = r; });
   // Те же движки, что и при обычном запуске: пакетный режим их пропускал.
-  try { info.unity = installUnityHook(gameExe, otDir); } catch (e) { /* не unity mono */ }
-  try { info.il2cpp = installIl2CppHook(gameExe, otDir); } catch (e) { /* не unity il2cpp */ }
-  try { info.wolf = installWolfHook(gameExe, otDir); } catch (e) { /* не wolf */ }
+  step('unity', () => installUnityHook(gameExe, otDir), (r) => { info.unity = r; });
+  step('il2cpp', () => installIl2CppHook(gameExe, otDir), (r) => { info.il2cpp = r; });
+  step('wolf', () => wolfLib.installWolfHook(gameExe, otDir), (r) => {
+    info.wolf = r;
+    try {
+      if (r && r.workspace) manifestAddFile(gameExe, path.join(r.workspace, 'ot_wolf.json'), 'config', 'wolf');
+      // Бэкапы Data.wolf / Data/*.wolf (если уже созданы data-level швом) —
+      // в манифест, чтобы откат проверял их целостность и не перетёр обновлённые.
+      const root = path.dirname(gameExe);
+      for (const d of [root, path.join(root, 'Data')]) {
+        let ents = [];
+        try { ents = fs.readdirSync(d); } catch (e) { ents = []; }
+        for (const f of ents) {
+          if (/^Data\.wolf\.otbak$/i.test(f) || /\.wolf\.otbak$/i.test(f)) {
+            try { manifestAddBackup(gameExe, path.join(d, f), 'wolf'); } catch (e) { /* noop */ }
+          }
+        }
+      }
+    } catch (e) { /* noop */ }
+  });
+
+  // UE4SS: ставим только если игра реально UE и вендор-дерево на месте
+  // (иначе — явный skipped с причиной, чтобы не ставить лишние файлы).
+  try {
+    const ue = require('./ue');
+    const ue4 = require('./ue4ss');
+    const detUe = ue.detectUnreal(gameExe);
+    if (!detUe) {
+      skip('ue4ss', 'not-ue');
+    } else {
+      const vendor = path.join(otDir, 'hooks', 'ue', 'ue4ss');
+      if (!fs.existsSync(path.join(vendor, 'dwmapi.dll')) || !fs.existsSync(path.join(vendor, 'ue4ss'))) {
+        skip('ue4ss', 'vendor-missing');
+      } else {
+        const r = ue4.installUe4ssHook(gameExe, vendor);
+        if (!r) skip('ue4ss', 'shipping-dir-missing');
+        else {
+          info.ue4ss = r;
+          installed.push('ue4ss');
+          try {
+            manifestAddFile(gameExe, path.join(r.shippingDir, 'dwmapi.dll'), 'ue4ss-proxy', 'ue');
+            manifestAddFile(gameExe, path.join(r.shippingDir, 'ue4ss', 'Mods', 'OtHook', 'Scripts', 'main.lua'), 'ue4ss-mod', 'ue');
+          } catch (e) { /* noop */ }
+        }
+      }
+    }
+  } catch (e) { errors.push({ hook: 'ue4ss', error: errMsg(e) }); }
+
+  // Godot seam B (in-place правка .pck): только если есть маркер сборки
+  // ot-tr/inplace.json — applyInplace сам ничего не делает без него.
+  try {
+    const godot = require('./godot');
+    const detGodot = godot.detectGodotGame(path.dirname(gameExe));
+    if (!detGodot || !detGodot.isGodot) {
+      skip('godot', 'not-godot');
+    } else {
+      const seam = require('./godotseam');
+      const applied = seam.applyInplace(gameExe);
+      if (!applied) skip('godot', 'no-inplace-marker');
+      else {
+        info.godot = true;
+        installed.push('godot');
+        try {
+          let pck = null;
+          try { pck = godot.findGamePck(path.dirname(gameExe), path.basename(gameExe)); } catch (e) { pck = null; }
+          if (pck && fs.existsSync(pck)) {
+            manifestAddFile(gameExe, pck, 'modified', 'godot');
+            if (fs.existsSync(pck + '.otbak')) manifestAddBackup(gameExe, pck + '.otbak', 'godot');
+          }
+        } catch (e) { /* noop */ }
+      }
+    }
+  } catch (e) { errors.push({ hook: 'godot', error: errMsg(e) }); }
+
+  // Явный engine в манифесте (если ещё не выставлен инсталлером).
+  try {
+    const curM = readManifest(gameExe);
+    if (installed.length && (!curM || !curM.engine)) {
+      let eng = null;
+      if (info.mv) eng = 'mv';
+      else if (info.renpy) eng = 'renpy';
+      else if (info.nw) eng = 'nw';
+      else if (info.rgss) eng = 'rgss';
+      else if (info.krkr) eng = 'krkr';
+      else if (info.unity) eng = 'unity';
+      else if (info.il2cpp) eng = 'il2cpp';
+      else if (info.wolf) eng = 'wolf';
+      else if (info.ue4ss) eng = 'ue';
+      else if (info.godot) eng = 'godot';
+      if (eng) manifestSetEngine(gameExe, eng);
+    }
+  } catch (e) { /* noop */ }
+
+  info.installed = installed;
+  info.skipped = skipped;
+  info.errors = errors;
   return info;
 }
 
@@ -1199,9 +1968,12 @@ function installUnityHook(gameExe, otDir) {
         const curVer = readDottedVersion(cur);
         const coreVer = readDottedVersion(core);
         if (!curVer || (coreVer && cmpVer(curVer, coreVer) < 0)) {
-          const bak = mmDst + '.otbak';
-          if (!fs.existsSync(bak)) fs.copyFileSync(mmDst, bak);
+          // 0.90: бэкап с метаданными; если оригинал изменился с прошлого
+          // бэкапа — ротация в .otbak.<ts> (первый .otbak неприкосновенен).
+          const bres = createHookBackup(mmDst, { op: 'unity-monomod-utils', mode: 'append-rotated' });
+          recordBackupResult(gameExe, bres, 'unity');
           fs.copyFileSync(mmSrc, mmDst);
+          manifestAddFile(gameExe, mmDst, 'modified', 'unity');
           managedFixed = true;
           legacyBundle = true;
         }
@@ -1212,12 +1984,45 @@ function installUnityHook(gameExe, otDir) {
       if (legacyBundle) {
         // Легаси Harmony/MonoMod репака (0Harmony 1.x, RuntimeDetour 19.x)
         // — в бэкап, из Managed убрать (иначе HarmonyInteropFix крашит).
+        // 0.90: обновлённый оригинал (игра обновилась) не удаляем, а
+        // сохраняем в ротацию .otbak.<ts>; удаляем только точный дубль бэкапа.
         for (const legacy of ['0Harmony.dll', 'MonoMod.RuntimeDetour.dll']) {
           const lp = path.join(info.managedDir, legacy);
           if (!fs.existsSync(lp)) continue;
           const lbak = lp + '.otbak';
-          if (!fs.existsSync(lbak)) fs.renameSync(lp, lbak);
-          else fs.unlinkSync(lp); // бэкап уже есть с прошлого запуска
+          if (!fs.existsSync(lbak)) {
+            let st = null, sha = null;
+            try { st = fs.statSync(lp); sha = sha256File(lp); } catch (e) { st = null; sha = null; }
+            fs.renameSync(lp, lbak);
+            if (st && sha) {
+              try {
+                writeBackupMeta(lbak, { size: st.size, sha256: sha, mtime: st.mtimeMs, t: Date.now(), op: 'unity-legacy' });
+              } catch (e) { /* мета — не критична */ }
+            }
+            manifestAddBackup(gameExe, lbak, 'unity');
+          } else {
+            // 0.90: НЕ удаляем оригинал (даже если он совпадает с прошлым
+            // бэкапом) — переносим в ротацию .otbak.<ts>, прежний .otbak
+            // остаётся неприкосновенным.
+            const rot = uniqueRotatedName(lbak);
+            let st = null, sha = null;
+            try { st = fs.statSync(lp); sha = sha256File(lp); } catch (e) { st = null; sha = null; }
+            try {
+              fs.renameSync(lp, rot);
+              if (st && sha) {
+                try {
+                  writeBackupMeta(rot, { size: st.size, sha256: sha, mtime: st.mtimeMs, t: Date.now(), op: 'unity-legacy' });
+                } catch (e) { /* noop */ }
+              }
+              manifestAddBackup(gameExe, rot, 'unity');
+            } catch (e) {
+              // Переименовать не вышло — хотя бы сохраняем копию в ротацию.
+              try {
+                const bres = createHookBackup(lp, { op: 'unity-legacy', mode: 'append-rotated' });
+                recordBackupResult(gameExe, bres, 'unity');
+              } catch (e2) { /* noop */ }
+            }
+          }
           managedFixed = true;
         }
       }
@@ -1273,6 +2078,32 @@ function installUnityHook(gameExe, otDir) {
     fs.copyFileSync(autoPlaySrc, path.join(patchersDir, 'OtAutoPlay.dll'));
   }
 
+  // 0.90: манифест установки (наши файлы + бэкапы Managed DLL с sha256).
+  {
+    const eng = 'unity';
+    manifestAddFile(gameExe, path.join(pluginsDir, 'OtHook.dll'), 'hook', eng);
+    manifestAddFile(gameExe, path.join(pluginsDir, 'Plugin.cs'), 'hook', eng);
+    manifestAddFile(gameExe, path.join(pluginsDir, 'ot_hook_config.json'), 'config', eng);
+    manifestAddFile(gameExe, path.join(gameRoot, 'ot_hook_config.json'), 'config', eng);
+    if (fs.existsSync(coreDst) && fs.existsSync(path.join(coreDst, 'OtMonoBoot.dll'))) {
+      manifestAddFile(gameExe, path.join(coreDst, 'OtMonoBoot.dll'), 'hook', eng);
+    }
+    if (fs.existsSync(path.join(patchersDir, 'OtAutoPlay.dll'))) {
+      manifestAddFile(gameExe, path.join(patchersDir, 'OtAutoPlay.dll'), 'hook', eng);
+    }
+    if (fontFile) manifestAddFile(gameExe, fontFile, 'font', eng);
+    try {
+      const dText = fs.readFileSync(cfgDst, 'utf8');
+      if (/target_assembly\s*=\s*BepInEx\\core\\(BepInEx\.Preloader|OtMonoBoot)\.dll/i.test(dText)) {
+        // role 'loader': не удаляем конфиг при чужом плагине — этим занимается
+        // removeLoaders (только когда BepInEx наш и без чужих DLL).
+        manifestAddFile(gameExe, cfgDst, 'loader', eng);
+      }
+    } catch (e) { /* нет конфига */ }
+    try {
+      if (sameFileContent(whDst, proxySrc)) manifestAddFile(gameExe, whDst, 'loader', eng);
+    } catch (e) { /* noop */ }
+  }
   return {
     config: cfgDst, pluginsDir: pluginsDir, patchersDir: patchersDir,
     gameRoot: gameRoot, bepinexDir: bepinexDir, winhttp: whDst,
@@ -1590,6 +2421,18 @@ function installIl2CppHook(gameExe, otDir) {
     fs.writeFileSync(statusFile, JSON.stringify(status, null, 1), 'utf8');
   } catch (e) { /* read-only */ }
 
+  // 0.90: манифест установки IL2CPP-хука.
+  {
+    const eng = 'il2cpp';
+    manifestAddFile(gameExe, cfgDst, 'config', eng);
+    manifestAddFile(gameExe, readmeDst, 'created', eng);
+    if (modInstalled) manifestAddFile(gameExe, path.join(modsDir, 'OtHook.dll'), 'hook', eng);
+    manifestAddFile(gameExe, path.join(modsDir, 'ot_hook_config.json'), 'config', eng);
+    manifestAddFile(gameExe, path.join(gameRoot, 'ot_hook_config.json'), 'config', eng);
+    if (fs.existsSync(modsReadmeDst)) manifestAddFile(gameExe, modsReadmeDst, 'created', eng);
+    if (proxy) manifestAddFile(gameExe, proxy, 'loader', eng);
+  }
+
   return Object.assign({
     config: cfgDst, readme: readmeDst, gameRoot: gameRoot, workspace: workspace,
     melonloaderDir: melonloaderDir, mlTreeCopied: mlTreeCopied, proxy: proxy, modsDir: modsDir,
@@ -1599,4 +2442,4 @@ function installIl2CppHook(gameExe, otDir) {
   }, info);
 }
 
-module.exports = { writeHookConfig, setBridgePort, rgssRtpPaths, uninstallTool, generateBat, launchGame, parseArgs, postLaunch, portOpen, installRenpyHook, installMvHook, installNwHook, installRgssHook, installUnityHook, installIl2CppHook, installWolfHook: wolfLib.installWolfHook, installKrkrHook, installAllHooks, resolveLaunchTarget, godotMainPackArgs, godotInplaceSeam, mainPackSupported, uePatchArgs, ue4ssArgs, ue4ssEnv, findMkxp, backupSaves, importTrsDocForGame };
+module.exports = { writeHookConfig, setBridgePort, hookRuntimeInfo, hookManifest, removeHooks, rgssRtpPaths, uninstallTool, generateBat, launchGame, parseArgs, postLaunch, portOpen, installRenpyHook, installMvHook, installNwHook, installRgssHook, installUnityHook, installIl2CppHook, installWolfHook: wolfLib.installWolfHook, installKrkrHook, installAllHooks, resolveLaunchTarget, godotMainPackArgs, godotInplaceSeam, mainPackSupported, uePatchArgs, ue4ssArgs, ue4ssEnv, findMkxp, backupSaves, importTrsDocForGame };

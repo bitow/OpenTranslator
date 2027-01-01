@@ -409,7 +409,7 @@ function writeTmp(name, buf) {
 
 // --- 8. detectUnreal: вложенные раскладки + IoStore-маркеры -------------------
 {
-  // (а) классическая: <Game>/<Project>/Content/Paks (как Waifu Dreams City)
+  // (а) классическая: <Game>/<Project>/Content/Paks
   const gameA = path.join(tmp, 'gameA');
   fs.mkdirSync(path.join(gameA, 'MyProject', 'Content', 'Paks'), { recursive: true });
   fs.writeFileSync(path.join(gameA, 'Game.exe'), 'MZ');

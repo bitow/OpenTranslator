@@ -12,9 +12,12 @@
 // перепроверкой по свежему снимку.
 // ============================================================
 const path = require('path');
+const crypto = require('crypto');
 const conditionsLib = require('./conditions');
 const adapters = require('./adapters');
 const { MvData } = require('./mvdata');
+const graphLib = require('./graph');
+const whyLib = require('./why');
 
 const TYPES = ['actor', 'skill', 'state', 'item', 'weapon', 'armor', 'map', 'class', 'common_event', 'switch', 'variable'];
 const TARGET_TYPES = TYPES.concat(['event']);
@@ -104,6 +107,47 @@ function actionLabel(cond, act, args) {
   if (act === 'gold.set') return nm + ': золото ' + String(a.v);
   return nm + ': ' + String(act);
 }
+// Последствия действия для плана активации (§4.2): честные строки без
+// выдуманных зависимостей — что именно изменится в состоянии игры.
+function consequencesFor(cond, act, args, from, to, label) {
+  const a = args || {};
+  const valStr = (v) => (v === null || v === undefined) ? '—' : (typeof v === 'boolean' ? (v ? 'ВКЛ' : 'ВЫКЛ') : String(v));
+  const out = [];
+  const nm = (cond && cond.name) ? String(cond.name) : ('#' + (cond && cond.idRef !== null && cond.idRef !== undefined ? cond.idRef : ''));
+  switch (act) {
+    case 'switch.set':
+      out.push('Переключатель «' + nm + '»: ' + valStr(from) + ' → ' + valStr(to));
+      out.push('Условия страниц и команды, читающие переключатель #' + String(a.id) + ', увидят новое значение');
+      break;
+    case 'var.set':
+      out.push('Переменная «' + nm + '»: ' + valStr(from) + ' → ' + valStr(to));
+      out.push('Условия и команды, читающие переменную #' + String(a.id) + ', увидят новое значение');
+      break;
+    case 'map.eventSelfSwitch':
+      out.push('Самопереключатель ' + String(a.ch || 'A') + ' события #' + String(a.id) + ': ' + valStr(from) + ' → ' + valStr(to));
+      out.push('Страницы события, зависящие от самопереключателя, могут сменить активную');
+      break;
+    case 'item.set':
+      out.push('Количество «' + nm + '»: ' + valStr(from) + ' → ' + valStr(to));
+      out.push('Запас предмета #' + String(a.id) + ' в инвентаре изменится');
+      break;
+    case 'actor.party':
+      out.push('Персонаж «' + nm + '»: ' + (a.inTeam ? 'добавить в отряд' : 'убрать из отряда'));
+      out.push('Страницы событий с условием «персонаж в отряде» могут сменить активную');
+      break;
+    case 'actor.set':
+      out.push('Персонаж «' + nm + '»: уровень ' + valStr(from) + ' → ' + valStr(to));
+      if (a.field === 'level') out.push('Условия уровня персонажа и изучение навыков пересчитаются по новому уровню');
+      break;
+    case 'gold.set':
+      out.push('Золото: ' + valStr(from) + ' → ' + valStr(to));
+      break;
+    default:
+      out.push(label ? String(label) : ('Действие ' + String(act)));
+      break;
+  }
+  return out.filter(Boolean);
+}
 function buildPlan(fresh, ids) {
   const map = new Map();
   for (const c of (Array.isArray(fresh) ? fresh : [])) {
@@ -120,16 +164,53 @@ function buildPlan(fresh, ids) {
     }
     const act = String(c.action.act);
     const args = cloneArgs(c.action.args);
+    const from = (c.current === undefined) ? null : c.current;
+    const to = targetValueOf(c, act, args);
+    const label = actionLabel(c, act, args);
     plan.push({
       conditionId: cid,
       act: act,
       args: args,
-      from: (c.current === undefined) ? null : c.current,
-      to: targetValueOf(c, act, args),
-      label: actionLabel(c, act, args)
+      from: from,
+      to: to,
+      label: label,
+      consequences: consequencesFor(c, act, args, from, to, label)
     });
   }
   return { plan: plan, skipped: skipped };
+}
+
+// Каноническая сериализация (сортировка ключей) для sha256 плана.
+function stableValue(v) {
+  if (Array.isArray(v)) return v.map(stableValue);
+  if (v && typeof v === 'object') {
+    const out = {};
+    for (const k of Object.keys(v).sort()) out[k] = stableValue(v[k]);
+    return out;
+  }
+  return v;
+}
+function sha256Hex(text) {
+  return crypto.createHash('sha256').update(String(text), 'utf8').digest('hex');
+}
+function targetSig(t) {
+  const x = t || {};
+  if (x.type === 'event') return 'event:' + posInt(x.mapId) + ':' + (posInt(x.eventId) || posInt(x.id));
+  return String(x.type || '') + ':' + String(x.id === undefined || x.id === null ? '' : x.id);
+}
+// Хеш плана: sha256(exe + цель + состав условий + действия с from/to).
+function planDigest(exe, target, ids, plan, skipped) {
+  const body = {
+    exe: String(exe || ''),
+    target: targetSig(target),
+    ids: Array.isArray(ids) ? ids.slice() : [],
+    plan: (Array.isArray(plan) ? plan : []).map(p => ({
+      conditionId: p.conditionId, act: p.act, args: p.args,
+      from: p.from, to: p.to, label: p.label
+    })),
+    skipped: Array.isArray(skipped) ? skipped : []
+  };
+  return sha256Hex(JSON.stringify(stableValue(body)));
 }
 
 // ------------------------------------------------------------
@@ -138,6 +219,64 @@ function buildPlan(fresh, ids) {
 function createInspector(deps) {
   const D = (deps && typeof deps === 'object') ? deps : {};
   const mvCache = new Map();   // gameDir.lower -> MvData (внутри — свой кэш файлов)
+  // 0.90: одноразовые планы активации (planId = sha256(exe+цель+план), TTL 60 с).
+  const planStore = new Map();
+  const PLAN_TTL_MS = (Number.isFinite(Number(D.planTtlMs)) && Number(D.planTtlMs) > 0) ? Number(D.planTtlMs) : 60000;
+  const PLAN_STORE_MAX = 200;
+  function nowMs() {
+    try { return (typeof D.now === 'function') ? Number(D.now()) : Date.now(); } catch (e) { return Date.now(); }
+  }
+  function prunePlans() {
+    const t = nowMs();
+    for (const [id, rec] of Array.from(planStore.entries())) {
+      if (!rec || rec.expiresAt <= t) planStore.delete(id);
+    }
+    while (planStore.size >= PLAN_STORE_MAX) {
+      const first = planStore.keys().next();
+      if (first.done) break;
+      planStore.delete(first.value);
+    }
+  }
+  function issuePlan(exe, target, ids, plan, skipped) {
+    prunePlans();
+    const hash = planDigest(exe, target, ids, plan, skipped);
+    const expiresAt = nowMs() + PLAN_TTL_MS;
+    planStore.set(hash, {
+      planId: hash, exe: String(exe || ''), target: targetSig(target),
+      ids: Array.isArray(ids) ? ids.slice() : [],
+      plan: plan.map(p => ({
+        conditionId: p.conditionId, act: p.act, args: cloneArgs(p.args),
+        from: p.from, to: p.to, label: p.label
+      })),
+      skipped: skipped.map(s => ({ conditionId: s.conditionId, reason: s.reason })),
+      createdAt: nowMs(), expiresAt: expiresAt
+    });
+    return { planId: hash, expiresAt: expiresAt };
+  }
+  function stalePlan(error) {
+    return { ok: false, status: 'stale_plan', error: String(error || 'план устарел: состояние игры изменилось') };
+  }
+  // Без живого снимка: для неподключённой игры сохраняем прежний status
+  // game_not_connected (совместимость 0.87), иначе — no_live_state (§4.2).
+  function noLiveResult(ctx, plan, skipped, extra) {
+    const reason = String((ctx && ctx.snapError) || 'живой снимок недоступен');
+    const conn = /таймаут|timeout|не подключ|хук|game_not_connected|не отвечает/i.test(reason);
+    const out = {
+      ok: false,
+      status: conn ? 'game_not_connected' : 'no_live_state',
+      error: (conn ? 'игра не подключена: ' : 'нет живого состояния игры: ') + reason,
+      plan: plan || [],
+      skipped: skipped || []
+    };
+    if (extra && typeof extra === 'object') {
+      for (const k of Object.keys(extra)) out[k] = extra[k];
+    }
+    return out;
+  }
+  function snapshotAvailability(ctx) {
+    if (ctx && ctx.snap) return { available: true, reason: '' };
+    return { available: false, reason: String((ctx && ctx.snapError) || 'живой снимок недоступен') };
+  }
 
   function engineOf(exe) {
     try {
@@ -376,6 +515,7 @@ function createInspector(deps) {
       const type = String(p.type || '');
       if (TARGET_TYPES.indexOf(type) < 0) return invalid('неизвестный type: ' + (type || '(пусто)'));
       if (!exe) return invalid('нужен gameExe');
+      const hasExt = ['depth', 'direction', 'kinds', 'types', 'certainty', 'q'].some(k => p[k] !== undefined && p[k] !== null && p[k] !== '');
       const { ctx, adapter, engine } = await mkCtx(exe);
       if (!adapter) return { ok: false, status: 'unsupported', error: 'движок игры не определён' };
       let id = posInt(p.id);
@@ -396,6 +536,31 @@ function createInspector(deps) {
       } else if (!id) {
         return invalid('нужен положительный целый id');
       }
+      // 0.90: расширенные параметры (depth/kinds/types/direction) — обход
+      // графа с фильтрами; без них — прежняя одноуровневая «звезда» (0.87).
+      if (hasExt) {
+        const parsed = graphLib.parseOpts(p, { depth: 1, direction: 'out' });
+        if (parsed.error) return invalid(parsed.error);
+        const target = { type: type, id: id, mapId: mapId, eventId: eventId };
+        const g = await graphLib.buildGraph({
+          ctx: ctx, adapter: adapter, engine: engine, target: target,
+          depth: parsed.depth, direction: parsed.direction,
+          kinds: parsed.kinds, types: parsed.types, certainty: parsed.certainty,
+          q: parsed.q, limit: parsed.limit
+        });
+        if (!g || g.ok === false) return g || { ok: false, error: 'ошибка связей' };
+        const outExt = {
+          ok: true, root: String(g.root || ''),
+          nodes: Array.isArray(g.nodes) ? g.nodes : [],
+          edges: Array.isArray(g.edges) ? g.edges : [],
+          depth: g.depth, direction: g.direction,
+          truncated: !!g.truncated
+        };
+        if (g.truncatedAt) outExt.truncatedAt = g.truncatedAt;
+        if (g.stats) outExt.stats = g.stats;
+        if (Array.isArray(g.warnings) && g.warnings.length) outExt.warnings = g.warnings;
+        return outExt;
+      }
       let r;
       try { r = await adapter.relations(ctx, { type: type, id: id, mapId: mapId, eventId: eventId }); }
       catch (e) { return fail(e); }
@@ -408,6 +573,65 @@ function createInspector(deps) {
       };
       if (r.truncated) out.truncated = true;
       return out;
+    } catch (e) { return fail(e); }
+  }
+
+  // 0.90 (§4.1): граф зависимостей — BFS с visited, depth 0..4,
+  // direction out|in|both, фильтры kinds/types/certainty/q, лимиты
+  // 400 узлов / 600 рёбер с truncated/truncatedAt.
+  async function graph(exe, params) {
+    try {
+      const p = params || {};
+      if (!exe) return invalid('нужен gameExe');
+      const mapId0 = posInt(p.mapId);
+      const eventId0 = posInt(p.eventId);
+      const type = String(p.type || '').trim() || ((mapId0 && eventId0) ? 'event' : '');
+      if (TARGET_TYPES.indexOf(type) < 0) return invalid('неизвестный type: ' + (type || '(пусто)'));
+      const parsed = graphLib.parseOpts(p, { depth: 1, direction: 'both' });
+      if (parsed.error) return invalid(parsed.error);
+      const { ctx, adapter, engine } = await mkCtx(exe);
+      if (!adapter) return { ok: false, status: 'unsupported', error: 'движок игры не определён' };
+      const nt = normTarget({ type: type, id: p.id, mapId: p.mapId, eventId: p.eventId }, engine);
+      if (nt.error) return invalid(nt.error);
+      const g = await graphLib.buildGraph({
+        ctx: ctx, adapter: adapter, engine: engine, target: nt.target,
+        depth: parsed.depth, direction: parsed.direction,
+        kinds: parsed.kinds, types: parsed.types, certainty: parsed.certainty,
+        q: parsed.q, limit: parsed.limit
+      });
+      return g || { ok: false, error: 'ошибка графа' };
+    } catch (e) { return fail(e); }
+  }
+
+  // 0.90 (§4.2): «Почему недоступно?» — один eventId или все события карты.
+  async function why(exe, params) {
+    try {
+      const p = params || {};
+      if (!exe) return invalid('нужен gameExe');
+      const mapId = posInt(p.mapId);
+      if (!mapId) return invalid('нужен положительный целый mapId');
+      const { ctx, adapter, engine } = await mkCtx(exe);
+      if (!adapter) return { ok: false, status: 'unsupported', error: 'движок игры не определён' };
+      return await whyLib.why({
+        ctx: ctx, adapter: adapter, engine: engine, mapId: mapId,
+        eventId: posInt(p.eventId), page: p.page
+      });
+    } catch (e) { return fail(e); }
+  }
+
+  // 0.90 (§4.2): сводка «почему недоступно» по событиям карты.
+  async function whyMap(exe, params) {
+    try {
+      const p = params || {};
+      if (!exe) return invalid('нужен gameExe');
+      const mapId = posInt(p.mapId);
+      if (!mapId) return invalid('нужен положительный целый mapId');
+      const { ctx, adapter, engine } = await mkCtx(exe);
+      if (!adapter) return { ok: false, status: 'unsupported', error: 'движок игры не определён' };
+      return await whyLib.whyMap({
+        ctx: ctx, adapter: adapter, engine: engine, mapId: mapId,
+        only: p.only, limit: p.limit, offset: p.offset
+      });
     } catch (e) { return fail(e); }
   }
 
@@ -462,7 +686,17 @@ function createInspector(deps) {
       if (fr.unsupported) return { ok: false, status: 'unsupported', error: fr.error };
       if (fr.error) return { ok: false, error: fr.error, status: fr.status || 'error' };
       const built = buildPlan(fr.conditions, ids);
-      return { ok: true, dryRun: true, plan: built.plan, skipped: built.skipped };
+      // 0.90: одноразовый план с TTL 60 с (sha256 плана + exe + цели).
+      const issued = issuePlan(exe, nt.target, ids, built.plan, built.skipped);
+      return {
+        ok: true,
+        dryRun: true,
+        planId: issued.planId,
+        expiresAt: issued.expiresAt,
+        plan: built.plan,
+        skipped: built.skipped,
+        snapshot: snapshotAvailability(ctx)
+      };
     } catch (e) { return fail(e); }
   }
 
@@ -472,6 +706,8 @@ function createInspector(deps) {
       if (!exe) return invalid('нужен gameExe');
       const ids = normIds(p.conditionIds);
       if (!ids.length) return invalid('нужен conditionIds (непустой список)');
+      const planId = (p.planId === undefined || p.planId === null)
+        ? '' : String(p.planId).trim().slice(0, 128);
       const { ctx, adapter, engine } = await mkCtx(exe);
       if (!adapter) return { ok: false, status: 'unsupported', error: 'движок игры не определён' };
       const nt = normTarget(p.target, engine);
@@ -482,8 +718,49 @@ function createInspector(deps) {
       const built = buildPlan(fr.conditions, ids);
       const plan = built.plan;
       const skipped = built.skipped;
+      // 0.90: транзакционная защита. С planId сверяем sha256 плана и
+      // свежесть from-значений (пересчёт по свежему снимку); план
+      // одноразовый, расхождение → stale_plan без изменений и снимка.
+      // Без planId — прежнее поведение 0.87 (пересчёт + перепроверка).
+      if (planId) {
+        const rec = planStore.get(planId);
+        if (!rec) return stalePlan('план не найден, истёк или уже использован');
+        planStore.delete(planId); // одноразовый: повторная попытка → stale_plan
+        if (!(rec.expiresAt > nowMs())) return stalePlan('срок действия плана истёк (TTL 60 с)');
+        if (String(rec.exe) !== String(exe)) return stalePlan('план выдан для другой игры');
+        if (String(rec.target) !== targetSig(nt.target)) return stalePlan('план выдан для другой цели');
+        if (JSON.stringify(rec.ids) !== JSON.stringify(ids)) return stalePlan('состав условий не совпадает с планом');
+        const freshHash = planDigest(exe, nt.target, ids, plan, skipped);
+        if (freshHash !== planId) {
+          let why = 'план устарел: состояние игры или условия изменились';
+          const oldPlan = Array.isArray(rec.plan) ? rec.plan : [];
+          for (let i = 0; i < Math.max(oldPlan.length, plan.length); i++) {
+            const a = oldPlan[i];
+            const b = plan[i];
+            if (!a || !b) {
+              why = 'план устарел: состав действий изменился';
+              break;
+            }
+            if (a.conditionId !== b.conditionId || a.act !== b.act ||
+                JSON.stringify(a.args) !== JSON.stringify(b.args) ||
+                JSON.stringify(a.from) !== JSON.stringify(b.from) ||
+                JSON.stringify(a.to) !== JSON.stringify(b.to)) {
+              why = 'план устарел: ' + String(a.conditionId) + ' — исходное значение ' +
+                JSON.stringify(a.from) + ', сейчас ' + JSON.stringify(b.from);
+              break;
+            }
+          }
+          return stalePlan(why);
+        }
+      }
       if (!plan.length) {
         return { ok: false, error: 'нет условий для активации', plan: plan, skipped: skipped };
+      }
+      // 0.90: без живого снимка — отказ до снимка/действий (пустой снимок
+      // не создаётся). Для неподключённой игры сохраняется status
+      // game_not_connected (совместимость inspector-security-087).
+      if (!ctx.snap) {
+        return noLiveResult(ctx, plan, skipped, planId ? { planId: planId } : null);
       }
       // Снимок состояния ДО изменений (если не отключён явно snapshot:false).
       let saved = null;
@@ -515,13 +792,15 @@ function createInspector(deps) {
       for (let i = 0; i < plan.length; i++) {
         const res = results[i] || {};
         const okOne = (res.ok === true) || (res.ok === undefined && res.status === 'ok');
-        addHistory(exe, {
+        const histEntry = {
           act: plan[i].act,
           args: plan[i].args,
           ok: okOne,
           status: String(res.status || (okOne ? 'ok' : 'failed')),
           result: (res.result !== undefined && res.result !== null) ? res.result : String(res.error || '')
-        });
+        };
+        if (planId) histEntry.planId = planId;
+        addHistory(exe, histEntry);
       }
       // Перепроверка по СВЕЖЕМУ снимку.
       let recheck = { conditions: [], metAll: false };
@@ -542,13 +821,18 @@ function createInspector(deps) {
         recheck = { conditions: [], metAll: false, error: msgOf(e) };
       }
       const ok = (failed === 0) && (recheck.metAll === true);
+      const histArgs = {
+        target: { type: nt.target.type, id: nt.target.id, mapId: nt.target.mapId, eventId: nt.target.eventId },
+        applied: applied, failed: failed,
+        snapshotId: saved ? saved.id : ''
+      };
+      if (planId) {
+        histArgs.planId = planId;
+        histArgs.confirm = true;
+      }
       addHistory(exe, {
         act: 'inspector.activate',
-        args: {
-          target: { type: nt.target.type, id: nt.target.id, mapId: nt.target.mapId, eventId: nt.target.eventId },
-          applied: applied, failed: failed,
-          snapshotId: saved ? saved.id : ''
-        },
+        args: histArgs,
         ok: ok,
         status: ok ? 'ok' : (failed > 0 ? 'failed' : 'partial'),
         result: 'applied ' + applied + '/' + plan.length
@@ -564,6 +848,7 @@ function createInspector(deps) {
         skipped: skipped,
         plan: plan
       };
+      if (planId) out.planId = planId;
       if (!ok) out.partial = true;
       // 0.87: игра не подключена (хук не опрашивает очередь) — пробрасываем
       // контролируемый status наверх, а не только ok:false.
@@ -726,6 +1011,9 @@ function createInspector(deps) {
     list: list,
     entity: entity,
     relations: relations,
+    graph: graph,
+    why: why,
+    whyMap: whyMap,
     preview: preview,
     check: check,
     activatePlan: activatePlan,

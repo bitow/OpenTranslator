@@ -558,7 +558,7 @@ app.server.on('listening', async () => {
 
     // --- 6.2 /api/cheat/act: switch.set -> в очередь уходит наш Ruby-код ---
     const actP = req(port, 'POST', '/api/cheat/act',
-      { gameExe: exePath, act: 'switch.set', id: 7, v: true });
+      { confirm: true,  gameExe: exePath, act: 'switch.set', id: 7, v: true });
     const cmds2 = await hookPoll(port, exePath);
     assert.strictEqual(cmds2.length, 1, 'act: одна команда в очереди');
     assert.strictEqual(cmds2[0].code, cheat.actCode('switch.set', { id: 7, v: true }),
@@ -572,7 +572,7 @@ app.server.on('listening', async () => {
 
     // --- 6.3 ошибка исполнения от хука -> ok:false + error ---
     const badP = req(port, 'POST', '/api/cheat/act',
-      { gameExe: exePath, act: 'gold.set', v: 100 });
+      { confirm: true,  gameExe: exePath, act: 'gold.set', v: 100 });
     const cmds3 = await hookPoll(port, exePath);
     assert.strictEqual(cmds3.length, 1, 'act(ошибка): одна команда в очереди');
     assert.ok(cmds3[0].code.includes('$game_party.gold = _v'), 'act: gold.set генерирует присваивание золота');

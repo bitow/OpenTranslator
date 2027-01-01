@@ -40,15 +40,14 @@ class MvData {
   constructor(gameDir) {
     this.gameDir = String(gameDir || '');
     this._dir = null;
-    this._dirChecked = false;
     this._cache = new Map();   // absPath -> {mtimeMs, size, data}
     this._indexCache = null;   // {sig, data}
   }
 
   // Каталог данных: <gameDir>/data или <gameDir>/www/data.
+  // 0.90-фикс (P2-28): выбор не кэшируется навсегда — если рядом с data
+  // появился www/data (или наоборот), следующий вызов увидит его.
   dataDir() {
-    if (this._dirChecked) return this._dir;
-    this._dirChecked = true;
     const gd = this.gameDir;
     if (!gd) { this._dir = null; return null; }
     const cands = [path.join(gd, 'data'), path.join(gd, 'www', 'data')];
@@ -183,6 +182,19 @@ class MvData {
     try {
       const st = fs.statSync(dir);
       sigParts.push(String(st.mtimeMs));
+    } catch (e) { sigParts.push('-'); }
+    // 0.90-фикс (P1-11): правка MapNNN.json должна сбрасывать индекс —
+    // включаем (имя, mtime, size) всех файлов карт в подпись кэша.
+    try {
+      const mapFiles = fs.readdirSync(dir).filter(f => MAP_FILE_RE.test(f)).sort();
+      const parts = [];
+      for (const f of mapFiles) {
+        try {
+          const st = fs.statSync(path.join(dir, f));
+          parts.push(f + ':' + st.mtimeMs + ':' + st.size);
+        } catch (e) { parts.push(f + ':-'); }
+      }
+      sigParts.push(parts.join(','));
     } catch (e) { sigParts.push('-'); }
     const sig = sigParts.join('|');
     if (this._indexCache && this._indexCache.sig === sig) return this._indexCache.data;

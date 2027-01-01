@@ -44,7 +44,7 @@ app.server.on('listening', async () => {
     const docPath = path.join(tmp, 'ManualTransFile_TL.json');
     fs.writeFileSync(docPath, JSON.stringify({ 'こんにちは': 'привет', 'テスト': 'тест' }), 'utf8');
 
-    const imp = await req(port, 'POST', '/api/trs/import', { exe, file: docPath });
+    const imp = await req(port, 'POST', '/api/trs/import', { confirm: true,  exe, file: docPath });
     assert.strictEqual(imp.code, 200);
     assert.strictEqual(imp.json.imported, 2);
 
@@ -60,7 +60,7 @@ app.server.on('listening', async () => {
     // битый файл → 400
     const bad = path.join(tmp, 'bad.json');
     fs.writeFileSync(bad, '{{{', 'utf8');
-    const badRes = await req(port, 'POST', '/api/trs/import', { exe, file: bad });
+    const badRes = await req(port, 'POST', '/api/trs/import', { confirm: true,  exe, file: bad });
     assert.strictEqual(badRes.code, 400);
 
     console.log('trs-doc.test.js: ok');
