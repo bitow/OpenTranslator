@@ -1,164 +1,103 @@
-# Протокол моста «игра ↔ OpenTranslator»
+# Протокол моста «игра ↔ OpenTranslator» (0.90)
 
-OpenTranslator поднимает HTTP-сервер на `127.0.0.1:<порт>` (по умолчанию 37883, как у оригинала).
-Игровой хук — это код внутри запущенной игры, который шлёт сюда строки и получает перевод.
+OpenTranslator поднимает HTTP-сервер на `127.0.0.1:<порт>` (по умолчанию 37883).
+Игровой хук — код внутри запущенной игры, который отправляет строки на мост и получает
+перевод. Адрес моста хук берёт из env `OT_BRIDGE` (ставит `server/launch.js` при запуске;
+порт может отличаться от 37883), с фолбэком на `http://127.0.0.1:37883`.
 
-Адрес моста для хуков: env `OT_BRIDGE` (ставит launch.js при запуске — сервер может
-жить на другом порту); все хуки читают его с фолбэком на `http://127.0.0.1:37883`.
+Документ описывает протокол версии 0.90. Реализация: `hooks/mv/ot_hook.js`,
+`hooks/rgss/ot_hook.rb`, `hooks/renpy/ot_hook.rpy`, `hooks/nw/ot_hook.js`,
+`hooks/unity/OtHookCore.cs`, `hooks/unity/il2cpp/OtHook.cs`.
 
-## Эндпоинт перевода
+## 1. Авторизация и заголовки
 
-```
-POST /api/game/translate
-Content-Type: application/json
+- **Токен игры:** сервер выдаёт каждой игре токен `X-OT-Hook`
+  (`sha256(secret + "\n" + normExe)`, секрет — `data/hook-secret`); хук читает его из
+  `ot_hook_config.json` (поле `hookToken`) или аргумента/env запуска.
+- **Каждый запрос хука 0.90** (кроме `OPTIONS`) несёт заголовки:
+  - `X-OT-Hook: <токен>`;
+  - `X-OT-Ts: <epoch, мс>`;
+  - `X-OT-Nonce: <случайная строка 16+ hex>` (уникальная для запроса).
+- **Регистрация:** `POST /api/hook/hello` передаёт версию (`version: "0.90"`,
+  `info.version`). После `hello` от хука версии ≥ 0.90 сервер переводит игру в строгий
+  режим: без валидного токена, без nonce/ts или с повтором nonce/старым ts/чужим exe —
+  `403` (`missing_nonce`/`replay`).
+- **Старые хуки** (< 0.90 или без версии) допускаются без токена в режиме совместимости;
+  они видны в `GET /api/security/status` (`legacy[]`) и журнале. После обновления хука
+  (запуск игры / `refreshInstalledHooks`) режим становится строгим. Токен в журнале не
+  хранится.
+- **Ограничение частоты:** token-bucket по scope (`bridge/translate`, `game/commands`,
+  `overlay`, `inspector`, `cheat/fm`, `hello/ping`, `api`); превышение — `429` с
+  `Retry-After` (сек) и `{"status":"rate_limit"}`. Фактические значения — в
+  `server/index.js` (`rateRules`).
+- **Состояние в памяти:** проверенные хуки, nonce-кэш и версии живут до перезапуска
+  сервера; после рестарта хук 0.90 до нового `hello` трактуется как legacy (известное
+  ограничение, см. `docs/SECURITY-REPORT-090.md`).
+- CORS разрешает заголовки `Content-Type`, `X-OT-Hook`, `X-OT-Ts`, `X-OT-Nonce`.
 
-{ "text": " originally", "from": "ja", "to": "ru", "gameExe": "C:\\games\\Game.exe" }
-```
+## 2. Эндпоинты, используемые хуками
 
-Ответ:
-
-```
-{ "translated": "перевод", "cached": false, "engine": "google", "active": true }
-```
-
-- `from`/`to` необязательны — берутся из настроек (по умолчанию ja→ru).
-- `gameExe` необязателен, но с ним перевод кэшируется в `data/trs/<sha1(exe)>.json`
-  (аналог TrsData.bin у оригинала, но читаемый JSON): повторный запуск той же
-  игры не переводит одни и те же строки заново.
-- Если сессия не запущена (`active: false`), перевод всё равно выполняется —
-  «Начать перевод» включает только счётчик и лог (аналог Calling count).
-- Если движок недоступен, в ответе будет `error`, а `translated` — оригинал,
-  чтобы игра не ломалась.
-
-## Счётчик обращений
-
-Каждый запрос к `/api/game/translate` увеличивает счётчик сессии (аналог
-«Calling count» у оригинала). UI на вкладке «Перевод» показывает его вживую.
-
-## Как писать хук (общий принцип)
-
-1. Хук живёт внутри игры (скрипт движка: .rpy для Ren'Py, js для NW.js/RPG Maker
-   MV/MZ, DLL для остальных — как `Tool/loaders` у оригинала).
-2. При инициализации хук знает путь к своему exe (`gameExe`) — он уже есть
-   в аргументах запуска или вычисляется из расположения игры.
-3. На каждую строку диалога: `POST /api/game/translate`, заменить отображаемый
-   текст на `translated`.
-4. Кэшировать у себя не обязательно — мост кэширует сам по `gameExe`.
-
-## Референс (Ren'Py)
-
-См. `hooks/renpy_example.rpy` — скрипт, который подключается к мосту и
-переводит диалоги. Подключение: положить в папку игры `game/` и добавить
-`init python:` вызов в `script.rpy` (или запустить через StartWithTool.bat).
-
-## Локаль
-
-Игры с JA-only локалью иногда сами проверяют локаль: region-гейты,
-locale-плагины, кодировка текста. Оригинал решал это LocaleEmulator/
-mini_chcp (подмена системной кодовой страницы CP932). Здесь — то же
-самое, но через env процесса игры, per-engine (код: `server/locale.js`):
-
-| Движок | Механизм |
-|---|---|
-| MV/MZ | env `OT_FORCE_LOCALE=ja` → JS-хук (`hooks/mv/ot_hook.js`) до загрузки main.js подменяет `navigator.language`/`userLanguage`/`languages` на `ja-JP` и дописывает `?locale=ja` в URL через `history.replaceState`. Шов стоит ПЕРЕД main.js, поэтому регион-гейты плагинов видят JA-локаль с первого скрипта. |
-| RGSS/mkxp | env `OT_FORCE_LOCALE=ja` + `LANG=ja_JP.UTF-8` → Ruby-хук (`hooks/rgss/ot_hook.rb`) читает флаг, логирует его в `ot_hook_boot.txt` и подставляет LANG, если сервер не успел. mkxp-z/Ruby берут кодировку из LANG. |
-| Ren'Py | не нужен — перевод идёт через `renpy.exports.say` независимо от локали. |
-
-- Env ставит сервер при запуске: `launchGame(..., extraEnv)` мёржит
-  `{OT_FORCE_LOCALE, LANG}` в spawn-окружение (`server/launch.js`).
-- Включение: глобально `config.forceLocaleJa` (по умолчанию `true`) или
-  per-game `forceLocale` в записи библиотеки (`'ja'` = форсировать,
-  `''` = выключить для этой игры).
-- Движки без шова (NW.js, Ren'Py, Krkr) получают пустой env — хук
-  просто не видит флага и работает как раньше. Ноль npm-зависимостей.
-- Проверка шва: `tests/locale.test.js` (файлы хуков содержат шов,
-  `localeEnvFor` отдаёт правильный env по движку).
-
-## Оверлей-«плашка»
-
-Отдельное always-on-top окно-«плашка» поверх игры с последней переведённой
-строкой (аналог оверлея оригинала). Стратегия и варианты A/B —
-`hooks/overlay/README.md`.
-
-- Хранилище: `server/overlay.js` (последняя строка в памяти).
-- Хук шлёт строку: `POST /api/overlay/push` `{text, gameExe?}` — при env
-  `OT_OVERLAY=1` (ставит сервер в обеих launch-ветках + batch). Швы:
-  MV/MZ (`translate()`), Ren'Py (`_ot_say`), RGSS (`translate()`).
-  Fire-and-forget: оверлей не должен тормозить диалог.
-- Окно: `public/overlay.html` — опрашивает `GET /api/overlay/last` каждые
-  500 мс; открывается кнопкой «Оверлей» на вкладке «Перевод».
-- Always-on-top: браузерный popup TOPMOST не гарантирует — окно помечено
-  `document.title = 'OpenTranslator Overlay'`, а реальный TOPMOST крепит
-  `tools/overlay-topmost.ps1` (SetWindowPos по точному тайтлу).
-## Читы + AI-помощник
-
-Оригинал: панель cheatQuickBox (пресеты/свои команды per-engine) + AI-чат.
-Здесь — то же самое через файл-чит-мост (без нового протокола хуков):
-
-- **Сервер** (`server/cheats.js`): каталог пресетов per-engine (MV:
-  `$gameVariables.setValue(...)`, Ren'Py: `store.money = ...`, RGSS:
-  `$game_variables[1] = ...`). API: `GET /api/cheats/presets`,
-  `POST /api/cheats/apply {gameExe, preset|commands}`,
-  `POST /api/cheats/clear {gameExe}`, `GET /api/cheats/active?gameExe=`.
-  Файл читов — `data/cheats/<sha1(exe)>.json` (тот же ключ, что у
-  trs-кэша): `{preset, engine, commands: [...], t}`.
-- **Доставка**: `launch.js` кладёт путь к файлу в env `OT_CHEAT_FILE`
-  процесса игры (все три места запуска: /api/launch, batch, main()).
-- **Хуки**: MV-хук и Ren'Py-хук/RGSS-хук при boot читают файл и
-  перепроверяют его раз в 2 секунды (интервал/поток): содержимое
-  изменилось ИЛИ появился новый инстанс `$gameVariables` (новая игра/
-  загрузка сейва) — исполняют команды (`eval` в странице / `exec` в
-  контексте `renpy.store` / `eval` в ruby). Чит подхватывается и на
-  уже запущенной игре. Ren'Py дополнительно повторяет применение на
-  первом диалоге (иначе `default`-выражения игры затрут значения).
-- **AI-помощник**: UI-карточка «AI» в Настройках (чат-панель, история в
-  localStorage `ot.aiChat`) → `POST /api/ai/ask {text, history}` →
-  `engines.aiAsk` — openai-совместимый движок из конфига
-  (`engines.openai`) с системным промптом «переводчик-советник».
-  Сервер stateless: история шлётся клиентом (обрезается до 12 сообщений).
-- Грабли (проверено живым прогоном на Ren'Py-игре под Python 2.7):
-  - `threading.Thread(daemon=True)` — kwarg появился только в Python 3.10;
-    старые сборки Ren'Py падают с TypeError — ставим `.daemon = True`
-    свойством.
-  - Эта игра — Ren'Py на **Python 2.7** (`lib/python2.7/`, urllib2.pyo):
-    `open(..., encoding=)` там нет (только `io.open`), `urllib.request`
-    нет (фолбэк `urllib2` + `socket.setdefaulttimeout` для таймаутов),
-    urlopen-объект не поддерживает `with` (нет `__exit__`) — читаем
-    через try/finally.
-  - Неймспейс init python в Ren'Py — это store игры: имена `dict`/`list`/
-    `json` могут перекрываться переменными игры, и `isinstance(x, dict)`
-    врёт. В хуке — явные `import __builtin__ as _B` (или `builtins`) и
-    `import json as _json_mod`.
-  - Доказательство применения читов: файл-маркер из процесса игры может
-    не появиться (AV/launcher), а вот hello-маркер, написанный сервером,
-    появляется всегда — хук включает отчёт `{applied, preset, diag}`
-    в payload `POST /api/hook/hello`.
-  - `renpy.config.console` нет во многих сборках — dev-меню через
-    `renpy.config.developer = True`.
-- Проверка: `tests/cheats.test.js` (CheatStore + API + функциональный
-  прогон MV-хука в vm-песочнице + статические ассерты Py2.7-совместимости
-  Ren'Py-хука), `tests/ai.test.js` (aiAsk + API + mock-движок). Живые
-  прогоны 27.12.2026 на MV, Ren'Py и RGSS-играх —
-  «cheat: applied 1/1» в boot-логах из процессов игр; AI-ответ через
-  Strata :8090.
-
-## Эндпоинты управления (для UI, не для хуков)
-
-| Метод | Путь | Что делает |
+| Метод | Путь | Назначение |
 |---|---|---|
-| GET | `/api/config` | настройки |
-| POST | `/api/config` | слить патч настроек |
-| GET | `/api/library` | список игр |
-| POST | `/api/library` | добавить игру `{name, exe}` |
-| POST | `/api/library/remove` | удалить `{id}` |
-| POST | `/api/launch` | запустить игру `{exe}` или `{id}` |
-| GET | `/api/cheats/presets` | каталог пресетов читов |
-| POST | `/api/cheats/apply` | применить читы `{gameExe, preset}` или `{gameExe, commands}` |
-| POST | `/api/cheats/clear` | снять читы `{gameExe}` |
-| GET | `/api/cheats/active` | активный чит-файл `?gameExe=` |
-| POST | `/api/ai/ask` | AI-помощник `{text, history}` → openai-движок |
-| POST | `/api/batch/start` | пакетный перевод: очередь `{games:[exe...], launch?}` |
-| GET | `/api/batch/status` | состояние очереди пакетного перевода |
-| GET | `/api/session` | состояние сессии + лог |
-| POST | `/api/session` | `{action: start/stop}` |
-| GET | `/api/engines/test` | проверка движка |
+| POST | `/api/game/translate` | перевод строки: `{text, from?, to?, gameExe?}` → `{translated, cached, engine, active, error?}`; при недоступном движке `translated` = оригинал + `error` |
+| POST | `/api/hook/hello` | регистрация хука (`version`, `gameExe`, `info`); версия 0.90 |
+| GET | `/api/hook/ping` | проверка живости моста (`?version=0.90`) |
+| POST | `/api/game/commands` + `/api/game/commands/result` | очередь команд/eval (MV/MZ) |
+| POST | `/api/renpy/commands` + `/api/renpy/commands/result` | очередь команд Ren'Py |
+| POST | `/api/renpy/vars/snapshot` | снимок простых переменных store (Ren'Py) |
+| POST | `/api/game/font` | обмен шрифтами (хук забирает пакет шрифта/настройки) |
+| POST | `/api/overlay/push` | последняя переведённая строка для оверлея |
+| POST | `/api/overlay/toggle` | переключение оверлея (требует токен хука) |
+| GET | `/api/overlay/last`, `/api/overlay/state` | чтение оверлея (окно/хук) |
+| GET | `/api/mapper` | конфигурация маппера (клавиши/геймпад) |
+
+Маршруты UI (`/api/config`, `/api/library`, `/api/inspector/*`, `/api/fm/*`,
+`/api/security/*`, `/api/engine/detect`, `/api/hooks/*` и т.д.) хуками не используются;
+опасные операции этих маршрутов требуют `confirm:true`, см. `docs/SECURITY-REPORT-090.md`.
+
+## 3. Перевод: как устроена очередь
+
+- **Оригинал показывается сразу**, перевод запрашивается в фоне: хук отдаёт игре
+  оригинальный текст и подставляет перевод, когда он приходит из кэша или моста.
+- **Кэш:** сервер кэширует по игре (`data/trs/<sha1(exe)>.json`); хук дополнительно
+  держит локальный кэш и негативный TTL (ошибка не кэшируется навсегда).
+- **Дедупликация и пул:** одинаковые строки в полёте не дублируются; ограничение
+  параллельных запросов и тайм-ауты задаются в каждом хуке (MV/MZ — пул 4, тайм-аут 12 с,
+  fail TTL 3 с; RGSS — 1 воркер-поток; Ren'Py — daemon-воркер; NW.js — пул 4, кэш 5000,
+  тайм-аут 15 с; Unity — 1 фоновый поток, тайм-аут 2 с, fail TTL 5 с).
+- **Остаточные синхронные вызовы:** некоторые стартовые/служебные операции всё ещё ждут
+  ответа синхронно с короткими тайм-аутами (ping/hello/конфиг маппера при загрузке;
+  Unity `EnsureBridge` до 20 с и `PollFontScale`; MV `otEnsureBridge`; RGSS/Ren'Py
+  `hello`/`mapper_load`; NW ping). Это отражено в `docs/TODO-090.md` (T-PERF10).
+
+## 4. Читы, оверлей, локаль
+
+- **Читы** доставляются файлом: `launch.js` кладёт путь в env `OT_CHEAT_FILE`
+  (`data/cheats/<sha1(exe)>.json`); хуки MV-хук, Ren'Py и RGSS перечитывают файл раз в
+  ~2 с и исполняют команды. Пресеты и история — через UI/API, не через протокол хуков.
+- **Оверлей:** при `OT_OVERLAY=1` хуки шлют последнюю строку на `/api/overlay/push`
+  (fire-and-forget); окно `public/overlay.html` опрашивает `/api/overlay/last`.
+- **Локаль:** при `OT_FORCE_LOCALE=ja` MV/MZ-хук подменяет `navigator.language`/
+  `userLanguage`/`languages` до загрузки `main.js`, RGSS-хук учитывает `LANG`; подробности
+  и таблица движков — в `server/locale.js` и `tests/locale.test.js`.
+- **Маппер:** хук периодически читает привязки (`GET /api/mapper`) и применяет их в игре.
+
+## 5. Установка и удаление хуков
+
+- Хуки ставятся при запуске игры из приложения (`server/launch.js`); бэкапы и манифест
+  обновляются безопасно (`ot_hook_manifest.json`, ротация `.otbak.<ts>`), токен
+  сохраняется в `ot_hook_config.json`.
+- Удалить изменения одной игры: `RemoveOpenTranslator.bat` в её папке
+  (`tools/remove-from-game.js` → `launch.uninstallTool`) либо `POST /api/hooks/remove`
+  с `confirm:true` (`dryRun` для предполётной проверки). Восстанавливаются только «наши»
+  файлы с проверкой SHA-256, обновлённые оригиналы игры не перезаписываются.
+
+## 6. Отладка
+
+- `GET /api/security/status` — хуки (версия, `verified`, `legacy`, счётчики запросов и
+  отказов), лимиты по умолчанию, статистика событий; `GET /api/security/events` —
+  последние события; `GET /api/hooks/status` — установленные хуки.
+- `data/logs/events.jsonl` — журнал событий безопасности (синхронная запись, ротация
+  256 КБ, см. `docs/SECURITY-REPORT-090.md`).
+- Примеры совместимых хуков: `hooks/renpy_example.rpy`, `tests/mv-hook.test.js`,
+  `tests/nw-hook.test.js`.

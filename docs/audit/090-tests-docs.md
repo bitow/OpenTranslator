@@ -1,4 +1,8 @@
 # OpenTranslator 0.89 — аудит тестов и документации (готовность к 0.90)
+> **Статус:** это снимок базового кода 0.89, сделанный до реализации 0.90. Находки
+> ниже описывают состояние 0.89; что реализовано и что осталось — см.
+> `docs/REPORT-090.md` и `docs/TODO-090.md`.
+
 
 Дата: 01.01.2027. Ветка `dev-090`, HEAD `d5a0b7c` (= тег `v0.89`, расхождений нет). Node v24.19.0, Windows 11.
 Прогон аудита: `node tests/run-all.js` — **98 passed, 0 failed**. Объём: 98 наборов `tests/*.test.js` (+ `run-all.js`), 24 688 строк, 4955 вызовов `assert.*`.
@@ -30,7 +34,7 @@
 | Авторизация (X-OT-Hook, Origin/Host, hook-hello) | есть | hook-token-087 (33 упом.), security (4), inspector-security-087 (13), audit-fixes2-087, misc-086 |
 | Устаревшие/отозванные токены | **нет** | только персистентность секрета (`data/hook-secret`) после перезапуска; ротации/отзыва и отклонения старого токена — нет |
 | Параллельные операции | частично | release-085 (дедуп одновременных одинаковых запросов перевода, 1×`Promise.all`); конкурентных restore/apply/activate/run-event и двойного клика — нет |
-| Устаревшие планы | **нет** | в коде нет planId/TTL: план строится заново в `/api/inspector/activate|run-event`; тестов нет |
+| Устаревшие планы | **нет** | в коде нет planId/TTL: план строится заново в `/api/inspector/activate` и `/api/inspector/run-event`; тестов нет |
 | Восстановление снимков | есть | restore-086 (41), cheathist (20), fixes-089 (отмена → `cancelled`), fixes-088 (self-switch), misc-086, release-085 |
 | Повреждённые бэкапы | **нет** | fm.test: нет `.otbak` → 404, traversal, restore из `.otbak`/`.trash`; битого/пустого/частичного `.otbak` и повреждённого `data/backups/*` — нет; битый JSON частично (cheatmv locks, themes, autotr, mapper) |
 | Очереди перевода | есть | batch (очередь, отмена/очистка), mv-eval (очередь eval), renpy-vars (очередь команд), autotr-087 (продолжение), trs-session |

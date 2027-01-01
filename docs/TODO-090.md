@@ -1,101 +1,244 @@
-# OpenTranslator 0.90 — журнал задач
+# OpenTranslator 0.90 — журнал задач и план 0.91
 
-Дата: 01.01.2027. Составлен по итогам 0.90. Приоритеты: P0 — блокер, P1 — важно,
-P2 — улучшение, P3 — идея.
+Дата: 01.01.2027. Ревизия выполнена по исходникам, тестам и протоколам 0.90 (ветка `main`,
+коммит `5636e0f`). Статусы: **DONE** — сделано и подтверждено; **PARTIAL** — сделано
+частично или с известными ограничениями; **TODO** — не сделано; **BLOCKED** — нельзя
+проверить/сделать в текущем окружении; **DEFERRED** — отложено решением владельца;
+**OBSOLETE** — устарело/заменено.
 
-## Выполнено в 0.90
+## DONE (0.90)
 
-### P0 — безопасность и стабильность
-- S-01 rate limiting (token-bucket, 429 + Retry-After) — `server/security.js`, index.js,
-  `tests/server-090.test.js`.
-- S-02 строгий токен X-OT-Hook для хуков 0.90 + версия хука в hello + legacy-режим с
-  диагностикой; `/api/overlay/toggle` через hookAuthFor; Unity Mono/IL2CPP читают
-  `bridge`/`hookToken` и шлют заголовок; CORS Ts/Nonce.
-- S-03 replay-защита (nonce+ts, TTL/окно) в security.js + хуки шлют nonce/ts.
-- S-04 журнал событий/ошибок (`data/logs/events.jsonl`, кольцо 500) +
-  `/api/security/status`, `/api/security/events`.
-- S-05 серверный confirm для опасных маршрутов (400 confirm_required + план), автоснимки
-  `pre-restore`, UI шлёт confirm:true.
-- S-06 planId (HMAC, TTL 60 с, одноразовый) для restore/presets и инспектора; 409
-  stale_plan; no_live_state.
-- S-07 защита файлов: sidecar .otbak (sha256/size), безопасное восстановление, ротация,
-  запрет записи/удаления бэкапов через ФМ, журнал ФМ, манифест/ротация/проверка хуков,
-  removeHooks.
-- S-08 асинхронный перевод: MV drawText/Ex, RGSS, Ren'Py, Unity, NW; хуки без sync-блокировок.
-- S-09 диагностика устаревших хуков (legacy[]), refreshInstalledHooks сохраняет hookToken.
-
-### P1 — MCenter 2.0 / инспектор
-- I-01 поля сущности: originalData, source.fields/origins/dataClasses, история по типам.
-- I-02 персонаж: breakdown параметров (calculated), traits, immunities, TP в UI, слоты
-  экипировки по slotType, RGSS-relations по именам.
-- I-03 инспекторы навыка/состояния/предмета: поля и originalData (полнота проверена).
-- I-04 граф зависимостей: `/api/inspector/graph` + `public/graph.js` (SVG, zoom/pan,
-  поиск, фильтры, обратный поиск, разворот узла, truncated).
-- I-05 «Почему недоступно?»: `/api/inspector/why|why-map` + UI-панель + план активации
+- S-01 rate limiting (token-bucket 429 + `Retry-After`) — `server/security.js`, `index.js`.
+- S-02 строгий токен `X-OT-Hook` для хуков 0.90 + версия хука в `hello` + legacy-режим с
+  диагностикой; `/api/overlay/toggle` через `hookAuthFor`; Unity Mono/IL2CPP читают
+  `bridge`/`hookToken`; CORS разрешает `X-OT-Ts`/`X-OT-Nonce`.
+- S-03 replay-защита (nonce + ts) в `security.js`; хуки шлют nonce/ts.
+- S-04 журнал событий (кольцо 500 + `data/logs/events.jsonl`), `/api/security/status|events`.
+- S-05 серверный `confirm:true` для опасных маршрутов (400 `confirm_required` + план), UI
+  шлёт `confirm:true`; автоснимки `pre-restore`.
+- S-06 одноразовый `planId` (HMAC, TTL 60 с) для restore/presets и отдельный план
+  инспектора; 409 `stale_plan`; `no_live_state`.
+- S-07 защита файлов: sidecar `.otbak` (size/sha256/mtime), проверенное атомарное
+  восстановление, ротация, запрет правки `.otbak`/`.trash`, журнал ФМ, манифест/ротация/
+  проверка хуков, `removeHooks`.
+- S-08 асинхронные очереди перевода в хуках (MV/MZ, RGSS, Ren'Py, Unity, NW.js) — основной
+  путь перевода без блокировки игрового потока (остаточные синхронные стартовые операции
+  см. в PARTIAL).
+- S-09 диагностика устаревших хуков (`legacy[]`), `refreshInstalledHooks` сохраняет `hookToken`.
+- I-01 поля сущности: `originalData`, `source.fields`/`origins`/`dataClasses`, история
+  по типам (с оговоркой в PARTIAL).
+- I-02 персонаж: breakdown параметров (`calculated`), traits, immunities, TP в UI, слоты
+  экипировки по `slotType`, условия изучения, RGSS-связи по именам.
+- I-03 инспекторы навыка/состояния/предмета: поля и `originalData`.
+- I-04 граф зависимостей: `/api/inspector/graph` + `public/graph.js` (SVG, zoom/pan, поиск,
+  фильтры, обратный поиск, разворот узла, truncated).
+- I-05 «Почему недоступно?»: `/api/inspector/why|why-map`, UI-панель, план активации
   (planId, последствия, confirm, recheck, откат).
-- I-07 JSON-переменные: varjson.js, act var.json, cheathist объекты, API preview/apply/
-  rollback, UI-редактор, условия с объектом → unknown (валидатор/тесты).
-- I-08 пагинация списка (offset/limit/total), AbortController/тайм-аут, отмена серий,
-  кэш стабильной части снимка, truncated в UI.
-
-### P1/P2 — движки, ФМ, UI
-- E-01 единый детектор `server/engine.js` (+ batch.js, cheatEngineOf, `/api/engine/detect`).
-- E-02 Unity async-очередь/токен/конфиг, `SweepTexts` без HTTP; DLL пересобраны (0.90).
-- E-04 живые проверки: MV, MZ, VX Ace, Ren'Py, NW.js (см. TEST-REPORT-090).
-- F-01 ФМ: hash/verify/compare/journal/restoreBatch, archive list пагинация/search/diag/
-  verify, XP3 encrypted/zlib-лимиты, RPA-3.2, UE проверки размеров и verifyIndex.
-- U-01/U-02 UI: ререндер MCenter, поиск карты, JSON-типы, гонки/смены игры, локализация,
-  aria/клавиатура, i18n (+144 ключа, 2 исправленных ключа, конкатенации).
+- I-07 JSON-переменные: `varjson.js`, act `var.json` (MV/MZ), объектные значения в
+  снимках, API preview/apply/rollback, UI-редактор (с оговорками в PARTIAL).
+- F-01 ФМ: `hash`/`verify`/`compare`/`journal`/`restore-batch`, пагинация и поиск по
+  архивам, `diag`/`verify`, XP3 encrypted/zlib-лимиты, RPA-3.2, проверки размеров UE и
+  `verifyIndex`.
+- E-01 единый детектор `server/engine.js` (+ `batch.js`, `cheatEngineOf`,
+  `/api/engine/detect`).
+- E-02 Unity: async-очередь/токен/конфиг, `SweepTexts` без HTTP; DLL пересобраны (0.90).
+- E-04 живые проверки 0.90: MV (полный цикл), MZ, VX Ace, Ren'Py, NW.js (см.
+  `docs/TEST-REPORT-090.md`).
+- U-01/U-02 UI: ререндер MCenter, поиск карты, JSON/bool-типы, гонки/смена игры,
+  локализация, aria/клавиатура, +144 ключа i18n.
 - Документация: AUDIT-090, REPORT-090, TEST-REPORT-090, SECURITY-REPORT-090,
-  COMPATIBILITY-090, TODO-090, ARCHITECTURE обновлён, CHANGELOG EN/RU, README EN/RU,
-  version-consistency обновлён.
+  COMPATIBILITY-090, TODO-090, ARCHITECTURE, CHANGELOG EN/RU, README EN/RU, hooks/README.
+- Лицензии: THIRD_PARTY_NOTICES исправлен, тексты лицензий в пакете.
+- Публикация 0.90: релиз v0.90, тег, ассеты, CI Node 20/22 — выполнено вне репозитория
+  (ветка `dev-090` удалена, работа идёт в `main`).
 
-## Частично выполнено
+## PARTIAL (сделано частично / есть ограничения)
 
-- **I-06 визуальный редактор событий**: безопасный предпросмотр (страницы, условия,
-  команды, диалоги, спрайт, симуляция safe-команд), why-панель, план активации и запуск
-  страницы с подтверждением/историей/откатом есть; редактирование произвольных команд/
-  страниц (добавление/правка/удаление) и симуляция маршрутов движения — нет.
-- **L-01 локализация названий сущностей**: существующий `varloc` (user/dict/auto,
-  ручная правка, экспорт/импорт) + UI-таблица; отдельное хранилище метаданных (engine,
-  id, origLang, source, updated) и колонки в UI не добавлены; приоритет manual > user >
-  builtin > mt > original обеспечивается текущим varloc (импорт отличим как `imp`).
-- **S-08 серверная очередь движка**: дедупликация `translateInflight`, лимиты/тайм-ауты
-  движков, fallback есть; единый планировщик с приоритетами live>autotr>batch и отменой
-  по AbortSignal не выделен.
-- **Асинхронный TrsCache**: запись буферизуется/сбрасывается пачками (0.87+), но чтение/
-  сброс больших JSON остаются синхронными на event loop.
-- **E-01 единый детектор в launch.js/fonts.js**: engine.js используется в `cheatEngineOf`
-  и `batch.js`; `launch.js`/`fonts.js` сохраняют собственные проверки (порядок установки
-  хуков прежний, совместимый).
-- **RGSS self-switch в снимках**: не входит (перенесено).
+- **I-06 визуальный редактор событий.** Есть безопасный предпросмотр (страницы, условия,
+  команды, диалоги, спрайт, декод `moveType`), why-панель, план активации и запуск
+  страницы с подтверждением/историей/откатом снимком. Нет редактирования страниц и
+  команд, симуляции маршрутов движения, переходов между картами, отмены изменений из
+  карточки.
+- **L-01 локализация названий сущностей.** Есть `varloc` (`data/varloc/<sha1>.json`,
+  поля `label`, `desc`, `src`, `doubtful`, `t`, `k`, `engine`, `kind`, `srcLang`, `imp`,
+  ручные правки, экспорт/импорт) и UI-таблица (Оригинал, Отображение, Источник, Правка).
+  Нет отдельного хранилища метаданных, полей `id`/`origLang`/`updated`, колонок UI;
+  `engine` в UI передаётся как id движка перевода (`CFG.engine`), а инспектор передаёт
+  `''` — ключ `k` расходится, и auto-запись может удаляться; `setUser` теряет
+  `kind`/`srcLang`.
+- **S-08/серверная очередь движка.** Есть дедупликация `translateInflight`, тайм-ауты и
+  fallback; нет общего планировщика с приоритетами live > autotr > batch, отмены по
+  `AbortSignal`, ограничения параллельности на уровне сервера и обработки 429 движка с
+  `Retry-After`.
+- **Асинхронный TrsCache.** Запись буферизуется/сбрасывается пачками, но чтение/запись
+  всего JSON синхронны на event loop; TTL/GC записей нет.
+- **Асинхронность хуков.** Основной путь перевода асинхронен, но остались синхронные
+  стартовые/служебные вызовы: MV `otEnsureBridge` (`execFileSync` ping ~1.5 с + ожидание
+  до 6 с), legacy `bridgePost` 3 с; RGSS `hello` 2 с, `mapper_load` 2 с,
+  `overlay_toggle`/`copy_last` 2 с; Ren'Py `mapper_load` 2 с, `ot_selftest` (hello +
+  probe 2 с), `ot_mapper_run` 3 с; NW ping 1.2 с + ожидание до 6 с; Unity `EnsureBridge`
+  до 20 с (`Thread.Sleep(400)` + ping 2 с), `PollFontScale` HTTP 600 мс каждые 2 с,
+  `SendHello` 2 с; NW `walk()` обходит DOM синхронно в debounce 120 мс.
+- **E-01 единый детектор в `launch.js`/`fonts.js`.** `engine.js` используется в
+  `cheatEngineOf` и `batch.js`; `launch.js` и `fonts.js` сохраняют собственные проверки;
+  порядок установки хуков — самодетектирующие инсталляторы. В batch MZ сворачивается в MV.
+- **История сущностей.** Типы skill/state/class/map/common_event добавлены, но
+  сопоставление для map/class/common_event требует полей (`mapId`/`classId`/
+  `commonEventId`), которых часть действий не пишет → история этих типов часто пустая;
+  клиент тянет всю историю (≤500) и фильтрует сам.
+- **Классы источников данных.** `DATA_CLASSES` объявляет `game/calculated/assumed/unknown/
+  user/pending`, реально выставляются только `game/calculated/unknown`.
+- **Граф.** Есть обход BFS с `visited`, лимиты 400/600, фильтры, `truncated`; поле
+  `cycles` всегда `false`; кэша между запросами нет; обратный поиск только MV/MZ (классы
+  не индексируются); для не-MV — warning.
+- **Условия с объектными значениями.** Для `gte/gt/lte/lt` объект → `null` (unknown);
+  `eq/neq` по-прежнему сравнивают `String(cur)` (не unknown).
+- **JSON-редактор RGSS.** `/api/inspector/var-json` GET/preview/rollback не проверяют
+  движок; `/apply` для RGSS возвращает `unsupported`; UI открывает редактор для любой
+  переменной; `op:'patch'` — поверхностный `Object.assign` верхнего уровня.
+- **Пагинация инспектора.** В MCenter «Показать ещё» — клиентский срез 300→+300 до
+  лимита; в инспекторе кнопка шлёт `offset`, но сервер его игнорирует (`/api/inspector/list`
+  отдаёт первые 100, `why-map` offset поддерживает).
+- **Поля UI.** `usable` есть в API сущности, но не выводится в UI; часть данных
+  («предположения/неизвестно/ожидает подтверждения») не заполняется.
+- **Безопасность (известные дефекты):** `checkPlan` вызывается до `needConfirm` (валидный
+  план расходуется до 400); `/api/security/status` показывает лимиты из `security.js`,
+  а не фактические `rateRules`; журнал событий синхронный и пишет два события на 429 и
+  на отказ `hookAuth`; кэш nonce вытесняет FIFO (возможен повтор под флудом); версия
+  хука из `hello` записывается до проверки токена; ключ rate limit для GET —
+  управляемый клиентом query-параметр; `confirm:true` — не аутентификация.
+- **Файловый менеджер:** legacy-`.otbak` без sidecar восстанавливается без эталона
+  целостности; при ошибке пост-проверки отката нет; ротации `.otbak.<ts>` не чистятся;
+  файлы >64 МБ нельзя бэкапить/перезаписывать; `/api/fm/download` без лимита размера;
+  архивы через ФМ только читаются.
+- **Обновление после 0.90:** исходники C# и собранные DLL от 0.90 (маркеры 0.90,
+  `X-OT-Hook`, `hookToken` присутствуют), но живой прогон Unity не выполнялся.
 
-## Перенесено на 0.91 (P1/P2)
+## TODO (0.91)
 
-- T-01 Полноценный визуальный редактор событий: редактирование команд/страниц, маршруты
-  движения (симуляция moveType), переходы/переключатели на карте, отмена изменений из
-  карточки; запись только декларативными act с confirm+snapshot+recheck.
-- T-02 RGSS: self-switch в снимке/восстановлении; `turns=0` (согласовать валидатор и
-  генератор); per-game `mkxp.json`; сохранять пользовательские preload-скрипты.
-- T-03 XP/VX: живые прогоны (нужны подходящие копии); проверить шов `Window_Message#refresh`.
-- T-04 Unity Mono/IL2CPP: адаптеры инспектора/снимков или официальная матрица «вне
-  инспектора»; живой прогон 0.90+ DLL.
-- T-05 JSON: глубокий `patch` (рекурсивный merge с лимитами), RGSS-объекты (Hash/Array)
-  в снимках или явный фильтр `var.json` для RGSS.
-- T-06 Локализация сущностей: хранилище метаданных (engine, id, origLang, source, updated),
-  UI-колонки, приоритет manual > user > builtin > mt > original.
-- T-07 Серверный `EngineScheduler` (приоритеты live>autotr>batch, лимит на движок/игру,
-  отмена AbortSignal, общий дедлайн, 429/Retry-After/backoff) и асинхронный TrsCache.
-- T-08 `launch.js`/`fonts.js` на единый `engine.js`; порядок установки хуков по приоритету
-  0.90; UE4SS/Godot в batch-путях (сейчас installAllHooks возвращает skipped/errors).
-- T-09 Прочее из 0.88/0.89: godottext Variant (PackedStringArray/NodePath/Signal),
-  wolf Shift-JIS/NO_KEY, overlay.html res.ok, захват экрана с тайм-аутом, автотесты
-  переключения игр/гонок UI в браузере.
-- T-10 ФМ: потоковые лимиты для больших архивов (wolf целиком в память), квота/очистка
-  `.trash`, диагностика `.utoc/.ucas` (зашифрованные контейнеры), Shift-JIS предпросмотр.
+### Редактор событий
+- T-EV1 Добавление страниц события.
+- T-EV2 Редактирование страниц (условия, триггер, спрайт, движение).
+- T-EV3 Удаление страниц.
+- T-EV4 Редактирование команд события (добавление/правка/удаление, безопасная модель).
+- T-EV5 Моделирование маршрутов движения.
+- T-EV6 Переходы между картами.
+- T-EV7 Отмена изменений из карточки (полный undo, не только откат снимком).
+
+### Локализация сущностей
+- T-LOC1 Метаданные: `id`, `origLang`, `source`, `updated` (отдельное хранилище или
+  расширение `varloc`).
+- T-LOC2 UI для метаданных и колонок (движок, язык оригинала, дата обновления).
+- T-LOC3 Исправить ключ `k` (UI передаёт `CFG.engine` вместо совместимого значения) и
+  сохранение `kind`/`srcLang` в `setUser`; не удалять auto-записи при открытии карточки.
+
+### Производительность и перевод
+- T-PERF1 `EngineScheduler`: приоритеты live > autotr > batch, лимиты на движок/игру.
+- T-PERF2 Отмена запросов (`AbortSignal`) на сервере.
+- T-PERF3 Ограничение параллельности на уровне сервера.
+- T-PERF4 Обработка 429: `Retry-After`, backoff, отличие от прочих 4xx.
+- T-PERF5 Асинхронный `TrsCache` (worker/`fs.promises`), TTL/GC.
+- T-PERF6 Убрать синхронное сканирование в `autotr.start` из `/api/launch`.
+- T-PERF7 Кэш результатов graph/why, ограничение обхода всех событий в `why`.
+- T-PERF8 Сократить запросы live-refresh инспектора (3 запроса + вся история).
+- T-PERF9 Кэш `translatePhrases` в i18n.
+- T-PERF10 Убрать/смягчить синхронные стартовые вызовы хуков (см. PARTIAL) и `walk()`
+  NW.js, `SweepTexts`/`PollFontScale` Unity.
+- T-PERF11 Полный перенос `launch.js`/`fonts.js` на `engine.js` и порядок установки хуков по приоритету 0.90.
+
+### RGSS
+- T-RGSS1 Self-переключатели в снимках/восстановлении.
+- T-RGSS2 `turns=0` в `state.add` (согласовать валидатор и генератор; сейчас отклоняется).
+- T-RGSS3 `mkxp.json` per-game вместо общего.
+- T-RGSS4 Сохранение пользовательских preload-скриптов.
+- T-RGSS5 Снимки Hash/Array переменных (или явный фильтр `var.json` для RGSS).
+- T-RGSS6 Проверить и исправить шов `Window_Message#refresh` для XP.
+- T-RGSS7 Проверить `SyntaxError` RGSS2/Ruby 3.1 для VX на актуальном mkxp-z.
+
+### Unity
+- T-UNITY1 Живой прогон Unity Mono (BepInEx / legacy `OtMonoBoot`).
+- T-UNITY2 Живой прогон Unity IL2CPP (MelonLoader + .NET 6).
+- T-UNITY3 Адаптер инспектора (или официальная матрица «вне инспектора»).
+- T-UNITY4 Снимки/восстановление (или официальный отказ в матрице).
+- T-UNITY5 Синхронизировать сборку DLL с исходниками и покрыть проверкой.
+
+### Другие движки
+- T-ENG1 XP: живой прогон (см. BLOCKED).
+- T-ENG2 VX: живой прогон (см. BLOCKED).
+- T-ENG3 Godot: живой прогон, рантайм-хук, Godot 4.5+ path overrides.
+- T-ENG4 Wolf RPG: живой прогон, современное шифрование (3.31+/Pro).
+- T-ENG5 KiriKiri: живой прогон, шифрованные XP3.
+- T-ENG6 Unreal: живой прогон, покрытие UMG (не только TextBlock), IoStore/Oodle.
+- T-ENG7 UE4SS/Godot в batch-путях.
+- T-ENG8 MZ отдельно от MV в batch и полный живой прогон MZ (перевод/снимки/инспектор).
+- T-ENG9 VX Ace: перепроверить живьём перевод, снимки/восстановление и инспектор.
+
+### Безопасность
+- T-SEC1 Исправить порядок `needConfirm` → `checkPlan` (не расходовать план до подтверждения).
+- T-SEC2 `/api/security/status`: показывать фактические `rateRules`.
+- T-SEC3 Журнал событий: убрать двойные записи на 429/отказ, сделать асинхронную
+  буферизованную запись или ограничение частоты событий.
+- T-SEC4 Nonce-кэш: вытеснение по `exp`/отказ вместо FIFO; либо ограничение частоты
+  уникальных nonce.
+- T-SEC5 Записывать версию хука из `hello` только после проверки токена.
+- T-SEC6 Ключ rate limit не брать из клиентского query для GET (или комбинировать с IP).
+- T-SEC7 Одноразовые планы/идемпотентность для остальных опасных операций.
+- T-SEC8 Файлы: legacy-`.otbak` без sidecar (политика), откат при ошибке пост-проверки,
+  очистка старых ротаций, лимит `/api/fm/download`.
+
+### Инспектор/MCenter/UI
+- T-MC1 Серверный offset для `/api/inspector/list`.
+- T-MC2 `cycles` в графе (реальный расчёт или убрать поле), кэш графа.
+- T-MC3 История: писать/сопоставлять `mapId`/`classId`/`commonEventId`.
+- T-MC4 Заполнять `assumed`/`user`/`pending` в `dataClasses` или убрать из контракта.
+- T-MC5 Условия `eq/neq` с объектами → `unknown`.
+- T-MC6 Глубокий `patch` JSON (рекурсивный merge с лимитами).
+- T-MC7 RGSS: согласовать поведение GET/preview (скрыть редактор или поддержать) и
+  `op:'patch'`.
+- T-MC8 Показывать `usable` и метаданные в UI; убрать серверный `offset`-обман кнопки.
+- T-MC9 Новые скриншоты для README (MCenter, персонаж, граф, ФМ, диагностика) и
+  обновление `docs/screenshots/library.png` при изменении интерфейса.
+- T-MC10 Тесты на новые фиксы (CRLF-чувствительность закрыта; добавить UI-гонки, offset,
+  object-условия).
+
+## BLOCKED
+
+- Живые прогоны XP, VX, Wolf RPG, KiriKiri в 0.90: в окружении аудита нет подходящих
+  копий игр (см. `docs/audit/090-engines.md`). Нужны тестовые копии (официальные демо или
+  собственные синтетические проекты).
+
+## DEFERRED
+
+- Мобильная сторона (Winlator/APK) — отложено решением владельца (TODO-088).
+- Подпись кода и снижение антивирусных срабатываний DLL-загрузчиков — вне объёма 0.90/0.91.
+
+## OBSOLETE
+
+- `StartWithTool.bat` как способ установки — заменён лаунчером приложения и
+  `RemoveOpenTranslator.bat`; упоминание удалено из hooks/README.md.
+- Утверждение README «Unity Mono: 10 из 20 тестовых игр» — неподтверждено в 0.90, удалено.
+- Задачи публикации 0.90 и ветка `dev-090` — выполнено: релиз v0.90 опубликован, ветка
+  удалена.
+
+## Planned for 0.91
+
+1. Редактор событий: страницы и команды (T-EV1..T-EV7).
+2. RGSS: self-switch в снимках (T-RGSS1), `turns=0` (T-RGSS2), JSON/объекты (T-RGSS5),
+   проверка XP/VX при наличии копий (T-RGSS6, T-RGSS7, T-ENG1, T-ENG2).
+3. Unity: живые прогоны и адаптеры/матрица (T-UNITY1..T-UNITY5).
+4. Производительность: `EngineScheduler`, отмена, 429, асинхронный `TrsCache`, устранение
+  синхронных стартовых вызовов (T-PERF1..T-PERF11).
+5. Локализация сущностей: метаданные и исправление ключа (T-LOC1..T-LOC3).
+6. Безопасность: порядок plan/confirm, статус лимитов, журнал, nonce, rate-key, планы
+   (T-SEC1..T-SEC8).
+7. Инспектор/UI: серверная пагинация, кэш графа, история, условия, JSON patch, скриншоты
+   (T-MC1..T-MC9).
+8. Движки: MZ/VX Ace живые перепроверки, Godot/Wolf/KiriKiri/Unreal (T-ENG3..T-ENG9).
 
 ## Проверки 0.90
 
-- `docs/TEST-REPORT-090.md` — 108 наборов, живые прогоны MV/MZ/VX Ace/Ren'Py/NW.
+- `docs/TEST-REPORT-090.md` — 108 наборов; автоматический прогон 108 passed (повторён
+  01.01.2027 в ходе аудита документации); живые проверки 0.90 — MV/MZ/VX Ace/Ren'Py/NW.js
+  (задокументированы, в ходе аудита документации не повторялись).
 - `docs/SECURITY-REPORT-090.md` — реализованные меры и остаточный риск.
 - `docs/COMPATIBILITY-090.md` — матрица движков и совместимость данных.

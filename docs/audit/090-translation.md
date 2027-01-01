@@ -1,4 +1,8 @@
 # Аудит системы перевода OpenTranslator 0.89 → требования 0.90
+> **Статус:** это снимок базового кода 0.89, сделанный до реализации 0.90. Находки
+> ниже описывают состояние 0.89; что реализовано и что осталось — см.
+> `docs/REPORT-090.md` и `docs/TODO-090.md`.
+
 
 Снимок: 2027-01-01 16:15 MSK (UTC+3), ветка `dev-090` (база 0.89), Node без npm-зависимостей. Код не редактировался — создан только этот файл.
 sha256-16: `index.js 867d2f9cf35938a5` (4925), `engines.js 86c8ecfee1598622`, `trs.js e844f6412523f322`, `autotr.js 98376acf8c5be6e4`,
@@ -12,11 +16,11 @@ sha256-16: `index.js 867d2f9cf35938a5` (4925), `engines.js 86c8ecfee1598622`, `t
 |---|---|
 | Движки | `withTimeout` (AbortController) 20/30/15/60 с `engines.js:24-32,103,120,183`; google >6000 → POST `:65-69`; `chunkForGoogle` 25/6000 + solo `:39-52`; `translateGoogleBatch` `:83-104`; кэш модели 5 мин `:109-129`; `<think>` `:134-146`; `enabled` `:235`. |
 | Повтор/fallback | 2 попытки primary + 300 мс + 1 fallback, 4xx без повтора `index.js:1052-1076`, `fallbackEngine` `:1055-1057`. |
-| Дедуп | `translateInflight` ключ `eng|from|to|exe(lower,\|text` `index.js:1080,1098-1101,1116-1120`; refresh мимо. |
+| Дедуп | `translateInflight` ключ: eng, from, to, exe(lower), text `index.js:1080,1098-1101,1116-1120`; refresh мимо. |
 | trs | атом. запись tmp+rename `trs.js:19-28`; `get/put/putMany/update/merge/clear` `:54-141`; `__proto__` `:30-38`; буфер LRU 8 `index.js:1128-1180`; flush 600 мс `:1141-1149`, live 200 / batch 400 `:1111,1339`, n≤150 сразу `:1111`, смена from/to `:1168`, exit `:1289-1290`. |
 | Роут | `/api/game/translate`: алиас exe `:2856`, per-game from `:2860`, refresh `:2877`, ошибка → 200+оригинал+error `:2879-2882`, кэш-хит+глоссарий `:1090-1096`. |
 | autotr | фон, concurrency 4, resume, 25 ошибок → стоп `autotr.js:33-37,202-233`; save 1.2 с `:35,210-220`; API `index.js:2423-2444`. |
-| batch | `stop()` кооперативно `batch.js:345-348,479,500`; google 25×≤6 воркеров `:471-496`, не-google ≤8 `:510`; `/api/batch/stop|clear` `index.js:2417-2422`. |
+| batch | `stop()` кооперативно `batch.js:345-348,479,500`; google 25×≤6 воркеров `:471-496`, не-google ≤8 `:510`; `/api/batch/stop`, `/api/batch/clear` `index.js:2417-2422`. |
 | Язык | доли письменностей `langdetect.js:11-38`; `ensureGameLang` по 400 строкам `index.js:951-967`. |
 | MV/MZ | `translate()` кэш→фон `mv:887-896`; `scheduleTranslate`+`pendingTr` `:1086-1141`; `refreshMessageWindow` на месте `:1008-1084`; `scheduleUiTranslate` `:1516-1541`; `drawText/drawTextEx` `:1664-1717`; кэп 5000 FIFO `:42-55`; overlay коалесценция `.catch` `:491-517`; `bridgePost` 3 с `:859`; мост 6 с `:206-238`. |
 | RGSS | `open 2/read 4` `rb:110-111`; ошибка не в кэш `:121`; `CACHE_MAX=10000` `:85-98`; overlay 1 воркер+ячейка `:242-314`; hello/mapper 1/2 `:180-236`; мост 12–16×0.5 с `:1204-1230`; `copy_last` timeout 2 `:149-166`. |

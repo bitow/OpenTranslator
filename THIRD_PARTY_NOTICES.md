@@ -5,7 +5,7 @@ These components are not part of the MIT-licensed source. They are not stored in
 | Component | Where | License (file in package) | Source |
 |---|---|---|---|
 | mkxp-z (RGSS player) | `runtime/mkxp-z` | GPL-3.0 (`LICENSE.txt`) | https://github.com/mkxp-z/mkxp-z |
-| Ruby standard library | `runtime/mkxp-z/stdlib` | Ruby / BSD-2-Clause (`RUBY-COPYING.txt`) | https://github.com/ruby/ruby |
+| Ruby standard library | `runtime/mkxp-z/stdlib` | Ruby / BSD-2-Clause (`runtime/mkxp-z/RUBY-COPYING.txt`) | https://github.com/ruby/ruby |
 | BepInEx 5.4.23.6 | `hooks/unity/bepinex` | MIT (`LICENSE-BepInEx.txt`) | https://github.com/BepInEx/BepInEx |
 | UnityDoorstop (BepInEx `winhttp*.dll`) | `hooks/unity/bepinex` | LGPL-2.1 (`LICENSE-UnityDoorstop.txt`) | https://github.com/NeighTools/UnityDoorstop |
 | MelonLoader 0.7.5 | `hooks/unity/melonloader` | Apache-2.0 (`MelonLoader/Documentation/LICENSE.md`) | https://github.com/LavaGang/MelonLoader |

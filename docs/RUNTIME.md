@@ -1,15 +1,14 @@
 # Runtime files not stored in git
 
-Copy these from a release package (or the upstream projects) into the same paths:
+These files are not tracked by git. They are included in release packages (or can be copied from the upstream projects) into the same paths:
 
-- `runtime/mkxp-z/` — RGSS player. Файл `runtime/mkxp-z/mkxp.json` — **рабочий** конфиг:
-  `server/launch.js` перезаписывает его перед каждым запуском RGSS-игры (`gameFolder`,
-  `rubyLoadpath`); в релиз и git он не входит (`tools/check-release.js` отвергает пакет
-  с ним, создаётся заново при запуске; эталон — `mkxp.json.zipdefault`)
-- `runtime/rgss-launcher/ot_rgss_launcher.exe` — build with `node tools/build-rgss-launcher.js`
-- `hooks/unity/bepinex/` — BepInEx 5.4.23.6, including `winhttp.dll` and `winhttp_x86.dll`
-- `hooks/unity/melonloader/` — MelonLoader, `winhttp.dll`, and the built `Mods/OtHook.dll`
-- `hooks/unity/bin/` — built with `tools/build-unity-*.js`
-- `hooks/ue/ue4ss/` — `dwmapi.dll` and the UE4SS tree (the `OtHook` mod is already in the repository)
+- `runtime/mkxp-z/` — RGSS player (includes `LICENSE.txt` and `RUBY-COPYING.txt`). The file `runtime/mkxp-z/mkxp.json` is a **working** config: `server/launch.js` rewrites it before each RGSS game launch (`gameFolder`, `rubyLoadpath`). It is not part of git or release packages (`tools/check-release.js` rejects a package containing it; it is created on launch; the template is `mkxp.json.zipdefault`).
+- `runtime/rgss-launcher/ot_rgss_launcher.exe` — built with `node tools/build-rgss-launcher.js`; source `ot_rgss_launcher.cs` is next to it.
+- `hooks/unity/bepinex/` — BepInEx 5.4.23.6, including `winhttp.dll`, `winhttp_x86.dll`, and license files (`LICENSE-BepInEx.txt`, `LICENSE-UnityDoorstop.txt`, `THIRD-PARTY.md`).
+- `hooks/unity/melonloader/` — MelonLoader 0.7.5, `winhttp.dll`, the built `Mods/OtHook.dll`, and `MelonLoader/Documentation/` with license texts (`LICENSE.md`, `NOTICE.txt`, `LICENSE-Il2CppInterop-LGPL-3.0.txt`, `LICENSE-GPL-3.0.txt`, `THIRD-PARTY.md`).
+- `hooks/unity/bin/` — built with `tools/build-unity-*.js` (`OtHook.dll`, `OtMonoBoot.dll`, `OtAutoPlay.dll`).
+- `hooks/ue/ue4ss/` — `dwmapi.dll` and the UE4SS tree (the `OtHook` mod is already in the repository).
 
-`hooks/unity/refs/` holds Unity assemblies for building only. Never publish it.
+`hooks/unity/refs/` holds proprietary Unity engine assemblies for building only. Never publish it; it is not included in release packages.
+
+Third-party components and their licenses are listed in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).

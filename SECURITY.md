@@ -2,4 +2,23 @@
 
 Please report vulnerabilities through GitHub **private vulnerability reporting** (Security tab), not in public issues. Include the version, steps to reproduce and the impact.
 
-`data/config.json` may contain an API key. Remove it before sharing logs or files.
+## Supported versions
+
+| Version | Supported |
+|---|---|
+| 0.90 | Yes (current) |
+| 0.89 and older | No (historical releases) |
+
+## Sensitive local data
+
+The application keeps state in the `data/` folder next to it:
+
+- `data/config.json` may contain an API key for an OpenAI-compatible provider. Remove it before sharing the file or logs.
+- `data/hook-secret` is a secret used to derive per-game hook tokens (32 hex characters, mode 0600). Do not share it.
+- `data/logs/events.jsonl` and `data/fm-journal/*.jsonl` are security and file-operation journals; they may contain game paths and names.
+- `data/library.json`, snapshots, presets and translation caches contain game paths and game text.
+
+## Scope notes
+
+- The local HTTP API is bound to `127.0.0.1` and has no user login; `confirm:true` is a safety confirmation, not authentication. Do not expose the port beyond loopback.
+- Protection mechanisms, threat model and known limitations are documented in [docs/SECURITY-REPORT-090.md](docs/SECURITY-REPORT-090.md).

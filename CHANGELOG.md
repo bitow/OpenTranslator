@@ -4,16 +4,74 @@
 
 ## 0.90
 
-- Security: strict hook authorization for 0.90 hooks (`X-OT-Hook` per game plus `X-OT-Nonce`/`X-OT-Ts` replay protection), compatibility mode with diagnostics for older hooks (`/api/security/status`, `/api/security/events`, `data/logs/events.jsonl`), token-bucket rate limiting (429 + `Retry-After`), constant-time token comparison, overlay toggle now requires the hook token.
-- Dangerous operations require server-side confirmation: `confirm:true` (otherwise 400 `confirm_required` with a plan: object, values, count, consequences) for snapshot restore, preset apply/import, cheats apply/clear, mutating cheat actions, code eval, Ren'Py variable set, file operations, collection apply, glossary and trs import, hook removal. A pre-change snapshot (`pre-restore`) is created automatically before restore, preset apply, cheats apply and mass map actions.
-- Transactional protection: one-time `planId` (TTL 60 s) for restore and presets from dryRun; mismatch or reuse returns 409 `stale_plan` without changes. Inspector activation returns `planId`, re-checks condition `from` values against a fresh snapshot and refuses with `no_live_state` when no live snapshot exists.
-- Async translation queues (no game-thread blocking): MV/MZ `drawText`/`drawTextEx` no longer use synchronous XHR (cache + negative TTL, background pool with dedupe/AbortController, window refresh on arrival; async `commandTick`/`mapperLoad`/`hello`); RGSS worker thread with queue and refresh on `update`/`refresh`; Ren'Py background worker with `config.replace_text` and `restart_interaction`; Unity Mono/IL2CPP background thread applying translations in `Tick`/`OnUpdate`; NW.js pool/cache cap/async bridge start. All hooks send nonce/timestamp headers and report version 0.90 in hello. Unity hook DLLs rebuilt for 0.90 (token + config bridge support).
-- MCenter/inspector: interactive dependency graph (`GET /api/inspector/graph`, `public/graph.js` SVG with zoom/pan, search, filters, reverse search, node expansion, cycle guard, truncation indicator); "Why is it unavailable?" (`GET /api/inspector/why`, `/why-map`) with available/blocked/unknown verdicts, blockers, script conditions reported as unknown, UI panel and activation plan with undo; JSON variable editor (`server/varjson.js`, act `var.json`, `GET/POST /api/inspector/var-json`, preview/diff/apply/rollback, object values preserved in snapshots); entity `originalData`, data-source classes, history for skill/state/class/map/common events; character parameters with base/equipment/state/buff breakdown (`calculated`), traits, immunities, TP in UI, equip slot types, learn conditions; RGSS relations resolved by names; `mvdata` index invalidated by map file mtime/size; list pagination and request cancellation.
-- File manager: backup sidecar metadata (size/sha256/mtime), verified atomic restore, first original `.otbak` kept immutable (rotated `.otbak.<ts>`), `.otbak`/`.trash` protected from editing, corrupt trash metadata rejected, Windows reserved names, `hash`/`verify`/`compare`/`journal`/`restore-batch`, archive list pagination, `archive/search`, `archive/diag`, `archive/verify`; operation journal (`data/fm-journal`); XP3 encrypted/zlib limits, RPA-3.2 support, Unreal PAK size checks and `verifyIndex`; hook backups rotated on game updates, `ot_hook_manifest.json`, safe `removeHooks`/uninstall with sha256 verification, `hookToken` preserved by hook refresh.
-- Engines: unified detector `server/engine.js` (MV, MZ, VX Ace, XP, VX, Unity Mono, Unity IL2CPP, Ren'Py, NW.js, Godot, Wolf, KiriKiri, Unreal) used by the cheat engine and batch pipeline; `GET /api/engine/detect`. Live checks in 0.90: MV, MZ, VX Ace (mkxp-z), Ren'Py, NW.js (launch, hook 0.90 verified, state/inspector/map/graph/why/translation where applicable).
-- UI/performance: MCenter no longer re-renders every 1.5 s because of playtime (stable snapshot part, targeted volatile updates, focus/input protection, scroll preservation); map search filters the selected map; `json`/`bool` variable types do not overwrite objects with numbers; batch operations pin the selected game; event/restore guards; localization search keeps cursor; scanner cache; "Show more" pagination; ARIA/keyboard for MCenter tabs; 144 new i18n keys and 2 fixed keys (en/ja/zh/hi parity).
-- Licenses: `THIRD_PARTY_NOTICES.md` corrected (BepInEx 5.4.23.6 is MIT, mkxp-z is GPL-3.0) and license texts added next to the bundled third-party components (BepInEx, UnityDoorstop, Ruby stdlib, MelonLoader dependencies, UE4SS).
-- Tests: 108 suites, 108 passed (10 new 0.90 suites); docs: `docs/AUDIT-090.md`, `docs/REPORT-090.md`, `docs/TEST-REPORT-090.md`, `docs/SECURITY-REPORT-090.md`, `docs/COMPATIBILITY-090.md`, `docs/TODO-090.md`, area audits in `docs/audit/090-*.md`.
+Release date: 1 January 2027. Full release report: [docs/REPORT-090.md](docs/REPORT-090.md); engine matrix: [docs/COMPATIBILITY-090.md](docs/COMPATIBILITY-090.md); test protocol: [docs/TEST-REPORT-090.md](docs/TEST-REPORT-090.md).
+
+### Added
+
+- **Dependency graph** (`GET /api/inspector/graph` + `public/graph.js`): interactive SVG graph with pan/zoom, search, filters, depth 0-4, edge certainty (`exact`/`assumed`/`unknown`), node expansion, reverse search for MV/MZ, limits of 400 nodes and 600 edges, truncation indicator.
+- **"Why is it unavailable?"** (`GET /api/inspector/why`, `/why-map`): `available`/`blocked`/`unknown` verdicts, blockers, active/inactive pages, script conditions reported as `unknown`, UI panel and activation plan (confirmation, snapshot, re-check, undo).
+- **JSON variable editor** (`server/varjson.js`, act `var.json` for MV/MZ, `GET/POST /api/inspector/var-json`): validation limits (64 KB, depth 16, key/array/string limits, prototype ban), preview, diff, apply, rollback; snapshots preserve object variable values.
+- **Entity model**: `originalData`, `source.fields`/`origins`/`dataClasses`, character parameter breakdown (base/equipment/state/buff/other/final, `calculated`), traits, immunities, TP, equipment slots by `slotType`, learnable skills and learn conditions, history for skill/state/class/map/common events.
+- **File manager**: backup sidecar metadata (size/SHA-256/mtime), `hash`/`verify`/`compare`/`journal`/`restore-batch`, archive list pagination, `archive/search`, `archive/diag`, `archive/verify`, operation journal (`data/fm-journal`), Windows reserved names.
+- **Engine detector** `server/engine.js` (MV/MZ, XP/VX/VX Ace, Unity Mono/IL2CPP, Ren'Py, NW.js, Godot, Wolf RPG, KiriKiri, Unreal) and `GET /api/engine/detect`.
+- **Hook lifecycle**: `ot_hook_manifest.json`, backup rotation for MV/NW/RGSS/Unity, `removeHooks`/uninstall with SHA-256 verification, `/api/hooks/status`, `/api/hooks/remove`, `hookToken` preserved by hook refresh.
+- **Diagnostics**: `GET /api/security/status`, `/api/security/events`, hook status, engine detection, file-manager journal.
+
+### Improved
+
+- **Asynchronous translation queues** in hooks: MV/MZ `drawText`/`drawTextEx` no longer use synchronous XHR (cache + negative TTL, background pool with dedupe and `AbortController`, window refresh on arrival; async `commandTick`/`mapperLoad`/`hello`); RGSS worker thread with queue and window refresh; Ren'Py background worker with `config.replace_text` and `restart_interaction`; Unity Mono/IL2CPP background thread applied in `Tick`/`OnUpdate`; NW.js fetch pool, cache cap and async bridge start.
+- **Hook protocol**: all 0.90 hooks send `X-OT-Ts`/`X-OT-Nonce` and report version `0.90`; Unity hook DLLs rebuilt for 0.90 with token and config (`bridge`, `hookToken`) support.
+- **MCenter performance and UI**: no full re-render every 1.5 s because of playtime (stable snapshot part, targeted volatile updates, focus/input protection, scroll preservation); selected-map search fix; `json`/`bool` variable types; batch operations pin the selected game; event/restore guards; localization search cursor; scanner cache; "Show more" pagination; ARIA/keyboard for MCenter tabs.
+- **Inspector**: `mvdata.index()` invalidation by map file mtime/size; request cancellation and 20 s timeout; history by entity type; RGSS relations resolved by names; preview metadata.
+- **File manager and archives**: XP3 encrypted/zlib limits and typed errors, RPA-3.2 support, Unreal PAK size checks and `verifyIndex` (SHA1 index/FDI/records), PCK/PAK limits, corrupt trash metadata rejected.
+- **Localization**: 144 new interface keys (en/ja/zh/hi parity; 1590 total per language), two fixed keys and concatenated strings; entity/variable name localization through the existing `varloc` store.
+- **Licensing**: `THIRD_PARTY_NOTICES.md` corrected (BepInEx 5.4.23.6 is MIT, mkxp-z is GPL-3.0); license texts added next to bundled third-party components (BepInEx, UnityDoorstop, Ruby stdlib, MelonLoader dependencies, UE4SS).
+
+### Security
+
+- **Security layer** `server/security.js`: token-bucket rate limiting (429 + `Retry-After`), nonce/timestamp replay protection, one-time `planId` (HMAC-SHA256, 60 s TTL), event ring buffer with JSONL journal (`data/logs/events.jsonl`).
+- **Strict hook authorization for 0.90 hooks**: per-game token `X-OT-Hook` plus `X-OT-Nonce`/`X-OT-Ts`; constant-time token comparison; compatibility mode with diagnostics for older hooks (`legacy` list); `/api/overlay/toggle` now requires the hook token; CORS allows the nonce/timestamp headers.
+- **Server-side confirmation** (`confirm:true`, otherwise `400 confirm_required` with a plan) for snapshot restore, preset apply/import, cheats apply/clear, mutating cheat actions, `mv/eval`, `renpy/vars/set`, file-manager write/rename/mkdir/delete/copy/restore routes, collection apply, glossary and trs import, hook removal.
+- **Transactional protection**: dry-run `planId` for snapshot restore and preset apply (mismatch or reuse returns `409 stale_plan` without changes); pre-change snapshots (`pre-restore`) before restore, preset apply, cheats apply and mass map actions; inspector activation has its own one-time plan and re-checks `from` values against a fresh snapshot (`no_live_state` when unavailable).
+- **File safety**: first original `.otbak` kept immutable with rotation (`.otbak.<ts>`), sidecar verification and atomic restore with post-restore SHA-256 check, `.otbak`/`.trash` protected from editing, corrupted trash metadata rejected, archive bounds and zlib limits, hook manifest and safe uninstall with SHA-256 verification.
+
+### Fixed
+
+- MCenter no longer rebuilds the active tab every 1.5 s because of playtime, preserving scroll, focus and open inputs.
+- Map search now filters the selected static map instead of the live snapshot events.
+- Object-valued variables are no longer overwritten by number edits or lost in snapshots (`var.json`, preserved object values).
+- A truncated or empty `.otbak` can no longer overwrite a healthy game file; backup metadata is verified before restore.
+- Hook refresh no longer drops `hookToken` from `ot_hook_config.json`; hook updates rotate backups instead of overwriting and do not delete updated game originals.
+- RGSS character-to-skill relations use names correctly; the MV data index is invalidated when map files change.
+- Missing English strings and concatenated UI messages fixed (including two missing keys and string joins).
+
+### Compatibility
+
+- Data formats are compatible with 0.89: `config.json`, `library.json`, `trs/`, `varloc/`, `cheats/`, snapshots and presets load as before; old snapshots without object values are read unchanged.
+- Hooks in game folders are updated on launch/refresh; `ot_hook_config.json` receives `version: "0.90"` and keeps `hookToken`; Unity hook DLLs are rebuilt.
+- API change for clients: dangerous operations require `confirm: true` (old clients receive `400 confirm_required` with a plan); `planId` is optional.
+- Live checks in 0.90: RPG Maker MV (full cycle), MZ (launch, hook, state, caps), VX Ace via mkxp-z (launch, hook, state, caps), Ren'Py (hook hello, 27 store variables, caps), NW.js (hook hello, caps refusal). XP, VX, Unity Mono/IL2CPP, Godot, Wolf RPG, KiriKiri and Unreal were not live-tested in 0.90.
+
+### Testing
+
+- 108 test suites, 108 passed, 0 failed (98 base + 10 new 0.90 suites: security, server HTTP integration, async hooks, graph/why, MCenter entity model, varjson, file/archive protection, hooks update, UI, engine detector).
+- Existing tests updated consciously: sync XHR requirements replaced with async queue checks, object variable expectations, `.otbak` protection and journal expectations, `confirm:true` payloads for dangerous routes, MV fixtures with `index.html` for the unified detector.
+- CI (`.github/workflows/ci.yml`, Windows, Node 20 and 22) is green; CRLF-sensitive regexes were fixed and `.gitattributes` now enforces LF for text files.
+- Release package `OpenTranslator-0.90.zip` (1485 files): `tools/check-release.js --ver=0.90` passed; tests from the unpacked package: 108 passed.
+
+### Known limitations
+
+- The event editor is read-only: adding, editing or deleting event pages/commands, movement-route simulation, map transitions and undo from the card are not implemented (0.91 plan, `docs/TODO-090.md`).
+- RGSS snapshots contain primitives only and no self switches; RGSS JSON variables are rejected on apply; 11 RGSS cheat actions are explicitly unsupported; preload scripts and the shared `mkxp.json` have known limits.
+- RPG Maker MZ shares MV code, but 0.90 live checks covered only launch, hook, state and caps; translation, snapshots and inspector were not re-verified live in 0.90.
+- XP and VX have no live run; the XP message hook seam is unconfirmed; the RGSS2/Ruby 3.1 `SyntaxError` risk was not re-verified.
+- Unity Mono/IL2CPP hooks were rebuilt but not live-tested in 0.90; there is no inspector or snapshot adapter for Unity.
+- Ren'Py supports only simple store variables in the inspector and has no restore; NW.js has no data inspector; Godot, Wolf RPG, KiriKiri and Unreal are experimental offline paths without live confirmation.
+- Translation: the main hook path is asynchronous, but some startup helpers still wait synchronously with short timeouts; there is no central priority scheduler or cancellation; cache entries have no TTL/GC; engine 429 responses are not retried with `Retry-After`.
+- Inspector: server-side list pagination (offset) is not implemented; graph/why results are not cached; the graph `cycles` field is always `false`; object comparison in `eq`/`neq` conditions still uses string conversion; some fields/actions (`usable`, UI metadata columns) are not shown in the UI.
+- Localization: the planned entity metadata store (original language, source, update date, UI columns) is not implemented; a key mismatch between the UI and inspector can drop cached machine-translated names.
+- Security: the HTTP API trusts local callers (`confirm` is a body field, not authentication); security state resets on restart; the nonce cache evicts the oldest entry under flood; `planId` is used only for restore and preset apply; the event journal is written synchronously and some rejection paths write two events; `/api/security/status` reports default limits rather than the effective rules; the hook version from `hello` is recorded before token verification.
+- File manager: archives are read-only; encrypted XP3/PAK/PCK and RPA 4.0 are refused; Oodle/LZ4 and Wolf modern encryption are unsupported; files over 64 MB cannot be backed up or overwritten; old `.otbak.<ts>` rotations are not pruned; a legacy `.otbak` without sidecar has no integrity baseline.
 
 ## 0.89
 
