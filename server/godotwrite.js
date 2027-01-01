@@ -70,7 +70,7 @@ function buildDirectory(files, version, rawNames) {
   let size = 4;
   for (const f of files) {
     // Godot <= 4.3 (v1/v2) хранит имена записей каталога С префиксом res://
-    // (проверено по реальным пакам — TestGame (v2) и queens_brothel (v1));
+    // (проверено по реальным пакам — варианты формата v2 и v1);
     // без префикса PackedData не найдёт res://project.binary и игра упадёт
     // с "Couldn't load project data at path".
     // Godot 4.4+ (v3/v4) пишет имена БЕЗ префикса (pck_packer.cpp: path

@@ -90,8 +90,7 @@ function readMetadataInfo(metaPath) {
 //
 // Маркер IL2CPP — сам IL2CPP-каталог с global-metadata.dat (у Mono-сборок
 // его нет). GameAssembly.dll обычно лежит рядом с exe (архитектура из него),
-// но у упакованных/защищённых сборок (The Enigma Protector — 2 игры
-// inventory: Hypnotic Idol, My_wife_wants_to_be_an_NTR) assembly
+// но у упакованных/защищённых сборок (The Enigma Protector) assembly
 // вшита в app.exe и файла нет — такие игры детектятся по каталогу
 // (packed: true, gameAssembly: null, arch: null).
 function detectUnityIl2Cpp(gameExe) {

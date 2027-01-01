@@ -26,7 +26,7 @@ function isDialogueLine(ln) {
 }
 
 // KAG3 .ks-файлы: UTF-16LE с BOM, utf8 или Shift-JIS (ANSI). Читаем все три;
-// пишем всегда utf16le+BOM — KAG3 его читает (проверено на Goblin Burrow).
+// пишем всегда utf16le+BOM — KAG3 его читает (проверено на живой KAG3-игре).
 function decodeKs(raw) {
   if (raw.length >= 2 && raw[0] === 0xff && raw[1] === 0xfe) {
     return { text: raw.toString('utf16le').slice(1), enc: 'utf16le' };
@@ -71,7 +71,7 @@ const ATTR_TEXT_TAGS = {
   '名前': ['n', 'text', 'name', 'emb'],
   select: ['n', 'text', 'txt'],        // @select n=" はい "
   choice: ['n', 'text', 'txt'],
-  '選択肢': ['emb', 'n', 'text', 'txt'], // [選択肢 emb="..."] (Goblin Burrow)
+  '選択肢': ['emb', 'n', 'text', 'txt'], // [選択肢 emb="..."] (пример KAG3)
   '選択': ['emb', 'n', 'text', 'txt'],
   caption: ['n', 'text'],
   link: ['hint'],                      // всплывающая подсказка выбора
