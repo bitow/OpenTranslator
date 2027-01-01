@@ -28,7 +28,8 @@ Version **0.89** — see [CHANGELOG.md](CHANGELOG.md).
 |---|---|
 | RPG Maker MV / MZ | Works, verified in a live game |
 | RPG Maker XP / VX / VX Ace (RGSS, via mkxp-z) | VX Ace works, verified in a live game. XP and VX are untested in a live game; the XP message patch does not fire |
-| Ren'Py, NW.js / HTML | Implemented, results vary by game |
+| Ren'Py | Implemented; live variables editor verified in a live game, translation results vary by game |
+| NW.js / HTML | Implemented; hook and font bridge verified in a live game, results vary by game |
 | Unity Mono | Partial (10 of 20 test games connected) |
 | Unity IL2CPP | Weak, needs .NET 6 Runtime |
 | Godot, KiriKiri, Wolf RPG, Unreal | Experimental: files are generated, live translation is not confirmed |

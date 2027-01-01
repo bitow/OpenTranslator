@@ -25,8 +25,8 @@ assert.ok(/Promise\.all\(\[worker\(\), worker\(\), worker\(\), worker\(\)\]\)/.t
 {
   const v = require('../server/varloc');
   assert.strictEqual(typeof v.scriptLangOfName, 'function', 'varloc.scriptLangOfName экспортирован');
-  assert.strictEqual(v.scriptLangOfName('視界範囲'), 'zh', 'кандзи -> zh (уточняется языком игры)');
-  assert.strictEqual(v.scriptLangOfName('お金を手に入れた'), 'ja', 'кана -> ja');
+  assert.strictEqual(v.scriptLangOfName('表示設定'), 'zh', 'кандзи -> zh (уточняется языком игры)');
+  assert.strictEqual(v.scriptLangOfName('文字を表示した'), 'ja', 'кана -> ja');
   assert.strictEqual(v.scriptLangOfName('Hello'), 'en', 'латиница -> en');
 }
 assert.ok(/if \(list\.length >= 3000\) break;/.test(appjs), 'app.js: OTLoc.ensure до 3000 имён');
