@@ -2,6 +2,21 @@
 
 [Русская версия](CHANGELOG.ru.md)
 
+## 0.88
+
+- Local LLM `<think>…</think>` reasoning no longer leaks into translations or the cache.
+- Google: batches are limited by URL length; very long strings are sent via POST instead of being truncated.
+- Auto-translate stops after 25 consecutive errors and resumes on the next launch; stop followed by start works.
+- UI: session languages and music volume are saved; dropping several `.exe` files handles all of them; the duplicate dialog opens the selected game.
+- UI: stale responses no longer overwrite the file manager, collections, cheat history or presets; a failed catalog load keeps the chosen font and background.
+- UI: the Ren'Py log clears when the game changes; sidebar tooltips are no longer overwritten; a 404 from code execution is shown immediately.
+- A broken settings branch (`null`, string) can no longer replace the defaults.
+- Removing the tool after a game update no longer restores the old `index.html` or `mkxp.json`.
+- MV/MZ state snapshots now capture and restore self switches; older snapshots leave them untouched.
+- The inspector shows images from `www/`, including encrypted `.rpgmvp` / `.png_`.
+- Batch mode installs the Unity, IL2CPP and Wolf hooks like a normal launch.
+- RGSS: the actor `profile` field edits the description. KiriKiri: encrypted scripts are skipped.
+
 ## 0.87
 
 Release 0.87: game object inspector in MCenter (characters, skills, states, maps,

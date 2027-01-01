@@ -32,17 +32,42 @@ function withTimeout(promiseFactory, timeoutMs) {
 }
 
 // --- google -----------------------------------------------------------------
+const GOOGLE_URL_BUDGET = 6000; // предел длины q= в адресе запроса
+
+// Разбить строки на пачки: не больше maxCount штук и не длиннее бюджета URL.
+// Строка, которая одна превышает бюджет, получает пачку с флагом solo.
+function chunkForGoogle(texts, maxCount) {
+  const out = [];
+  let cur = [], len = 0;
+  for (let i = 0; i < texts.length; i++) {
+    const l = encodeURIComponent(String(texts[i])).length + 3;
+    if (l > GOOGLE_URL_BUDGET) { out.push({ solo: true, idx: [i] }); continue; }
+    if (cur.length && (cur.length >= (maxCount || 25) || len + l > GOOGLE_URL_BUDGET)) {
+      out.push({ solo: false, idx: cur }); cur = []; len = 0;
+    }
+    cur.push(i); len += l;
+  }
+  if (cur.length) out.push({ solo: false, idx: cur });
+  return out;
+}
+
 // Формат ответа gtx: [[[ "перевод", "оригинал", ... ], ... ], ...]
 async function translateGoogle(text, from, to, opts) {
   const o = opts || {};
   const fetchImpl = o.fetch || fetch;
   const base = (o.engine && o.engine.url) || 'https://translate.googleapis.com/translate_a/single';
-  const q = base + '?client=gtx&sl=' + encodeURIComponent(from) +
-    '&tl=' + encodeURIComponent(to) + '&dt=t&q=' + encodeURIComponent(text);
-  return withTimeout(signal => fetchImpl(q, {
-    signal,
-    headers: { 'User-Agent': 'Mozilla/5.0 (OpenTranslator)' }
-  }).then(async res => {
+  let q = base + '?client=gtx&sl=' + encodeURIComponent(from) +
+    '&tl=' + encodeURIComponent(to) + '&dt=t';
+  const enc = 'q=' + encodeURIComponent(text);
+  const init = { headers: { 'User-Agent': 'Mozilla/5.0 (OpenTranslator)' } };
+  // Длинный текст не помещается в URL (японский — 9 байт на символ,
+  // сервер отвечает 413/414) — такой отправляем телом POST.
+  if (enc.length > GOOGLE_URL_BUDGET) {
+    init.method = 'POST';
+    init.headers['Content-Type'] = 'application/x-www-form-urlencoded;charset=UTF-8';
+    init.body = enc;
+  } else q += '&' + enc;
+  return withTimeout(signal => fetchImpl(q, Object.assign({ signal }, init)).then(async res => {
     if (!res.ok) throw new Error('google: HTTP ' + res.status);
     const data = await res.json();
     const segs = (data && data[0]) || [];
@@ -103,6 +128,23 @@ async function resolveModel(baseUrl, apiKey, fetchImpl, timeoutMs) {
 // : сброс кэша модели (смена настроек движка).
 function resetModelCache() { modelCache.clear(); }
 
+// Reasoning-модели (Qwen, DeepSeek и др.) на локальных серверах кладут
+// рассуждения прямо в content: <think>…</think>. В перевод они не должны
+// попадать (иначе показываются в игре и оседают в кэше).
+function stripReasoning(s) {
+  let t = String(s).trim();
+  // Все закрытые блоки <think>…</think> (Qwen, DeepSeek и др.) — вон; их может
+  // быть несколько: "<think>a</think>Да<think>b</think>" → "Да".
+  t = t.replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, '').trim();
+  if (/^<think(?:ing)?>/i.test(t)) return ''; // обрезано на рассуждениях
+  // Часть шаблонов открывает тег в промпте — в ответе есть только закрывающий.
+  const tail = /<\/think(?:ing)?>/gi;
+  let end = -1, m;
+  while ((m = tail.exec(t)) !== null) end = m.index + m[0].length;
+  if (end !== -1) t = t.slice(end);
+  return t.trim();
+}
+
 // Один запрос к OpenAI-совместимому /chat/completions: messages -> текст
 // ответа модели. Используется и движком перевода, и AI-помощником.
 async function chatCompletions(messages, cfg, opts) {
@@ -135,7 +177,9 @@ async function chatCompletions(messages, cfg, opts) {
     const choice = j && j.choices && j.choices[0];
     const out = choice && choice.message && choice.message.content;
     if (!out || !String(out).trim()) throw new Error('openai: пустой ответ модели');
-    return String(out).trim();
+    const clean = stripReasoning(String(out));
+    if (!clean) throw new Error('openai: пустой ответ модели');
+    return clean;
   }), o.timeoutMs || 60000);
 }
 
@@ -234,4 +278,4 @@ async function translateVarName(name, to, engineId, enginesCfg, opts) {
   return translate(text, from, to, engineId || 'google', enginesCfg, o);
 }
 
-module.exports = { translate, translateGoogle, translateGoogleBatch, translateOpenAI, chatCompletions, aiAsk, AI_SYSTEM_PROMPT, resolveModel, resetModelCache, langName, translateVarName, scriptLangOf };
+module.exports = { chunkForGoogle, stripReasoning, translate, translateGoogle, translateGoogleBatch, translateOpenAI, chatCompletions, aiAsk, AI_SYSTEM_PROMPT, resolveModel, resetModelCache, langName, translateVarName, scriptLangOf };

@@ -2,7 +2,7 @@
 
 Local, open-source game translator for Windows. It launches a game with a small hook, translates dialogue and menus on the fly, and caches the result per game.
 
-Version **0.87** — see [CHANGELOG.md](CHANGELOG.md).
+Version **0.88** — see [CHANGELOG.md](CHANGELOG.md).
 
 [Русская версия](README.ru.md)
 
@@ -14,7 +14,7 @@ Version **0.87** — see [CHANGELOG.md](CHANGELOG.md).
 - Live translation through the free Google endpoint or any OpenAI-compatible server (LM Studio, Ollama, DeepSeek, …); optional fallback provider with retries
 - Per-game translation cache, dictionary editor, glossary, import/export
 - Batch translation of many games with queue cancel and clear
-- Live cheats and variable editor for RPG Maker MV/MZ (a subset for RGSS), with change history, full state snapshots, snapshot-vs-game diff and restore; user presets, favorites
+- Live cheats and variable editor for RPG Maker MV/MZ (a subset for RGSS; a separate variable editor for Ren'Py), with change history, full state snapshots, snapshot-vs-game diff and restore; user presets, favorites
 - MCenter game object inspector: characters (parameters, skills, states, equipment), skills, states, items, maps and events with pages, graphics, condition analysis (switch, variable, self switch, item, actor, gold, level, skill, state), related-object graph, safe condition activation with a snapshot and re-check, preview and in-game event run; full support for RPG Maker MV/MZ, partial for RGSS, honest limitations for Ren'Py and NW.js
 - Automatic background translation of all game text on launch (interrupted tasks resume on the next launch)
 - Variable names found by the cheat tools are shown in the interface language (built-in offline dictionary for ru/en/ja/zh/hi + optional machine translation); original names, IDs and values are never changed; manual overrides, export/import
@@ -27,7 +27,7 @@ Version **0.87** — see [CHANGELOG.md](CHANGELOG.md).
 | Engine | Status |
 |---|---|
 | RPG Maker MV / MZ | Works, verified in a live game |
-| RPG Maker VX Ace (RGSS, via mkxp-z) | Works, verified in a live game. The XP message patch does not fire |
+| RPG Maker XP / VX / VX Ace (RGSS, via mkxp-z) | VX Ace works, verified in a live game. XP and VX are untested in a live game; the XP message patch does not fire |
 | Ren'Py, NW.js / HTML | Implemented, results vary by game |
 | Unity Mono | Partial (10 of 20 test games connected) |
 | Unity IL2CPP | Weak, needs .NET 6 Runtime |
@@ -35,7 +35,7 @@ Version **0.87** — see [CHANGELOG.md](CHANGELOG.md).
 
 ## Quick start
 
-1. Install [Node.js](https://nodejs.org) 18 or newer. Edge or Chrome is used for the app window.
+1. Install [Node.js](https://nodejs.org) 18 or newer (22.15+ recommended: zstd from Node 22.15 is needed for compiled Godot scripts and zstd-compressed Unreal packages). Edge or Chrome is used for the app window.
 2. Download the full package from **Releases** (it contains the third-party runtimes, see [docs/RUNTIME.md](docs/RUNTIME.md)).
 3. Run `Start OpenTranslator.bat`.
 4. Add a game in **Library**, press **Run**, then **Start translating**.

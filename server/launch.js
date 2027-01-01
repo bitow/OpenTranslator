@@ -40,7 +40,9 @@ function installMvHook(gameExe, otDir) {
   let html = fs.readFileSync(idxPath, 'utf8');
   if (!html.includes('ot_hook.js')) {
     const bak = idxPath + '.otbak';
-    if (!fs.existsSync(bak)) fs.writeFileSync(bak, html, 'utf8');
+    // Тега хука нет — это чистый файл игры (в т.ч. после обновления):
+    // бэкап обновляем, иначе удаление вернуло бы старую версию.
+    fs.writeFileSync(bak, html, 'utf8');
     const lines = html.split('\n');
     const out = [];
     const HOOK_TAG = '    <script type="text/javascript" src="js/ot_hook.js"></script>';
@@ -193,7 +195,8 @@ function installRgssHook(gameExe, otDir) {
   cfgObj.postloadScript = [];
   if (raw !== null) {
     const bak = mkxpCfgPath + '.otbak';
-    if (!fs.existsSync(bak)) fs.writeFileSync(bak, raw, 'utf8');
+    // Конфиг без нашего хука — оригинал (возможно, после обновления игры).
+    if (!fs.existsSync(bak) || !raw.includes('_OtScripts/ot_hook.rb')) fs.writeFileSync(bak, raw, 'utf8');
   }
   cfgObj.execName = 'OtGame';
   // stdlib mkxp-z (net/http и пр.) не в дефолтном load path — добавляем
@@ -275,7 +278,9 @@ function installNwHook(gameExe, otDir) {
   let html = fs.readFileSync(idxPath, 'utf8');
   if (!html.includes('ot_hook.js')) {
     const bak = idxPath + '.otbak';
-    if (!fs.existsSync(bak)) fs.writeFileSync(bak, html, 'utf8');
+    // Тега хука нет — это чистый файл игры (в т.ч. после обновления):
+    // бэкап обновляем, иначе удаление вернуло бы старую версию.
+    fs.writeFileSync(bak, html, 'utf8');
     const lines = html.split('\n');
     const out = [];
     let inserted = false;
@@ -511,6 +516,20 @@ function uninstallTool(gameExe, otDir, opts) {
       if (!/\.otbak$/i.test(e.name)) continue;
       try {
         const orig = full.slice(0, -6);
+        // Игру обновили поверх: в index.html уже нет нашего тега — он свежее
+        // бэкапа, старую копию просто убираем.
+        if (/^index\.html$/i.test(path.basename(orig)) && fs.existsSync(orig) &&
+            !fs.readFileSync(orig, 'utf8').includes('ot_hook.js')) {
+          fs.unlinkSync(full);
+          continue;
+        }
+        // То же для mkxp.json (RGSS): конфиг игры обновился — нашего хука в нём
+        // уже нет, и старый бэкап новее не станет.
+        if (/^mkxp\.json$/i.test(path.basename(orig)) && fs.existsSync(orig) &&
+            !fs.readFileSync(orig, 'utf8').includes('_OtScripts/ot_hook.rb')) {
+          fs.unlinkSync(full);
+          continue;
+        }
         // Оригинала может не быть (0Harmony.dll мы переименовываем в .otbak):
         // copyFile создаст его заново, и только после этого бэкап удаляется.
         fs.copyFileSync(full, orig);
@@ -897,7 +916,8 @@ function installKrkrHook(gameExe, otDir) {
 // MV/MZ → Ren'Py → NW.js; RGSS — отдельно, через mkxp-z).
 // Возвращает {mv, renpy, nw, rgss, rgssGameRoot, krkr} — что установилось.
 function installAllHooks(gameExe, otDir) {
-  const info = { mv: null, renpy: null, nw: null, rgss: null, rgssGameRoot: null, krkr: null };
+  const info = { mv: null, renpy: null, nw: null, rgss: null, rgssGameRoot: null, krkr: null,
+    unity: null, il2cpp: null, wolf: null };
   try { info.mv = installMvHook(gameExe, otDir); } catch (e) { /* не MV/MZ */ }
   if (!info.mv) { try { info.renpy = installRenpyHook(gameExe, otDir); } catch (e) { /* не renpy */ } }
   if (!info.mv && !info.renpy) { try { info.nw = installNwHook(gameExe, otDir); } catch (e) { /* не nw */ } }
@@ -906,6 +926,10 @@ function installAllHooks(gameExe, otDir) {
     if (rgss) { info.rgss = rgss.config; info.rgssGameRoot = rgss.gameRoot; }
   } catch (e) { /* не RGSS */ }
   try { info.krkr = installKrkrHook(gameExe, otDir); } catch (e) { /* не krkr */ }
+  // Те же движки, что и при обычном запуске: пакетный режим их пропускал.
+  try { info.unity = installUnityHook(gameExe, otDir); } catch (e) { /* не unity mono */ }
+  try { info.il2cpp = installIl2CppHook(gameExe, otDir); } catch (e) { /* не unity il2cpp */ }
+  try { info.wolf = installWolfHook(gameExe, otDir); } catch (e) { /* не wolf */ }
   return info;
 }
 

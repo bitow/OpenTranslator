@@ -62,6 +62,11 @@ class RenpyVars {
     const key = String(gameExe || '').trim();
     let g = this.games.get(key);
     if (!g) {
+      // Тот же exe с другим регистром/слэшами — одна игра (Windows).
+      const norm = s => s.toLowerCase().replace(/\//g, '\\');
+      for (const [k, v] of this.games) if (norm(k) === norm(key)) { g = v; break; }
+    }
+    if (!g) {
       // : GET/опрос незнакомой игры не должен создавать запись и вытеснять
       // чужую очередь; при создании вытесняем сначала игры без очереди.
       if (create === false) return null;

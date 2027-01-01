@@ -277,8 +277,23 @@ var out = {
   flags: {},
   speed: {},
   god: null,
-  autosave: null
+  autosave: null,
+  selfSwitches: null
 };
+
+// --- включённые self switch ("mapId,eventId,A") --------------
+out.selfSwitches = (function () {
+  try {
+    var ss = G('$gameSelfSwitches');
+    var d = ss && ss._data;
+    if (!d) return null;
+    var keys = [];
+    for (var k in d) {
+      if (Object.prototype.hasOwnProperty.call(d, k) && d[k]) keys.push(String(k));
+    }
+    return keys;
+  } catch (e) { return null; }
+})();
 
 // --- движок ('mv' | 'mz') -----------------------------------
 try {
@@ -1250,6 +1265,29 @@ function actCode(act, args) {
 
   switch (name) {
     // --- переключатели / переменные -------------------------
+    case 'selfswitch.restore': {
+      const keys = (Array.isArray(a.keys) ? a.keys : []).map(String).filter(k => /^\d+,\d+,[A-D]$/.test(k));
+      return `
+var G = function (n) {
+  try { var v = (0, eval)(n); if (v !== undefined) return v; } catch (e) {}
+  try { if (typeof window !== 'undefined' && window) return window[n]; } catch (e) {}
+  return undefined;
+};
+var ss = G('$gameSelfSwitches');
+if (!ss || typeof ss.setValue !== 'function') return { ok: false, error: '$gameSelfSwitches недоступен' };
+var want = ${JSON.stringify(keys)};
+var on = {};
+for (var i = 0; i < want.length; i++) on[want[i]] = true;
+var set = function (k, v) { var p = k.split(','); ss.setValue([Number(p[0]), Number(p[1]), p[2]], v); };
+var off = 0;
+var cur = Object.keys(ss._data || {});
+for (var j = 0; j < cur.length; j++) {
+  if (ss._data[cur[j]] && !on[cur[j]]) { set(cur[j], false); off++; }
+}
+for (var n = 0; n < want.length; n++) set(want[n], true);
+return { ok: true, on: want.length, off: off };`;
+    }
+
     case 'switch.set':
       return wrapAct(a, `
 var gs = G('$gameSwitches');
@@ -2718,6 +2756,7 @@ const ACTS = [
   'state.remove',
   'equip.set',
   'gold.set',
+  'selfswitch.restore',
   'gold.gain',
   'map.tp',
   'map.tpEvent',

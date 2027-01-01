@@ -54,6 +54,7 @@ const errorreport = require('./errorreport');
 const appwindow = require('./appwindow');
 const bgLib = require('./background');
 const renpyvarsLib = require('./renpyvars');
+const assetLib = require('./gameinspector/asset');
 //  (6e): коллекции — словари пар «оригинал→перевод» (type trs) и
 // правила замены по dst кэша (type replace), аналог coll-функций оригинала.
 const collectionsLib = require('./collections');
@@ -1287,12 +1288,16 @@ function createApp(opts) {
       }
       const CH = 25;
       const gcfg = (config.get('engines') || {}).google || {};
-      for (let k = 0; k < miss.length; k += CH) {
-        const idxs = miss.slice(k, k + CH);
+      for (const part of engines.chunkForGoogle(miss.map(i => texts[i]), CH)) {
+        const idxs = part.idx.map(n => miss[n]);
         const chunk = idxs.map(i => texts[i]);
         let arr = null;
-        try { arr = await engines.translateGoogleBatch(chunk, from, to, { engine: gcfg, fetch: fetchImpl }); }
-        catch (e) { arr = null; }
+        // Сверхдлинная строка идёт отдельным POST-запросом (ниже), а не
+        // пачкой: там она обрезалась бы и в кэш попал бы неполный перевод.
+        if (!part.solo) {
+          try { arr = await engines.translateGoogleBatch(chunk, from, to, { engine: gcfg, fetch: fetchImpl }); }
+          catch (e) { arr = null; }
+        }
         for (let j = 0; j < idxs.length; j++) {
           const i = idxs[j];
           let dst = arr && arr[j];
@@ -4016,9 +4021,16 @@ function createApp(opts) {
             if (!exe || !file) return sendJson(res, 400, { ok: false, error: 'нужен gameExe и file' });
             if (!/\.(png|jpe?g|webp|gif)$/i.test(file)) return sendJson(res, 400, { ok: false, status: 'invalid_input', error: 'только изображения png/jpg/webp/gif' });
             try {
-              const f0 = fm.resolveFile({ gameExe: exe }, file);
+              let f0 = null, missing = null;
+              // Каждый вариант проходит ту же песочницу ФМ.
+              for (const cand of assetLib.candidates(file)) {
+                try { f0 = fm.resolveFile({ gameExe: exe }, cand); break; }
+                catch (e) { if (e.code !== 'not_found') throw e; missing = missing || e; }
+              }
+              if (!f0) throw missing;
               if (f0.size > 8 * 1024 * 1024) return sendJson(res, 413, { ok: false, error: 'файл больше 8 МБ' });
-              const buf = fs.readFileSync(f0.abs);
+              let buf = fs.readFileSync(f0.abs);
+              if (/\.(rpgmvp|png_)$/i.test(f0.rel)) buf = assetLib.decrypt(buf) || buf;
               const mime = coversLib.sniffMime ? coversLib.sniffMime(buf) : null;
               if (!mime) return sendJson(res, 404, { ok: false, error: 'не изображение' });
               res.writeHead(200, {

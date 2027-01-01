@@ -1454,7 +1454,18 @@ $('#bgmPlay').addEventListener('click', () => {
 });
 $('#bgmPrev').addEventListener('click', () => { if (bgmState.tracks.length) bgmPlay((bgmState.index - 1 + bgmState.tracks.length) % bgmState.tracks.length); });
 $('#bgmNext').addEventListener('click', () => { if (bgmState.tracks.length) bgmPlay((bgmState.index + 1) % bgmState.tracks.length); });
-$('#bgmVolume').addEventListener('input', ev => { bgmAudioEl.volume = Number(ev.target.value) / 100; });
+$('#bgmVolume').addEventListener('input', ev => {
+  bgmAudioEl.volume = Number(ev.target.value) / 100;
+  try { localStorage.setItem('ot.bgmVolume', ev.target.value); } catch (e) { /* приватный режим */ }
+});
+// Громкость применяется сразу (раньше до первого движения ползунка играло на 100 %).
+(() => {
+  let v = null;
+  try { v = localStorage.getItem('ot.bgmVolume'); } catch (e) { /* noop */ }
+  const el = $('#bgmVolume');
+  if (v !== null && v !== '' && Number.isFinite(Number(v))) el.value = v;
+  bgmAudioEl.volume = Math.max(0, Math.min(1, Number(el.value) / 100));
+})();
 // Свой трек: файл -> data URL -> POST /api/bgm/upload (data/bgm/) -> список.
 $('#btnBgmUpload').addEventListener('click', () => { const f = $('#bgmFile'); if (f) f.click(); });
 $('#bgmFile').addEventListener('change', async ev => {
@@ -1994,6 +2005,15 @@ function stopPolling() {
 startPolling();
 
 // Селекторы движка/языков на вкладке «Перевод» меняют конфиг сразу.
+for (const [id, key] of [['#trFrom', 'fromLang'], ['#trTo', 'toLang']]) {
+  $(id).addEventListener('change', async () => {
+    const value = $(id).value;
+    try {
+      await api('/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ [key]: value }) });
+      if (CFG) CFG[key] = value;
+    } catch (e) { toast('Ошибка: ' + e.message, 'bad'); }
+  });
+}
 $('#trEngine').addEventListener('change', async () => {
   await api('/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ engine: $('#trEngine').value }) });
   await loadConfig();
@@ -2934,7 +2954,7 @@ async function mvEvalRun(code, label) {
     try {
       const resp = await fetch('/api/mv/result?id=' + encodeURIComponent(id));
       httpCode = resp.status;
-      rr = await resp.json();
+      rr = await resp.json().catch(() => null); // 404 может прийти без JSON
     } catch (e) { continue; }
     if (httpCode === 404) {
       mvEvalAppend('✗ ' + name + ' [' + id + '] — id не найден', 'bad');
@@ -2965,6 +2985,7 @@ mvEvalLoadPresets();
 let rvLast = null;       // последний ответ /api/renpy/vars
 let rvPending = {};      // id команды -> подпись для лога
 let rvLogLines = [];     // последние строки лога карточки
+let rvExe = '';          // игра, к которой относятся rvPending и лог
 
 function rvLog(text, bad) {
   const stamp = new Date().toLocaleTimeString();
@@ -2985,6 +3006,10 @@ function rvRender() {
     status.textContent = '—';
     tbody.innerHTML = '<tr><td colspan="3" class="hint">Выберите игру в Библиотеке.</td></tr>';
     return;
+  }
+  if (rvExe !== selectedGame.exe) {
+    rvExe = selectedGame.exe; rvPending = {}; rvLogLines = [];
+    const lg = $('#rvLog'); if (lg) lg.textContent = '';
   }
   const data = rvLast;
   if (!data) { status.textContent = 'загрузка…'; tbody.innerHTML = ''; return; }
@@ -3140,7 +3165,11 @@ async function loadFontCatalog() {
   try {
     const r = await api('/api/fonts');
     fontCatalog = (r && r.fonts) || [];
-  } catch (e) { fontCatalog = []; }
+  } catch (e) {
+    // Каталог не получен: не подменяем сохранённый шрифт «дефолтом».
+    const cur = CFG && CFG.font && CFG.font.fontFamily;
+    if (cur && !fontCatalog.some(x => x.file === cur)) fontCatalog = fontCatalog.concat({ file: cur });
+  }
   fillFontForm();
   // каталог шрифтов догрузился — обновить список и в «Инструменты → Шрифт игры»
   if (typeof toolFontShow === 'function' && $('#toolFontFamily')) toolFontShow();
@@ -3302,7 +3331,10 @@ async function loadBackgroundCatalog() {
   try {
     const r = await api('/api/backgrounds');
     bgCatalog = (r && r.backgrounds) || [];
-  } catch (e) { bgCatalog = []; }
+  } catch (e) {
+    const cur = CFG && CFG.background && CFG.background.image;
+    if (cur && !bgCatalog.some(x => x.name === cur)) bgCatalog = bgCatalog.concat({ name: cur });
+  }
   fillBgForm();
 }
 
@@ -3717,16 +3749,20 @@ function collReset() {
   collMsg('');
 }
 
+let collOpenSeq = 0;
 async function collOpen(id) {
+  const seq = ++collOpenSeq;
   if (!id) { collReset(); return; }
   try {
     const r = await api('/api/collections/' + encodeURIComponent(id));
+    if (seq !== collOpenSeq) return; // уже открывают другую коллекцию
     if (!r || !r.collection) throw new Error('не найдена');
     collCurrentId = r.collection.id;
     collFormSet(r.collection, r.text);
     collRenderList();
     collMsg('Коллекция «' + r.collection.name + '» (' + r.collection.type + ').');
   } catch (e) {
+    if (seq !== collOpenSeq) return;
     collMsg('Ошибка открытия коллекции: ' + e.message, true);
   }
 }
@@ -3889,6 +3925,8 @@ const FM = {
   gameExe: '', dir: '', entries: [], file: null, binary: false, encoding: 'utf8',
   view: 'list', archive: '', archiveEntries: []
 };
+// Номера последних запросов: ответ на устаревший запрос отбрасывается.
+const FM_SEQ = { list: 0, file: 0, arc: 0, entry: 0 };
 
 function fmtSize(n) {
   n = Number(n) || 0;
@@ -3996,8 +4034,9 @@ async function fmLoad(dir) {
   // Фиксируем игру на время запроса: при быстром переключении игры старый
   // ответ не должен подставить файлы чужой игры (иначе Save уйдёт не туда).
   const exe = FM.gameExe;
+  const seq = ++FM_SEQ.list;
   const r = await fmCall('/api/fm/list?' + fmQ('dir=' + fmE(dir || '')));
-  if (FM.gameExe !== exe) return;
+  if (FM.gameExe !== exe || seq !== FM_SEQ.list) return;
   FM.dir = r.dir || '';
   FM.entries = r.entries || [];
   FM.view = 'list';
@@ -4045,9 +4084,10 @@ function fmRenderSearch(entries, truncated) {
 async function fmOpen(file) {
   if (!FM.gameExe) return;
   const exe = FM.gameExe;
+  const seq = ++FM_SEQ.file;
   try {
     const r = await fmCall('/api/fm/read?' + fmQ('file=' + fmE(file)));
-    if (FM.gameExe !== exe) return; // игра уже сменилась — файл не из неё
+    if (FM.gameExe !== exe || seq !== FM_SEQ.file) return; // игра уже сменилась — файл не из неё
     FM.file = r.file; FM.binary = !!r.binary; FM.encoding = r.encoding || 'utf8';
     const fn = $('#fmFileName');
     if (fn) fn.textContent = r.file + ' — ' + fmtSize(r.size) + (r.encoding ? ' · ' + r.encoding : '');
@@ -4134,9 +4174,10 @@ async function fmSearchRun() {
   const q = ($('#fmSearch').value || '').trim();
   if (!q) { fmLoad(FM.dir).catch(e => fmLog(e.message, true)); return; }
   const exe = FM.gameExe;
+  const seq = ++FM_SEQ.list; // поиск и листинг рисуют в одном списке
   try {
     const r = await fmCall('/api/fm/search?' + fmQ('q=' + fmE(q)));
-    if (FM.gameExe !== exe) return; // устаревший ответ другой игры
+    if (FM.gameExe !== exe || seq !== FM_SEQ.list) return; // устаревший ответ другой игры
     fmRenderSearch(r.entries || [], r.truncated);
   } catch (e) { fmLog('Ошибка поиска: ' + e.message, true); }
 }
@@ -4178,10 +4219,14 @@ async function fmArchiveOpen() {
   const archive = (sel && sel.value) || '';
   if (!FM.gameExe || !archive) { const m = $('#fmArchiveMsg'); if (m) m.textContent = 'выберите архив'; return; }
   FM.archive = archive;
+  const exe = FM.gameExe;
+  const seq = ++FM_SEQ.arc;
+  FM_SEQ.entry++; // чтение записи прежнего архива больше не нужно
   const m = $('#fmArchiveMsg');
   if (m) m.textContent = 'открываю ' + archive + '…';
   try {
     const r = await fmCall('/api/fm/archive/list?' + fmQ('archive=' + fmE(archive)));
+    if (FM.gameExe !== exe || seq !== FM_SEQ.arc) return;
     FM.archiveEntries = r.entries || [];
     if (m) m.textContent = archive + ' [' + r.kind + '] · записей: ' + FM.archiveEntries.length;
     const el = $('#fmArchiveEntries');
@@ -4197,6 +4242,7 @@ async function fmArchiveOpen() {
     const av = $('#fmArchiveView');
     if (av) { av.style.display = 'none'; av.textContent = ''; }
   } catch (e) {
+    if (FM.gameExe !== exe || seq !== FM_SEQ.arc) return;
     if (m) m.textContent = 'ошибка: ' + e.message;
     fmLog('Архив: ' + e.message, true);
   }
@@ -4205,8 +4251,11 @@ async function fmArchiveOpen() {
 async function fmArchiveRead(entry) {
   if (!FM.gameExe || !FM.archive || !entry) return;
   const av = $('#fmArchiveView');
+  const exe = FM.gameExe;
+  const seq = ++FM_SEQ.entry;
   try {
     const r = await fmCall('/api/fm/archive/read?' + fmQ('archive=' + fmE(FM.archive) + '&entry=' + fmE(entry)));
+    if (FM.gameExe !== exe || seq !== FM_SEQ.entry) return;
     if (av) {
       av.style.display = 'block';
       av.style.whiteSpace = 'pre-wrap';
@@ -4214,6 +4263,7 @@ async function fmArchiveRead(entry) {
       else av.textContent = '📦 ' + r.entry + ' — ' + fmtSize(r.size) + '\n\n' + (r.text == null ? '' : r.text);
     }
   } catch (e) {
+    if (FM.gameExe !== exe || seq !== FM_SEQ.entry) return;
     if (av) { av.style.display = 'block'; av.textContent = 'Ошибка: ' + e.message; }
     fmLog('Архив: ' + e.message, true);
   }
@@ -4479,13 +4529,14 @@ function showDupModal(resp) {
     if (txt) txt.textContent = kind === 'same-exe'
       ? 'Такой файл запуска уже добавлен. Откройте существующую запись или добавьте дубликат (первая запись останется).'
       : 'Название совпадает с уже добавленной игрой — возможно, это другая версия (другой путь). Добавьте как новую игру или откройте существующую.';
+    let picked = null;
     if (box) {
       box.innerHTML = '';
       for (const g of list) {
         const b = document.createElement('button');
         b.type = 'button'; b.className = 'drop-pick-item';
         b.textContent = (g.name || '') + ' — ' + (g.exe || '');
-        b.addEventListener('click', () => { const o = $('#btnDupOpen'); if (o) o.click(); });
+        b.addEventListener('click', () => { picked = g; const o = $('#btnDupOpen'); if (o) o.click(); });
         box.appendChild(b);
       }
     }
@@ -4499,7 +4550,7 @@ function showDupModal(resp) {
       resolve(v);
     }
     function onAdd() { done('add'); }
-    function onOpen() { done('open'); }
+    function onOpen() { if (resp && picked) resp.picked = picked; done('open'); }
     function onCancel() { done(null); }
     if (btnAdd) btnAdd.addEventListener('click', onAdd);
     if (btnOpen) btnOpen.addEventListener('click', onOpen);
@@ -4523,7 +4574,7 @@ async function addGameChecked(exe, name) {
         body: JSON.stringify({ exe, name, force: true })
       });
     } else if (choice === 'open') {
-      const ex = r.existing || (r.matches && r.matches[0]) || null;
+      const ex = r.picked || r.existing || (r.matches && r.matches[0]) || null;
       if (ex) {
         await loadLibrary();
         switchTab('library');
@@ -4659,6 +4710,17 @@ async function fileTailHash(file) {
   } catch (e) { return ''; }
 }
 
+// Ждём, пока пользователь закроет окна выбора и подтверждения.
+function dropDialogsClosed() {
+  const ms = ['#dropPickModal', '#dropConfirmModal'].map(s => $(s)).filter(Boolean);
+  return new Promise(resolve => {
+    const done = () => ms.every(m => m.hidden);
+    if (done()) { resolve(); return; }
+    const ob = new MutationObserver(() => { if (done()) { ob.disconnect(); resolve(); } });
+    ms.forEach(m => ob.observe(m, { attributes: true, attributeFilter: ['hidden'] }));
+  });
+}
+
 async function dropAddFiles(files) {
   const exes = files.filter(f => /\.exe$/i.test(f.name));
   const skipped = files.length - exes.length;
@@ -4684,17 +4746,16 @@ async function dropAddFiles(files) {
       // Если единственный кандидат — «похожий», а не сам файл, показываем
       // окно выбора: в нём первым пунктом всегда есть «Добавляемая игра».
       const exactOne = m.length === 1 && m[0] && (m[0].kind === 'perfect' || m[0].kind === 'hash');
-      if (exactOne) { openDropConfirm(m[0].path || m[0], f.name); return; }
-      if (m.length >= 1) { dropPickPaths(m, r && r.kind, f); return; }
+      if (exactOne) { openDropConfirm(m[0].path || m[0], f.name); await dropDialogsClosed(); continue; }
+      if (m.length >= 1) { dropPickPaths(m, r && r.kind, f); await dropDialogsClosed(); continue; }
       // Не нашли на диске: показываем подтверждение с пустым путём — путь
       // можно вставить вручную или нажать «Выбрать .exe…» (нативный диалог
       // теперь открывается поверх окон). Название — из имени файла.
       toast('Файл не найден на дисках: ' + f.name, '');
       openDropConfirm('', f.name);
-      return;
+      await dropDialogsClosed();
     } catch (e) {
       toast('Не удалось найти файл: ' + e.message, 'bad');
-      return;
     }
   }
 }
@@ -6617,7 +6678,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
       const findNm = (arr, id) => { const x = (arr || []).find(y => Number(y.id) === Number(id)); return x && x.name ? OTLoc.label(x.name) : ''; };
       const dfRow = (what, a, b) => '<tr><td>' + esc(what) + '</td><td>' + esc(typeof a === 'string' ? a : JSON.stringify(a)) + '</td><td>' + esc(typeof b === 'string' ? b : JSON.stringify(b)) + '</td></tr>';
       const dk = h.diffKind || '';
-      const kindsAvail = [['variables', tr('Переменные')], ['switches', tr('Переключатели')], ['items', tr('Предметы')], ['weapons', tr('Оружие')], ['armors', tr('Броня')], ['gold', tr('Золото')]]
+      const kindsAvail = [['variables', tr('Переменные')], ['switches', tr('Переключатели')], ['selfSwitches', tr('Самопереключатели')], ['items', tr('Предметы')], ['weapons', tr('Оружие')], ['armors', tr('Броня')], ['gold', tr('Золото')]]
         .filter(k => (k[0] === 'gold' ? !!df.gold : (df[k[0]] || []).length));
       out += '<div class="sub-block"><div class="sub-head">' + esc(tr('Сравнение снимка')) + ': «' + esc(h.diff.a.name) + '» ↔ ' + esc(bTitle) + ' · ' + esc(tr('различий')) + ': ' + df.total + '</div>';
       if (kindsAvail.length > 1) {
@@ -6630,6 +6691,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
         if ((!dk || dk === 'gold') && df.gold) rowsD += dfRow(tr('Золото'), df.gold.a, df.gold.b);
         if (!dk || dk === 'variables') for (const v of df.variables) rowsD += dfRow(tr('Переменная') + ' ' + v.id + (findNm(S.snap && S.snap.variables, v.id) ? ' (' + findNm(S.snap && S.snap.variables, v.id) + ')' : ''), v.a, v.b);
         if (!dk || dk === 'switches') for (const v of df.switches) rowsD += dfRow(tr('Переключатель') + ' ' + v.id + (findNm(S.snap && S.snap.switches, v.id) ? ' (' + findNm(S.snap && S.snap.switches, v.id) + ')' : ''), v.a ? tr('вкл') : tr('выкл'), v.b ? tr('вкл') : tr('выкл'));
+        if (!dk || dk === 'selfSwitches') for (const v of (df.selfSwitches || [])) rowsD += dfRow(tr('Самопереключатель') + ' ' + v.id, v.a ? tr('вкл') : tr('выкл'), v.b ? tr('вкл') : tr('выкл'));
         if (!dk || dk === 'items') for (const v of df.items) rowsD += dfRow(tr('Предмет') + ' ' + v.id + (findNm(S.snap && S.snap.items, v.id) ? ' (' + findNm(S.snap && S.snap.items, v.id) + ')' : ''), v.a, v.b);
         if (!dk || dk === 'weapons') for (const v of df.weapons) rowsD += dfRow(tr('Оружие') + ' ' + v.id + (findNm(S.snap && S.snap.weapons, v.id) ? ' (' + findNm(S.snap && S.snap.weapons, v.id) + ')' : ''), v.a, v.b);
         if (!dk || dk === 'armors') for (const v of df.armors) rowsD += dfRow(tr('Броня') + ' ' + v.id + (findNm(S.snap && S.snap.armors, v.id) ? ' (' + findNm(S.snap && S.snap.armors, v.id) + ')' : ''), v.a, v.b);
@@ -6671,12 +6733,14 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
   }
   async function ccHistLoad() {
     if (!S.exe || S.hist.busy) return;
-    S.hist.busy = true;
+    const h = S.hist; // при смене игры S.hist заменяется новым объектом
+    h.busy = true;
     try {
       const r = await api('/api/cheat/history?gameExe=' + encodeURIComponent(S.exe));
-      if (r && r.ok) { S.hist.entries = r.entries || []; S.hist.snaps = r.snaps || []; S.hist.loaded = true; }
-    } catch (e) { S.hist.msg = 'История недоступна: ' + e.message; }
-    S.hist.busy = false;
+      if (r && r.ok) { h.entries = r.entries || []; h.snaps = r.snaps || []; h.loaded = true; }
+    } catch (e) { h.msg = 'История недоступна: ' + e.message; }
+    h.busy = false;
+    if (h !== S.hist) return;
     if (S.tab === 'history' && ccCanRerender()) ccRenderBody(true);
   }
   async function ccHistSave() {
@@ -6710,6 +6774,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     const parts = [];
     if (k.switches) parts.push(tr('Переключатели') + ': ' + k.switches);
     if (k.variables) parts.push(tr('Переменные') + ': ' + k.variables);
+    if (k.selfSwitches) parts.push(tr('Самопереключатели'));
     if (k.gold) parts.push(tr('Золото') + ': ' + k.gold);
     if (k.items) parts.push(tr('Предметы') + ': ' + k.items);
     if (k.weapons) parts.push(tr('Оружие') + ': ' + k.weapons);
@@ -6891,11 +6956,13 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
   }
   async function ccPresetsLoad() {
     if (!S.exe) return;
+    const exe = S.exe;
     try {
-      const r = await api('/api/cheat/presets?gameExe=' + encodeURIComponent(S.exe));
+      const r = await api('/api/cheat/presets?gameExe=' + encodeURIComponent(exe));
+      if (S.exe !== exe) return;
       S.presets.list = (r && r.presets) || [];
       S.presets.loaded = true;
-    } catch (e) { S.presets.msg = tr('Пресеты недоступны: ') + e.message; }
+    } catch (e) { if (S.exe !== exe) return; S.presets.msg = tr('Пресеты недоступны: ') + e.message; }
     if (S.tab === 'presets') ccRenderBody(true);
   }
   async function ccPresetSave() {

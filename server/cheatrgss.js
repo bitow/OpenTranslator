@@ -627,7 +627,9 @@ function rbGoldGain(p) {
 
 function rbActorSet(p) {
   const id = rbInt(p.id, 1);
-  const field = String(p.field == null ? '' : p.field);
+  // «profile» из MV в RGSS — это описание персонажа.
+  const rawField = String(p.field == null ? '' : p.field);
+  const field = rawField === 'profile' ? 'desc' : rawField;
   const vRaw = p.v;
   const prelude = [
     '_a = nil',

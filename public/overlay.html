@@ -124,7 +124,7 @@ function render(j) {
 
 function poll() {
   fetch('/api/overlay/last', { cache: 'no-store' })
-    .then(function (r) { return r.json(); })
+    .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
     .then(render)
     .catch(function () { /* сервер не ответил — повторим через полсекунды */ });
 }

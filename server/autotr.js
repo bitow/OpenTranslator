@@ -34,6 +34,7 @@ const MAX_STRINGS = 20000;     // потолок строк на игру (ка�
 const MAX_STRING_LEN = 2000;   // длиннее — не строка диалога, пропускаем
 const SAVE_EVERY_MS = 1200;    // как часто сохранять прогресс на диск
 const DEFAULT_CONCURRENCY = 4;
+const MAX_ERRORS_IN_ROW = 25;  // движок недоступен / лимит — не долбить дальше
 
 class AutoTranslate {
   // deps: {
@@ -127,7 +128,7 @@ class AutoTranslate {
       if (!exe) return { ok: false, error: 'нужен exe' };
       const k = normExe(exe);
       const cur = this.jobs.get(k);
-      if (cur && cur.active) return { ok: true, running: true, total: cur.st.total, done: cur.done };
+      if (cur && cur.active && !cur.cancelled) return { ok: true, running: true, total: cur.st.total, done: cur.done };
       if (typeof this.deps.isBusy === 'function') {
         try { if (this.deps.isBusy(exe)) return { ok: true, skipped: 'batch' }; } catch (e) { /* noop */ }
       }
@@ -202,6 +203,11 @@ class AutoTranslate {
       let idx = 0;
       let lastSave = Date.now();
       const self = this;
+      let errorsInRow = 0;
+      let engineDown = false;
+      // Остановленную задачу мог сменить новый запуск — она не должна
+      // затирать его файл состояния.
+      const persist = () => { if (self.jobs.get(k) === job) self.writeState(exe, job.st); };
       const saveProgress = (force) => {
         const now = Date.now();
         if (!force && now - lastSave < SAVE_EVERY_MS) return;
@@ -210,15 +216,17 @@ class AutoTranslate {
         job.st.done = Math.min(strings.length, job.done);
         job.st.errors = job.errors;
         job.st.updatedAt = now;
-        self.writeState(exe, job.st);
+        persist();
       };
       const worker = async () => {
         while (idx < strings.length && !job.cancelled) {
           const s = strings[idx++];
           try {
             const r = await self.deps.translateForGame(s, from, to, exe, null);
-            if (!r || r.error) job.errors++;
-          } catch (e) { job.errors++; }
+            if (!r || r.error) { job.errors++; errorsInRow++; }
+            else errorsInRow = 0;
+          } catch (e) { job.errors++; errorsInRow++; }
+          if (errorsInRow >= MAX_ERRORS_IN_ROW) { engineDown = true; job.cancelled = true; }
           job.done++;
           saveProgress(false);
         }
@@ -233,33 +241,33 @@ class AutoTranslate {
           if (job.cancelled) {
             // остановлено вручную/перезапуском: строки остаются — продолжим.
             job.st.completed = false;
-            job.st.note = 'остановлено';
-            self.writeState(exe, job.st);
+            job.st.note = engineDown ? 'движок перевода не отвечает' : 'остановлено';
+            persist();
           } else if (job.errors > 0 && job.done < strings.length) {
             job.st.completed = false;
             job.st.note = 'остановлено';
-            self.writeState(exe, job.st);
+            persist();
           } else if (job.errors > 0) {
             // Все строки пройдены, но часть не перевелась (движок недоступен):
             // completed:false + список строк — при следующем запуске
             // переведённое возьмётся из кэша, оставшееся попробуем снова.
             job.st.completed = false;
             job.st.note = 'ошибок: ' + job.errors;
-            self.writeState(exe, job.st);
+            persist();
           } else {
             job.st.completed = true;
             job.st.done = strings.length;
             job.st.errors = 0;
             job.st.note = '';
             delete job.st.strings;
-            self.writeState(exe, job.st);
+            persist();
           }
         } catch (e) {
           job.active = false;
           job.st.updatedAt = Date.now();
           job.st.completed = false;
           job.st.note = String(e && e.message || e);
-          self.writeState(exe, job.st);
+          persist();
         } finally {
           const j = self.jobs.get(k);
           if (j && j === job) j.active = false;

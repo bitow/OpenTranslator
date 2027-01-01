@@ -17,6 +17,7 @@ flowchart LR
 | `server/cheatpresets.js` | user cheat presets (data/cheats/presets.json) |
 | `server/varloc.js` | localization of variable/item names for the UI (data/varloc/) |
 | `server/gameinspector/` | game object inspector: entity model, conditions, relations, preview, engine adapters (`adapters/`) |
+| `server/gameinspector/asset.js` | inspector images: game folder and `www/`, encrypted `.rpgmvp` / `.png_` without a key |
 | `server/autotr.js` | background translation of all game text on launch (state in `data/autotr/`) |
 | `public/inspector.js` | MCenter "Inspector" tab module (`window.OTInspector`) |
 | `public/` | UI without a build step (`ui.js` is the shell) |

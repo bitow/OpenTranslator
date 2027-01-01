@@ -98,6 +98,10 @@ function deepMerge(base, over) {
   for (const k of Object.keys(over)) {
     if (UNSAFE_KEYS.has(k)) continue;
     const v = over[k];
+    // Ветку настроек (theme, engines…) нельзя заменить на null/строку/массив:
+    // после этого config.get('engines.openai.url') и форма настроек ломаются.
+    const baseIsBranch = base && base[k] && typeof base[k] === 'object' && !Array.isArray(base[k]);
+    if (baseIsBranch && (v === null || typeof v !== 'object' || Array.isArray(v))) continue;
     if (v && typeof v === 'object' && !Array.isArray(v) && base && typeof base[k] === 'object' && base[k] !== null && !Array.isArray(base[k])) {
       out[k] = deepMerge(base[k], v);
     } else if (v !== undefined) {

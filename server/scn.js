@@ -649,6 +649,12 @@ function krkrLoosePath(gameDir, name) {
 //      patch.xp3/src.xp3/…): extraction в loose ot-tr/<тот же путь> +
 //      хук-приоритет addAutoPath("ot-tr/").
 // trFn(text) => Promise<перевод>. Возвращает {via, scanned, changed, results}.
+function looksBinary(text) {
+  const s = String(text).slice(0, 4000);
+  const bad = (s.match(/[\u0000-\u0008\u000e-\u001f\ufffd]/g) || []).length;
+  return bad > Math.max(2, s.length * 0.05);
+}
+
 async function translateKrkrGame(gameDir, trFn, opts) {
   const o = opts || {};
   const limit = Number(o.limit) || 40;
@@ -668,6 +674,9 @@ async function translateKrkrGame(gameDir, trFn, opts) {
             const raw = k.arc.read(k.name);
             if (!raw) { results.push({ file: k.name, error: 'не читается из ' + k.file }); continue; }
             const { text } = decodeKs(raw);
+            // Зашифрованный сценарий выглядит как двоичный мусор: переводить и
+            // подкладывать его поверх оригинала нельзя.
+            if (looksBinary(text)) { results.push({ file: k.name, error: 'зашифрован или не текст' }); continue; }
             const { text: outText, changed } = await translateText(text, trFn);
             if (changed > 0) {
               // Loose в отдельном каталоге ot-tr/ (не в data/ — иначе

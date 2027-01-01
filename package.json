@@ -1,6 +1,6 @@
 {
   "name": "opentranslator",
-  "version": "0.87",
+  "version": "0.88",
   "description": "Local open-source game translator for Windows",
   "license": "MIT",
   "private": true,

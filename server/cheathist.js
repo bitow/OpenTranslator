@@ -48,6 +48,8 @@ const RESTORE_HARD_LIMIT = 20000; // абсолютный потолок пла�
 // Потолки полного снимка (защита от гигантских игр/зависаний).
 const MAX_STATE_VARS = 4000;
 const MAX_STATE_SWITCHES = 4000;
+const MAX_STATE_SELF = 5000;    // включённых self switch в снимке
+const SELF_KEY_RE = /^\d+,\d+,[A-D]$/;
 const MAX_STATE_ITEMS = 2000;   // на каждый вид: items/weapons/armors
 // 0.87/F-03: лимиты значений и бюджета снимка.
 // Строковое значение переменной длиннее MAX_STATE_STR НЕ сохраняется
@@ -250,6 +252,18 @@ function normalizeStateInput(snap) {
       }
     }
   }
+  // self switch: массив ключей (живой снимок) или карта (сохранённый).
+  // Поля нет — старый снимок: при восстановлении self switch не трогаем.
+  // Неполный список не сохраняем: восстановление выключило бы лишнее.
+  const ss = s.selfSwitches;
+  if (Array.isArray(ss) || isPlainMap(ss)) {
+    const keys = (Array.isArray(ss) ? ss : Object.keys(ss).filter(k => ss[k])).map(String).filter(k => SELF_KEY_RE.test(k));
+    const map = {};
+    let size = 0;
+    for (const k of keys) { map[k] = 1; size += k.length + 6; }
+    if (keys.length <= MAX_STATE_SELF && fits(size)) st.selfSwitches = map;
+    else truncated = true;
+  }
   if (truncated) st.truncated = 1;
   return st;
 }
@@ -266,7 +280,7 @@ function extractState(snap) {
 function stateDiff(a, b) {
   const A = (a && typeof a === 'object') ? a : {};
   const B = (b && typeof b === 'object') ? b : {};
-  const out = { variables: [], switches: [], items: [], weapons: [], armors: [], gold: null };
+  const out = { variables: [], switches: [], selfSwitches: [], items: [], weapons: [], armors: [], gold: null };
   const diffMap = (ka, kb, def, fn, kind) => {
     const ma = (A[ka] && typeof A[ka] === 'object') ? A[ka] : {};
     const mb = (B[kb] && typeof B[kb] === 'object') ? B[kb] : {};
@@ -282,12 +296,20 @@ function stateDiff(a, b) {
   diffMap('variables', 'variables', 0, (v) => (typeof v === 'number' ? v : (typeof v === 'boolean' ? (v ? 1 : 0) : String(v))), 'variables');
   diffMap('switches', 'switches', 0, sw, 'switches');
   diffMap('items', 'items', 0, num, 'items');
+  // self switch сравниваются, только если они есть в обоих состояниях.
+  if (A.selfSwitches && B.selfSwitches) {
+    for (const k of Array.from(new Set(Object.keys(A.selfSwitches).concat(Object.keys(B.selfSwitches)))).sort()) {
+      const va = A.selfSwitches[k] ? 1 : 0;
+      const vb = B.selfSwitches[k] ? 1 : 0;
+      if (va !== vb) out.selfSwitches.push({ id: k, a: va, b: vb });
+    }
+  }
   diffMap('weapons', 'weapons', 0, num, 'weapons');
   diffMap('armors', 'armors', 0, num, 'armors');
   const ga = (typeof A.gold === 'number' && isFinite(A.gold)) ? A.gold : 0;
   const gb = (typeof B.gold === 'number' && isFinite(B.gold)) ? B.gold : 0;
   if (ga !== gb) out.gold = { a: ga, b: gb };
-  out.total = out.variables.length + out.switches.length + out.items.length +
+  out.total = out.variables.length + out.switches.length + out.selfSwitches.length + out.items.length +
     out.weapons.length + out.armors.length + (out.gold ? 1 : 0);
   return out;
 }
@@ -307,6 +329,9 @@ function restorePlan(state, opts) {
   for (const id of Object.keys(sw)) {
     const n = Math.floor(Number(id));
     if (n > 0) plan.push({ act: 'switch.set', args: { id: n, v: !!sw[id] } });
+  }
+  if (state.selfSwitches && typeof state.selfSwitches === 'object') {
+    plan.push({ act: 'selfswitch.restore', args: { keys: Object.keys(state.selfSwitches).filter(k => state.selfSwitches[k]) } });
   }
   const vv = state.variables && typeof state.variables === 'object' ? state.variables : {};
   for (const id of Object.keys(vv)) {
@@ -340,7 +365,8 @@ function restorePlanInfo(state, opts) {
   const full = restorePlan(state, { max: RESTORE_HARD_LIMIT + 1 });
   const kinds = { switches: 0, variables: 0, gold: 0, items: 0, weapons: 0, armors: 0 };
   for (const p of full) {
-    if (p.act === 'switch.set') kinds.switches++;
+    if (p.act === 'selfswitch.restore') kinds.selfSwitches = 1;
+    else if (p.act === 'switch.set') kinds.switches++;
     else if (p.act === 'var.set') kinds.variables++;
     else if (p.act === 'gold.set') kinds.gold++;
     else if (p.act === 'item.set') {

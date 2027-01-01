@@ -31,13 +31,14 @@
     const src = $1(from);
     const dst = $1(to);
     if (!src || !dst) return;
+    const ownTitle = dst.getAttribute('title'); // свою подсказку не затираем
     const sync = () => {
       const raw = src.textContent.trim();
       // Показываем и в подсказке (title) переведённый текст, а не русский
       // оригинал: атрибут title не проходит через MutationObserver i18n.
       const text = (window.I18N && window.I18N.t) ? window.I18N.t(raw) : raw;
       if (dst.textContent !== text) { dst.textContent = text; }
-      if (dst.title !== text) dst.title = text;
+      if (!ownTitle && dst.title !== text) dst.title = text;
     };
     new MutationObserver(sync).observe(src, { childList: true, characterData: true, subtree: true });
     window.addEventListener('ot-lang', () => setTimeout(sync, 0));
