@@ -486,8 +486,11 @@ function createApp(opts) {
   // VAR_AUTO_PER_REQ имён; одинаковые имена не отправляются повторно
   // (varlocInflight). При ошибке движка запись не создаётся — интерфейс
   // продолжает показывать оригинальное имя.
-  const VAR_AUTO_PER_REQ = 6;
-  const VAR_AUTO_MAX_INFLIGHT = 24;
+  // 0.89 QA: раньше за один /api/varloc/batch в очередь шло не больше 6 имён,
+  // а клиент помечал все 500+ как «отправленные» — остальные не переводились
+  // никогда (жалоба «переводится 4 пункта из 500»). Теперь в очередь идут все.
+  const VAR_AUTO_PER_REQ = 600;
+  const VAR_AUTO_MAX_INFLIGHT = 2000;
   const varlocInflight = new Set();   // key: lang|engine|name
   const varlocQueue = [];             // [{exe, lang, engine, name, kind}]
   let varlocDrainBusy = false;
@@ -520,7 +523,16 @@ function createApp(opts) {
       if (varlocInflight.has(key)) continue;
       if (varlocQueue.length + varlocInflight.size >= VAR_AUTO_MAX_INFLIGHT) break;
       varlocInflight.add(key);
-      varlocQueue.push({ exe: exe, lang: lang, engine: engine || '', name: name, kind: (it && it.kind) || '', key: key });
+      // 0.89 QA: язык-источник: по письменности имени; для имён из одних кандзи
+      // (scriptLangOfName даёт 'zh') берём язык игры — японские игры часто пишут
+      // имена только иероглифами, и перевод zh->en переводил бы их неверно.
+      let from = '';
+      try { from = varlocLib.scriptLangOfName ? varlocLib.scriptLangOfName(name) : ''; } catch (e) { from = ''; }
+      try {
+        const gl = resolveFromLang(exe);
+        if (gl && (!from || (from === 'zh' && gl === 'ja'))) from = gl;
+      } catch (e) { /* noop */ }
+      varlocQueue.push({ exe: exe, lang: lang, engine: engine || '', name: name, kind: (it && it.kind) || '', key: key, from: from });
       added++;
     }
     if (added) varlocDrain();
@@ -530,20 +542,27 @@ function createApp(opts) {
     if (varlocDrainBusy) return;
     varlocDrainBusy = true;
     try {
-      while (varlocQueue.length) {
-        const job = varlocQueue.shift();
-        try {
-          if (!varAutoEngineOk(job.engine)) continue;
-          const label = await engines.translateVarName(job.name, job.lang, job.engine, config.get('engines'), { fetch: fetchImpl });
-          if (label && String(label).trim()) {
-            varloc.putAuto(job.exe, job.lang, job.engine, job.name, String(label).trim());
+      // 0.89 QA: 4 параллельных воркера — 500+ имён переводятся за разумное время.
+      const worker = async () => {
+        while (varlocQueue.length) {
+          const job = varlocQueue.shift();
+          try {
+            if (!varAutoEngineOk(job.engine)) continue;
+            const o = { fetch: fetchImpl };
+            if (job.from) o.from = job.from;
+            const label = await engines.translateVarName(job.name, job.lang, job.engine, config.get('engines'), o);
+            const clean = label ? String(label).trim() : '';
+            if (clean && clean !== job.name) {
+              varloc.putAuto(job.exe, job.lang, job.engine, job.name, clean);
+            }
+          } catch (e) {
+            // Движок недоступен/ошибка — молча оставляем оригинал (без записи).
+          } finally {
+            varlocInflight.delete(job.key);
           }
-        } catch (e) {
-          // Движок недоступен/ошибка — молча оставляем оригинал (без записи).
-        } finally {
-          varlocInflight.delete(job.key);
         }
-      }
+      };
+      await Promise.all([worker(), worker(), worker(), worker()]);
     } finally {
       varlocDrainBusy = false;
     }
@@ -3996,14 +4015,19 @@ function createApp(opts) {
             const mapId = inspNum(b.mapId);
             const eventId = inspNum(b.eventId);
             if (!mapId || !eventId) return sendJson(res, 400, { ok: false, status: 'invalid_input', error: 'нужны mapId и eventId' });
+            // 0.89 QA: можно запустить конкретную страницу события (page, 0-based),
+            // даже если её условия не выполнены — «разные ивенты при разных условиях».
+            const pageN = (b.page === undefined || b.page === null || b.page === '') ? null : Number(b.page);
+            const pageIdx = (pageN !== null && Number.isFinite(pageN) && pageN >= 0) ? Math.floor(pageN) : null;
             if (b.confirm !== true) {
+              const planArgs = { id: eventId }; if (pageIdx !== null) planArgs.page = pageIdx;
               return sendJson(res, 200, {
                 ok: false, status: 'confirm_required', dryRun: true,
-                plan: [{ act: 'map.eventStart', args: { id: eventId }, label: 'Запустить событие ' + eventId + ' на карте ' + mapId }],
+                plan: [{ act: 'map.eventStart', args: planArgs, label: 'Запустить событие ' + eventId + ' на карте ' + mapId + (pageIdx !== null ? (' (страница ' + (pageIdx + 1) + ')') : '') }],
                 note: 'Реальный запуск события в игре — только с подтверждением (confirm:true).'
               });
             }
-            return sendJson(res, 200, await inspector.runEvent(exe, { mapId: mapId, eventId: eventId, snapshot: true }));
+            return sendJson(res, 200, await inspector.runEvent(exe, { mapId: mapId, eventId: eventId, page: pageIdx, snapshot: true }));
           }
           if (p === '/api/inspector/preset' && req.method === 'POST') {
             const b = await inspBody();
@@ -4071,7 +4095,7 @@ function createApp(opts) {
         let lang = String(b.lang || config.get('uiLang') || 'ru');
         if (varlocLib.UI_LANGS.indexOf(lang) < 0) lang = 'ru';
         const engine = String(b.engine || config.get('engine') || 'google');
-        const names = Array.isArray(b.names) ? b.names.slice(0, 800) : [];
+        const names = Array.isArray(b.names) ? b.names.slice(0, 3000) : [];
         let out;
         try {
           out = varloc.localize(exe, lang, engine, names);

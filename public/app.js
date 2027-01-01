@@ -121,7 +121,7 @@ const OTLoc = {
       seen.add(clean);
       if (this.asked.has(clean)) continue;
       list.push({ name: clean, kind: String((it && it.kind) || ''), id: (it && it.id != null) ? it.id : undefined });
-      if (list.length >= 500) break;
+      if (list.length >= 3000) break;
     }
     if (this.pending > 0) this._schedulePoll();
     if (!list.length || this.inflight) return false;
@@ -5016,6 +5016,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     hist: { entries: [], snaps: [], loaded: false, busy: false, msg: '', diff: null, diffKind: '', cmpId: '', job: '', jobTimer: null },
     presets: { list: [], loaded: false, msg: '', edit: '' },
     favOnly: false, fav: new Set(), favKey: '',
+    mapView: null, mapViewKey: '', cellPick: null,
     pending: false, ptrAt: 0
   };
   let stateBusy = false;
@@ -5063,7 +5064,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     add(s.items, 'item'); add(s.weapons, 'weapon'); add(s.armors, 'armor');
     add(s.actors, 'actor'); add(s.classes, 'class'); add(s.commonEvents, 'common');
     add(s.maps, 'map');
-    return out.slice(0, 600);
+    return out.slice(0, 3000);
   }
   function ccLocSync() {
     if (!S.exe || !S.snap) return;
@@ -5418,13 +5419,27 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
       case 'presets': html = ccPresetsHtml(); break;
       default: html = '<p class="hint">Панель недоступна.</p>';
     }
+    // 0.89 QA: сохраняем раскрытые <details> между перерисовками — автообновление
+    // снимка больше не сворачивает раскрытые списки страниц/секций.
+    let detOpen = null;
+    try {
+      const dets = body.querySelectorAll('details');
+      if (dets.length) detOpen = Array.prototype.map.call(dets, d => d.open);
+    } catch (e) { detOpen = null; }
     body.innerHTML = html;
+    if (detOpen) {
+      try {
+        const dets2 = body.querySelectorAll('details');
+        for (let i = 0; i < dets2.length && i < detOpen.length; i++) if (detOpen[i] && !dets2[i].open) dets2[i].open = true;
+      } catch (e) { /* noop */ }
+    }
     if (S.tab === 'dataedit') { const ta = $('#ccDocJson'); if (ta) ta.value = S.doc.text || ''; }
     if (S.tab === 'inspect') ccInspectorMount();
     if (S.tab === 'actors') ccRenderActorInfo();
     if (S.tab === 'mapex') ccDrawMapEx();
     if (S.tab === 'history' && !S.hist.loaded && S.exe) ccHistLoad();
     if (S.tab === 'presets' && !S.presets.loaded && S.exe) ccPresetsLoad();
+    if (S.tab === 'map' || S.tab === 'mapex') ccEnsureMapView();
   }
 
   // --- : вкладка «Локализация» — правка подписей, экспорт/импорт ---
@@ -5908,13 +5923,77 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
   }
 
   // --- Карта ---
-  function ccSelEvent() {
-    const evs = (S.snap && S.snap.mapEvents) || [];
-    if (S.sel.event != null) {
-      const e = evs.find(x => x.id === S.sel.event);
-      if (e) return e;
-    }
+  // 0.89 QA: в «Карта»/«MapEx» можно выбрать другую карту (не текущую) —
+  // грузим её статически (сущность map инспектора: размер + все события).
+  function ccMapMapId() {
+    const s = S.snap || {};
+    return S.sel.map != null ? Number(S.sel.map) : (s.mapId != null ? Number(s.mapId) : null);
+  }
+  function ccLiveMapView() {
+    const s = S.snap || {};
+    return {
+      mapId: s.mapId != null ? Number(s.mapId) : null, live: true,
+      width: Number(s.mapW) || 0, height: Number(s.mapH) || 0,
+      pass: Array.isArray(s.pass) ? s.pass : [],
+      events: Array.isArray(s.mapEvents) ? s.mapEvents : [],
+      name: s.mapName || '', loading: false, err: ''
+    };
+  }
+  function ccMapViewCur() {
+    const mid = ccMapMapId();
+    if (mid == null) return null;
+    if (S.mapView && Number(S.mapView.mapId) === Number(mid)) return S.mapView;
+    const s = S.snap || {};
+    if (Number(mid) === Number(s.mapId)) return ccLiveMapView();
     return null;
+  }
+  async function ccEnsureMapView() {
+    const s = S.snap || {};
+    const mid = ccMapMapId();
+    if (mid == null) { S.mapView = null; S.mapViewKey = ''; return; }
+    if (Number(mid) === Number(s.mapId)) {
+      S.mapView = ccLiveMapView();
+      S.mapViewKey = 'live|' + mid;
+      return;
+    }
+    const key = S.exe + '|' + mid;
+    if (S.mapViewKey === key && S.mapView) return;
+    S.mapViewKey = key;
+    S.mapView = { mapId: mid, live: false, width: 0, height: 0, pass: [], events: [], name: '', loading: true, err: '' };
+    ccRenderBody();
+    try {
+      const r = await api('/api/inspector/entity?gameExe=' + encodeURIComponent(S.exe) + '&type=map&id=' + encodeURIComponent(mid));
+      if (S.mapViewKey !== key) return;
+      if (!r || r.ok === false || !r.entity) {
+        S.mapView = Object.assign({}, S.mapView, { loading: false, err: String((r && r.error) || 'карта не прочитана') });
+      } else {
+        const e = r.entity;
+        const prms = Array.isArray(e.parameters) ? e.parameters : [];
+        const pv = (k) => { const p = prms.filter(x => x && x.key === k)[0]; return p ? p.value : null; };
+        const evs = (e.children && Array.isArray(e.children.events)) ? e.children.events : [];
+        S.mapView = {
+          mapId: mid, live: false,
+          width: Number(pv('width')) || 0, height: Number(pv('height')) || 0,
+          pass: [], name: String(e.name || e.originalName || ('Карта #' + mid)),
+          events: evs.map(x => {
+            const pcnt = Array.isArray(x.pages) ? x.pages.length : (Number(x.pages) || 0);
+            return { id: x.id, name: x.name || x.originalName || ('Событие #' + x.id), x: x.x, y: x.y, pages: pcnt };
+          }),
+          loading: false, err: ''
+        };
+      }
+    } catch (err) {
+      if (S.mapViewKey === key) S.mapView = Object.assign({}, S.mapView, { loading: false, err: String(err && err.message || err) });
+    }
+    if (S.mapViewKey === key && (S.tab === 'map' || S.tab === 'mapex')) ccRenderBody();
+  }
+  function ccSelEvent() {
+    if (S.sel.event == null) return null;
+    const view = ccMapViewCur();
+    const list = (view && view.events) ? view.events : ((S.snap && S.snap.mapEvents) || []);
+    const e = list.find(x => Number(x.id) === Number(S.sel.event));
+    if (e) return e;
+    return ((S.snap && S.snap.mapEvents) || []).find(x => Number(x.id) === Number(S.sel.event)) || null;
   }
   function ccEventRows(list) {
     if (!list.length) return '<div class="hint cc-pad">Ничего не найдено.</div>';
@@ -5933,7 +6012,11 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     const maps = s.maps || [];
     const cur = S.sel.map != null ? S.sel.map : (s.mapId != null ? s.mapId : null);
     const pl = s.player || {};
-    const evs = s.mapEvents || [];
+    const view = ccMapViewCur();
+    const liveSel = (s.mapId != null && Number(cur) === Number(s.mapId));
+    const mapBusy = (S.mapView && S.mapView.loading && Number(S.mapView.mapId) === Number(cur)) || (!view && !liveSel);
+    const mapErr = (S.mapView && Number(S.mapView.mapId) === Number(cur) && S.mapView.err) ? S.mapView.err : '';
+    const evs = view ? (view.events || []) : [];
     const q = S.q.map || '';
     const list = ccFilterArr(evs, q);
     const ev = ccSelEvent();
@@ -5950,7 +6033,11 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     h += '<span class="hint">Текущая карта:</span><b title="' + esc(OTLoc.title(s.mapName)) + '">' + esc(OTLoc.label(s.mapName) || '—') + '</b>';
     h += '<span class="hint">Игрок:</span><b>' + esc(pl.x == null ? '?' : pl.x) + ', ' + esc(pl.y == null ? '?' : pl.y) + '</b>';
     h += '</div>';
-
+    if (mapBusy) h += '<p class="hint">' + esc(tr('Загрузка карты…')) + '</p>';
+    if (mapErr) h += '<p class="hint cc-bad">' + esc(tr('Карта не прочитана') + ': ' + mapErr) + '</p>';
+    if (view && view.live === false && !view.loading && !view.err) {
+      h += '<p class="hint">' + esc(tr('Выбрана не текущая карта — события и условия читаются статически из файлов игры; живое состояние и запуск недоступны.')) + '</p>';
+    }
     h += '<div class="search-row"><input type="text" id="ccSearch" placeholder="Поиск события…" value="' + esc(q) + '"><span class="hint" id="ccCount">' + esc(ccCountLabel(evs.length, Math.min(list.length, CC_MAX_ROWS))) + '</span></div>';
     h += '<div class="cc-panes">';
     h += '<div class="cc-list" id="ccList">' + ccEventRows(list) + '</div>';
@@ -6029,6 +6116,68 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
       }
     }
   }
+  // 0.89 QA: условия страницы можно менять прямо в карточке события
+  // (переключить переключатель/self/item/актора, задать переменную).
+  function ccCondChipBtns(pg, evId, liveMap) {
+    const out = [];
+    const snap = S.snap || {};
+    const cond = pg.cond || {};
+    const conds = Array.isArray(pg.conditions) ? pg.conditions : [];
+    const mk = (label, tip, act, args, dis) => '<button type="button" class="btn small secondary cc-cond-btn" data-cc="ev-cond" data-id="' + esc(evId) + '" data-act="' + esc(act) + '" data-args="' + esc(JSON.stringify(args || {})) + '"' + (dis ? ' disabled' : '') + ' title="' + esc(tip || '') + '">' + esc(label) + '</button>';
+    if (conds.length) {
+      for (const c of conds) {
+        if (!c || typeof c !== 'object') continue;
+        const a = (c.action && c.action.args) || {};
+        const nm = String(c.name || c.type || '');
+        const mark = c.met === true ? ' ✓' : (c.met === false ? ' ✗' : ' ?');
+        if (c.type === 'switch') {
+          const id = Number(a.id || c.idRef || 0); if (!id) continue;
+          const x = (snap.switches || []).find(v => Number(v.id) === id);
+          const curB = !!(x && (x.v === true || Number(x.v) === 1));
+          out.push(mk('перекл ' + id + (curB ? ' ON' : ' OFF') + mark, nm + ': ' + tr('нажмите, чтобы переключить'), 'switch.set', { id: id, v: !curB }));
+        } else if (c.type === 'variable') {
+          const id = Number(a.id || c.idRef || 0);
+          const need = Number(a.v !== undefined ? a.v : ((c.required && c.required.min) || 0));
+          if (!id) continue;
+          out.push(mk('перем ' + id + ' := ' + need + mark, nm + ': ' + tr('нажмите, чтобы задать требуемое значение'), 'var.set', { id: id, v: need }));
+        } else if (c.type === 'self_switch') {
+          const ch = (c.required && c.required.ch) || a.ch || 'A';
+          const cur = (c.current === true || Number(c.current) === 1);
+          out.push(mk('self ' + ch + mark, nm, 'map.eventSelfSwitch', { id: Number(a.id || evId), ch: ch, v: !cur }, !c.activatable));
+        } else if (c.type === 'item') {
+          const id = Number(a.id || c.idRef || 0); if (!id) continue;
+          const it = (snap.items || []).find(v => Number(v.id) === id); const n = it ? Number(it.v || 0) : 0;
+          out.push(mk('предмет ' + id + mark, nm, 'item.set', { kind: 'item', id: id, n: n > 0 ? 0 : 1 }));
+        } else if (c.type === 'actor') {
+          const id = Number(a.id || (c.required && c.required.actorId) || c.idRef || 0); if (!id) continue;
+          const act = (snap.actors || []).find(v => Number(v.id) === id); const inp = act ? !!act.inParty : false;
+          out.push(mk('актор ' + id + mark, nm, 'actor.party', { id: id, inTeam: !inp }));
+        } else {
+          out.push('<span class="hint">' + esc(nm + mark) + '</span>');
+        }
+      }
+      return out.join(' ');
+    }
+    const swVal = (id) => { const x = (snap.switches || []).find(v => Number(v.id) === id); return !!(x && (x.v === true || Number(x.v) === 1)); };
+    if (cond.switch1Valid && cond.switch1Id) out.push(mk('перекл ' + cond.switch1Id + (swVal(cond.switch1Id) ? ' ON' : ' OFF'), tr('нажмите, чтобы переключить'), 'switch.set', { id: cond.switch1Id, v: !swVal(cond.switch1Id) }));
+    if (cond.switch2Valid && cond.switch2Id) out.push(mk('перекл ' + cond.switch2Id + (swVal(cond.switch2Id) ? ' ON' : ' OFF'), tr('нажмите, чтобы переключить'), 'switch.set', { id: cond.switch2Id, v: !swVal(cond.switch2Id) }));
+    if (cond.variableValid && cond.variableId) out.push(mk('перем ' + cond.variableId + ' := ' + cond.variableValue, tr('нажмите, чтобы задать требуемое значение'), 'var.set', { id: cond.variableId, v: cond.variableValue }));
+    if (cond.selfSwitchValid) {
+      const ch = cond.selfSwitchCh || 'A';
+      const ss = pg.selfSwitches || {};
+      const cur = (ss[ch] === true || Number(ss[ch]) === 1);
+      out.push(mk('self ' + ch + (cur ? ' ON' : ' OFF'), tr('нажмите, чтобы переключить'), 'map.eventSelfSwitch', { id: evId, ch: ch, v: !cur }, !liveMap));
+    }
+    if (cond.itemValid && cond.itemId) {
+      const it = (snap.items || []).find(v => Number(v.id) === Number(cond.itemId)); const n = it ? Number(it.v || 0) : 0;
+      out.push(mk('предмет ' + cond.itemId + (n > 0 ? ' есть' : ' нет'), tr('нажмите, чтобы переключить'), 'item.set', { kind: 'item', id: cond.itemId, n: n > 0 ? 0 : 1 }));
+    }
+    if (cond.actorValid && cond.actorId) {
+      const act = (snap.actors || []).find(v => Number(v.id) === Number(cond.actorId)); const inp = act ? !!act.inParty : false;
+      out.push(mk('актор ' + cond.actorId + (inp ? ' в партии' : ' нет'), tr('нажмите, чтобы переключить'), 'actor.party', { id: cond.actorId, inTeam: !inp }));
+    }
+    return out.join(' ');
+  }
   function ccEventActionsHtml() {
     const ev = ccSelEvent();
     if (!ev) return '';
@@ -6041,45 +6190,58 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     }
     if (info.err) { h += '<p class="hint cc-bad">' + esc(info.err) + '</p>'; return h; }
     const d = info.data || {};
+    const liveMap = info.liveMap !== false;
     const pages = Array.isArray(d.pages) ? d.pages : [];
     if (!pages.length) { h += '<p class="hint">У события нет страниц.</p>'; return h; }
-    h += '<p class="hint">' + esc(OTLoc.label(d.name) || '') + (d.note ? ' · note: ' + esc(String(d.note).slice(0, 100)) : '') + ' · страниц: ' + pages.length +
-      ' · активная стр.: ' + (d.pageIndex != null && d.pageIndex >= 0 ? (d.pageIndex + 1) : '—') + (d.erased ? ' · СТЁРТО' : '') + '</p>';
-    // Взаимодействие с событием (по его страницам: команды, self-switch, позиция)
+    h += '<p class="hint">' + esc(OTLoc.label(d.name) || '') + (d.note ? ' · note: ' + esc(String(d.note).slice(0, 100)) : '') + ' · ' + esc(tr('страниц:')) + ' ' + pages.length +
+      ' · ' + esc(tr('активная стр.:')) + ' ' + (d.pageIndex != null && d.pageIndex >= 0 ? (d.pageIndex + 1) : '—') + (d.erased ? ' · ' + esc(tr('СТЁРТО')) : '') + (!liveMap ? ' · ' + esc(tr('статически')) : '') + '</p>';
     const ss0 = (pages[0] && pages[0].selfSwitches) || {};
-    h += '<div class="actions">' +
-      '<button type="button" class="btn small" data-cc="ev-start" data-id="' + esc(ev.id) + '" title="Выполнить команды активной страницы события">▶ Запустить</button>';
-    for (const ch of ['A', 'B', 'C', 'D']) {
-      h += '<label class="inline" title="Self-switch ' + ch + ' этого события"><input type="checkbox" data-cc="ev-self" data-id="' + esc(ev.id) + '" data-ch="' + ch + '"' + (ss0[ch] ? ' checked' : '') + '> Self ' + ch + '</label>';
+    if (liveMap) {
+      h += '<div class="actions">' +
+        '<button type="button" class="btn small" data-cc="ev-start" data-id="' + esc(ev.id) + '" title="Выполнить команды активной страницы события">▶ Запустить</button>';
+      for (const ch of ['A', 'B', 'C', 'D']) {
+        h += '<label class="inline" title="Self-switch ' + ch + ' этого события"><input type="checkbox" data-cc="ev-self" data-id="' + esc(ev.id) + '" data-ch="' + ch + '"' + (ss0[ch] ? ' checked' : '') + '> Self ' + ch + '</label>';
+      }
+      h += '<button type="button" class="btn small secondary" data-cc="ev-erase" data-id="' + esc(ev.id) + '" data-erased="1" title="Временно убрать событие с карты">Стереть</button>' +
+        '<button type="button" class="btn small secondary" data-cc="ev-erase" data-id="' + esc(ev.id) + '" data-erased="0" title="Вернуть событие на карту">Вернуть</button>' +
+        '</div>';
+      h += '<div class="inline-form">' +
+        '<label class="inline">X <input type="number" id="ccEvX" class="cc-num" value="' + esc(d.x == null ? ev.x : d.x) + '"></label>' +
+        '<label class="inline">Y <input type="number" id="ccEvY" class="cc-num" value="' + esc(d.y == null ? ev.y : d.y) + '"></label>' +
+        '<button type="button" class="btn small secondary" data-cc="ev-move" data-id="' + esc(ev.id) + '">Перенести</button>' +
+        '</div>';
     }
-    h += '<button type="button" class="btn small secondary" data-cc="ev-erase" data-id="' + esc(ev.id) + '" data-erased="1" title="Временно убрать событие с карты">Стереть</button>' +
-      '<button type="button" class="btn small secondary" data-cc="ev-erase" data-id="' + esc(ev.id) + '" data-erased="0" title="Вернуть событие на карту">Вернуть</button>' +
-      '</div>';
-    h += '<div class="inline-form">' +
-      '<label class="inline">X <input type="number" id="ccEvX" class="cc-num" value="' + esc(d.x == null ? ev.x : d.x) + '"></label>' +
-      '<label class="inline">Y <input type="number" id="ccEvY" class="cc-num" value="' + esc(d.y == null ? ev.y : d.y) + '"></label>' +
-      '<button type="button" class="btn small secondary" data-cc="ev-move" data-id="' + esc(ev.id) + '">Перенести</button>' +
-      '</div>';
     for (let pi = 0; pi < pages.length; pi++) {
       const pg = pages[pi] || {};
       const cond = pg.cond || {};
       const cd = [];
-      if (cond.switch1Valid) cd.push('перекл ' + cond.switch1Id + '=ON');
-      if (cond.switch2Valid) cd.push('перекл ' + cond.switch2Id + '=ON');
-      if (cond.variableValid) cd.push('перем ' + cond.variableId + ' >= ' + cond.variableValue);
+      if (cond.switch1Valid) cd.push(tr('перекл') + ' ' + cond.switch1Id + '=ON');
+      if (cond.switch2Valid) cd.push(tr('перекл') + ' ' + cond.switch2Id + '=ON');
+      if (cond.variableValid) cd.push(tr('перем') + ' ' + cond.variableId + ' >= ' + cond.variableValue);
       if (cond.selfSwitchValid) cd.push('self ' + (cond.selfSwitchCh || 'A') + '=ON');
-      if (cond.itemValid) cd.push('предмет ' + cond.itemId);
-      if (cond.actorValid) cd.push('актор ' + cond.actorId);
-      const trg = CC_EV_TRIG[pg.trigger] != null ? CC_EV_TRIG[pg.trigger] : ('trigger ' + pg.trigger);
+      if (cond.itemValid) cd.push(tr('предмет') + ' ' + cond.itemId);
+      if (cond.actorValid) cd.push(tr('актор') + ' ' + cond.actorId);
+      if (!cd.length && Array.isArray(pg.conditions)) {
+        for (const c of pg.conditions) {
+          if (!c || typeof c !== 'object') continue;
+          cd.push(String(c.name || c.type || '') + (c.met === true ? ' ✓' : (c.met === false ? ' ✗' : '')));
+        }
+      }
+      const trg = CC_EV_TRIG[pg.trigger] != null ? CC_EV_TRIG[pg.trigger] : (pg.triggerName || ('trigger ' + pg.trigger));
       const ss = pg.selfSwitches || {};
       const ssOn = Object.keys(ss).filter(k => ss[k]).join(',');
       const list = Array.isArray(pg.list) ? pg.list : [];
-      h += '<details class="cc-ev-pg"' + (pi === 0 ? ' open' : '') + '><summary>Стр. ' + (pi + 1) + ' · ' + esc(trg) +
-        (cd.length ? ' · условия: ' + esc(cd.join(', ')) : '') + ' · команд: ' + list.length + (ssOn ? ' · self ' + esc(ssOn) : '') + '</summary>';
+      h += '<details class="cc-ev-pg"' + (pi === 0 ? ' open' : '') + '><summary>' + esc(tr('Стр.')) + ' ' + (pi + 1) + ' · ' + esc(trg) +
+        (cd.length ? ' · ' + esc(tr('условия:')) + ' ' + esc(cd.join(', ')) : '') + ' · ' + esc(tr('команд:')) + ' ' + list.length + (ssOn ? ' · self ' + esc(ssOn) : '') + '</summary>';
+      const chips = ccCondChipBtns(pg, ev.id, liveMap);
+      if (chips) h += '<div class="cc-ev-conds">' + chips + '</div>';
+      if (liveMap) {
+        h += '<div class="cc-ev-run"><button type="button" class="btn small secondary" data-cc="ev-start-page" data-id="' + esc(ev.id) + '" data-page="' + pi + '" title="' + esc(tr('Запустить именно эту страницу события')) + '">▶ ' + esc(tr('Страница') + ' ' + (pi + 1)) + '</button></div>';
+      }
       for (const c of list) {
         const nm = CC_CMD[c.c] != null ? CC_CMD[c.c] : ('cmd ' + c.c);
-        const desc = ccCmdSummary(c.c, c.p || []);
-        h += '<div class="cc-ev-cmd" style="margin-left:' + (Math.max(0, Math.min(12, Number(c.i) || 0)) * 12) + 'px">' + esc(nm) + (desc ? ': ' + esc(desc) : '') + '</div>';
+        const desc = (c.text !== undefined && c.text !== null) ? String(c.text) : ccCmdSummary(c.c, c.p || []);
+        h += '<div class="cc-ev-cmd" style="margin-left:' + (Math.max(0, Math.min(12, Number(c.i) || 0)) * 12) + 'px">' + esc(tr(nm)) + (desc ? ': ' + esc(tr(desc)) : '') + '</div>';
       }
       h += '</details>';
     }
@@ -6092,15 +6254,42 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     return r;
   }
   async function ccLoadEventInfo(id) {
-    S.ev = { id: id, data: null, err: '' };
+    const s = S.snap || {};
+    const mid = ccMapMapId();
+    const liveMap = (mid != null && Number(mid) === Number(s.mapId));
+    if (!liveMap) {
+      S.ev = { id: id, data: null, err: '', liveMap: false };
+      ccRenderBody(true);
+      try {
+        const r = await api('/api/inspector/preview?gameExe=' + encodeURIComponent(S.exe) + '&mapId=' + encodeURIComponent(mid) + '&eventId=' + encodeURIComponent(id));
+        if (!r || r.ok === false) {
+          S.ev = { id: id, data: null, err: String((r && r.error) || 'нет данных'), liveMap: false };
+        } else {
+          const m = r.map || {};
+          S.ev = { id: id, liveMap: false, err: '', data: {
+            name: String(m.name || ('Событие #' + id)), note: '', x: null, y: null,
+            pageIndex: (r.activePageIndex == null ? null : r.activePageIndex),
+            pages: (Array.isArray(r.pages) ? r.pages : []).map(pg => ({
+              trigger: pg.trigger, triggerName: pg.triggerName,
+              conditionsMet: pg.conditionsMet, isActive: pg.isActive,
+              conditions: Array.isArray(pg.conditions) ? pg.conditions : [],
+              list: (Array.isArray(pg.commands) ? pg.commands : []).map(c => ({ c: c.code, p: null, text: c.text, i: c.indent }))
+            }))
+          } };
+        }
+      } catch (e) { S.ev = { id: id, data: null, err: String(e && e.message || e), liveMap: false }; }
+      ccRenderBody(true);
+      return;
+    }
+    S.ev = { id: id, data: null, err: '', liveMap: true };
     ccRenderBody(true);
     const r = await ccAct('map.event', { id: id }, { silent: true });
     if (r && r.ok) {
       const res = r.result || {};
-      if (res && res.ok === false) S.ev = { id: id, data: null, err: res.error || 'ошибка' };
-      else S.ev = { id: id, data: res, err: '' };
+      if (res && res.ok === false) S.ev = { id: id, data: null, err: res.error || 'ошибка', liveMap: true };
+      else S.ev = { id: id, data: res, err: '', liveMap: true };
     } else {
-      S.ev = { id: id, data: null, err: (r && r.error) || 'ошибка' };
+      S.ev = { id: id, data: null, err: (r && r.error) || 'ошибка', liveMap: true };
     }
     ccRenderBody(true);
   }
@@ -6149,19 +6338,48 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
   // --- MapEx (canvas) ---
   function ccMapExHtml() {
     const s = S.snap || {};
-    const pl = s.player || {};
+    const maps = s.maps || [];
+    const cur = S.sel.map != null ? S.sel.map : (s.mapId != null ? s.mapId : null);
+    const view = ccMapViewCur();
+    const liveSel = (s.mapId != null && Number(cur) === Number(s.mapId));
+    const mapBusy = (S.mapView && S.mapView.loading && Number(S.mapView.mapId) === Number(cur)) || (!view && !liveSel);
+    const mapErr = (S.mapView && Number(S.mapView.mapId) === Number(cur) && S.mapView.err) ? S.mapView.err : '';
+    const W = view ? Number(view.width) || 0 : 0;
+    const H = view ? Number(view.height) || 0 : 0;
+    const pl = (view && view.live) ? (s.player || {}) : {};
     let h = '<div class="inline-form">';
+    h += '<label class="field"><span>Карта</span><select data-cc="map-sel" id="ccMapSelEx">';
+    let found = false;
+    for (const m of maps) {
+      const isSel = m.id === cur;
+      if (isSel) found = true;
+      h += '<option value="' + esc(m.id) + '"' + (isSel ? ' selected' : '') + '>' + esc(ccPad4(m.id)) + ': ' + esc(OTLoc.label(m.name)) + '</option>';
+    }
+    if (!found && cur != null) h += '<option value="' + esc(cur) + '" selected>' + esc(ccPad4(cur)) + (s.mapName ? ': ' + esc(OTLoc.label(s.mapName)) : '') + '</option>';
+    h += '</select></label>';
     h += '<button type="button" class="btn small secondary" data-cc="zoom" data-d="-1" title="Уменьшить">−</button>';
     h += '<span class="hint" id="ccZoomVal">' + esc(S.zoom) + ' px</span>';
     h += '<button type="button" class="btn small secondary" data-cc="zoom" data-d="1" title="Увеличить">+</button>';
     h += '<label class="inline"><input type="checkbox" id="ccFollow" data-cc="follow"' + (S.follow ? ' checked' : '') + '> Follow Player</label>';
-    h += '<span class="hint">Pos: <b id="ccMapPos">' + esc(pl.x == null ? '?' : pl.x) + ',' + esc(pl.y == null ? '?' : pl.y) + '</b></span>';
+    if (view && view.live) h += '<span class="hint">Pos: <b id="ccMapPos">' + esc(pl.x == null ? '?' : pl.x) + ',' + esc(pl.y == null ? '?' : pl.y) + '</b></span>';
     h += '<span class="cc-legend"><span><i class="cc-lg-nopass"></i>No Pass</span><span><i class="cc-lg-you"></i>You</span><span><i class="cc-lg-event"></i>Event</span></span>';
     h += '</div>';
+    if (mapBusy) h += '<p class="hint">' + esc(tr('Загрузка карты…')) + '</p>';
+    if (mapErr) h += '<p class="hint cc-bad">' + esc(tr('Карта не прочитана') + ': ' + mapErr) + '</p>';
     h += '<div class="cc-canvas-wrap" id="ccCanvasWrap"><canvas id="ccMapCanvas"></canvas></div>';
-    h += '<p class="hint">Карта ' + esc(s.mapW || 0) + '×' + esc(s.mapH || 0) + ' клеток' +
-      ((Array.isArray(s.pass) && s.pass.length) ? ', проходимость из снимка' : ', проходимость недоступна') +
+    h += '<p class="hint">Карта ' + esc(W) + '×' + esc(H) + ' клеток' +
+      ((view && view.live && Array.isArray(view.pass) && view.pass.length) ? ', проходимость из снимка' : ', проходимость недоступна') +
+      (view && view.live === false ? ' · статически (не текущая карта)' : '') +
       '. Кликните по событию на карте — увидите его действия.</p>';
+    const cp = S.cellPick;
+    if (cp && Number(cp.mapId) === Number(cur) && Array.isArray(cp.ids) && cp.ids.length > 1) {
+      h += '<div class="inline-form" id="ccCellPick"><span class="hint">' + esc(tr('Клетка') + ' ' + cp.x + ',' + cp.y + ' — ' + tr('события') + ':') + '</span>';
+      for (const eid of cp.ids) {
+        const e0 = (view && view.events ? view.events.find(x => Number(x.id) === Number(eid)) : null);
+        h += '<button type="button" class="btn small' + (S.sel.event != null && Number(S.sel.event) === Number(eid) ? '' : ' secondary') + '" data-cc="cell-pick" data-id="' + esc(eid) + '">' + esc(eid) + (e0 && e0.name ? ': ' + esc(OTLoc.label(e0.name)) : '') + '</button>';
+      }
+      h += '</div>';
+    }
     h += '<div id="ccEvActions">' + (ccSelEvent() ? ccEventActionsHtml() : '') + '</div>';
     return h;
   }
@@ -6170,18 +6388,19 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     const wrap = $('#ccCanvasWrap');
     if (!canvas) return;
     const s = S.snap || {};
-    const W = Math.max(0, Math.floor(Number(s.mapW) || 0));
-    const H = Math.max(0, Math.floor(Number(s.mapH) || 0));
+    const view = ccMapViewCur();
+    const W = Math.max(0, Math.floor(Number(view && view.width) || 0));
+    const H = Math.max(0, Math.floor(Number(view && view.height) || 0));
     const z = Math.max(8, Math.min(24, Math.floor(Number(S.zoom) || 16)));
     if (!W || !H) { canvas.width = 1; canvas.height = 1; return; }
+    const isLive = !!(view && view.live);
     canvas.width = W * z;
     canvas.height = H * z;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     ctx.fillStyle = '#1b2028';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    // проходимость из snapshot.pass (строки hex-масок: 1=вниз,2=влево,4=вправо,8=вверх)
-    const pass = Array.isArray(s.pass) ? s.pass : [];
+    const pass = (isLive && Array.isArray(view.pass)) ? view.pass : [];
     const cells = W * H;
     if (pass.length && cells <= 160000) {
       for (let y = 0; y < H; y++) {
@@ -6197,15 +6416,13 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
         }
       }
     }
-    // сетка
     ctx.strokeStyle = 'rgba(255,255,255,0.08)';
     ctx.lineWidth = 1;
     ctx.beginPath();
     for (let x = 0; x <= W; x++) { ctx.moveTo(x * z + 0.5, 0); ctx.lineTo(x * z + 0.5, canvas.height); }
     for (let y = 0; y <= H; y++) { ctx.moveTo(0, y * z + 0.5); ctx.lineTo(canvas.width, y * z + 0.5); }
     ctx.stroke();
-    // события
-    const evs = Array.isArray(s.mapEvents) ? s.mapEvents : [];
+    const evs = (view && Array.isArray(view.events)) ? view.events : [];
     ctx.font = (z >= 14 ? 10 : 8) + 'px ui-monospace, Menlo, Consolas, monospace';
     ctx.textBaseline = 'top';
     for (const ev of evs) {
@@ -6215,7 +6432,6 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
       ctx.fillRect(ex * z + 1, ey * z + 1, Math.max(4, z - 2), Math.max(4, z - 2));
       if (z >= 12) { ctx.fillStyle = '#10131a'; ctx.fillText(String(ev.id), ex * z + 2, ey * z + 1); }
     }
-    // выделение выбранного события
     const selv = ccSelEvent();
     if (selv) {
       const sx2 = Number(selv.x), sy2 = Number(selv.y);
@@ -6225,8 +6441,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
         ctx.strokeRect(sx2 * z + 1, sy2 * z + 1, Math.max(4, z - 2), Math.max(4, z - 2));
       }
     }
-    // игрок
-    const pl = s.player || {};
+    const pl = isLive ? (s.player || {}) : {};
     const px = Number(pl.x), py = Number(pl.y);
     if (isFinite(px) && isFinite(py)) {
       ctx.fillStyle = '#6c8cff';
@@ -7206,9 +7421,21 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
       const sy = rect.height ? (cv.height / rect.height) : 1;
       const tx = Math.floor(((ev.clientX - rect.left) * sx) / z);
       const ty = Math.floor(((ev.clientY - rect.top) * sy) / z);
-      const evs = (S.snap && S.snap.mapEvents) || [];
-      const found = evs.find(x => Number(x.x) === tx && Number(x.y) === ty);
-      if (found) { S.sel.event = found.id; ccLoadEventInfo(found.id); }
+      const view = ccMapViewCur();
+      const evs = (view && Array.isArray(view.events)) ? view.events : [];
+      const hits = evs.filter(x => Number(x.x) === tx && Number(x.y) === ty);
+      if (!hits.length) return;
+      if (hits.length === 1) {
+        S.sel.event = hits[0].id; S.cellPick = null;
+        ccLoadEventInfo(hits[0].id);
+        return;
+      }
+      // 0.89 QA: в одной клетке может быть несколько событий — даём выбрать,
+      // какое именно открыть/запустить.
+      S.cellPick = { mapId: ccMapMapId(), x: tx, y: ty, ids: hits.map(h => h.id) };
+      S.sel.event = hits[0].id;
+      ccRenderBody(true);
+      ccLoadEventInfo(hits[0].id);
       return;
     }
     if (!t.closest('input,button,select,textarea')) {
@@ -7348,6 +7575,19 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
       case 'doc-findall': ccDocFindAll(); break;
       case 'ev-load': ccLoadEventInfo(Number(el.dataset.id)); break;
       case 'ev-start': ccEvAct('map.eventStart', { id: Number(el.dataset.id) }, Number(el.dataset.id)); break;
+      case 'ev-start-page': ccEvAct('map.eventStart', { id: Number(el.dataset.id), page: Number(el.dataset.page) }, Number(el.dataset.id)); break;
+      case 'ev-cond': {
+        let cargs = {};
+        try { cargs = JSON.parse(el.dataset.args || '{}'); } catch (e2) { cargs = {}; }
+        ccEvAct(String(el.dataset.act || ''), cargs, Number(el.dataset.id || S.sel.event));
+        break;
+      }
+      case 'cell-pick': {
+        const cid = Number(el.dataset.id);
+        S.sel.event = cid; S.cellPick = null;
+        ccLoadEventInfo(cid);
+        break;
+      }
       case 'ev-erase': ccEvAct('map.eventErase', { id: Number(el.dataset.id), erased: el.dataset.erased === '1' }, Number(el.dataset.id)); break;
       case 'ev-move': {
         const ex = ccInt(qv('#ccEvX')), ey = ccInt(qv('#ccEvY'));
@@ -7384,7 +7624,15 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
       case 'ev-self': ccEvAct('map.eventSelfSwitch', { id: Number(el.dataset.id), ch: el.dataset.ch, v: !!el.checked }, Number(el.dataset.id)); break;
       case 'actor-party': ccDo('actor.party', { id: Number(el.dataset.id), inTeam: !!el.checked }); break;
       case 'actor-field': ccActorFieldChange(el); break;
-      case 'map-sel': S.sel.map = Number(el.value); ccRenderBody(true); break;
+      case 'map-sel': {
+        S.sel.map = Number(el.value);
+        S.sel.event = null;
+        S.ev = { id: null, data: null, err: '' };
+        S.cellPick = null;
+        if (S.mapView && Number(S.mapView.mapId) !== Number(S.sel.map)) { S.mapView = null; S.mapViewKey = ''; }
+        ccRenderBody(true);
+        break;
+      }
       case 'doc-which': S.doc.which = el.value; break;
       case 'loc-kind': S.q.locKind = el.value || ''; ccRenderBody(true); break;
       case 'hist-cmp': S.hist.cmpId = el.value || ''; break;

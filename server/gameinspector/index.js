@@ -579,6 +579,12 @@ function createInspector(deps) {
       const mapId = posInt(p.mapId);
       const eventId = posInt(p.eventId);
       if (!mapId || !eventId) return invalid('нужны mapId и eventId (положительные целые)');
+      // 0.89 QA: необязательная страница (0-based) — запуск конкретного варианта
+      // события, а не только активной страницы.
+      let pageIdx = null;
+      if (p.page !== undefined && p.page !== null && p.page !== '' && Number.isFinite(Number(p.page)) && Number(p.page) >= 0) {
+        pageIdx = Math.floor(Number(p.page));
+      }
       const { ctx, adapter, engine } = await mkCtx(exe);
       if (!adapter) return { ok: false, status: 'unsupported', error: 'движок игры не определён' };
       if (adapter.engine === 'nw' || adapter.engine === 'renpy') {
@@ -608,7 +614,9 @@ function createInspector(deps) {
         }
       }
       let r = null;
-      try { r = await D.applyActs(exe, [{ act: 'map.eventStart', args: { id: eventId } }]); }
+      const startArgs = { id: eventId };
+      if (pageIdx !== null) startArgs.page = pageIdx;
+      try { r = await D.applyActs(exe, [{ act: 'map.eventStart', args: startArgs }]); }
       catch (e) { r = { ok: false, applied: 0, failed: 1, results: [], error: msgOf(e) }; }
       const result = (r && Array.isArray(r.results) && r.results[0]) ? r.results[0] : null;
       const applied = (r && r.applied !== undefined) ? Number(r.applied) || 0 : 0;

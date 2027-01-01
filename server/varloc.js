@@ -722,6 +722,6 @@ class VarLocStore {
 
 module.exports = {
   VarLocStore, dictLabel, splitName, humanizeName, isTranslatableName, ctxKey, scriptLangOfName,
-  keyFor, normExe, UI_LANGS, isUiLang, isBadKey, PHRASES, TOKENS, MAX_IMPORT_ENTRIES,
+  keyFor, normExe, UI_LANGS, isUiLang, isBadKey, PHRASES, TOKENS, MAX_IMPORT_ENTRIES, scriptLangOfName,
   MAX_ORIG_LEN, MAX_ENTRIES_PER_LANG
 };

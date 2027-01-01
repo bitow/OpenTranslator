@@ -1868,13 +1868,30 @@ var gm = G('$gameMap');
 var ev = (gm && typeof gm.event === 'function') ? gm.event(id) : null;
 if (!ev) return { ok: false, error: 'событие #' + id + ' не найдено на этой карте' };
 var list = null;
-try { if (typeof ev.list === 'function') list = ev.list(); } catch (e) {}
-if (!list || !list.length) return { ok: false, error: 'у активной страницы события нет команд' };
+// 0.89 QA: A.page (0-based) — запустить конкретную страницу события, даже если
+// её условия не выполнены (у клетки могут быть разные страницы/ивенты).
+var pageIdx = -1;
+if (A.page !== undefined && A.page !== null && A.page !== '' && isFinite(Number(A.page)) && Number(A.page) >= 0) pageIdx = Math.floor(Number(A.page));
+if (pageIdx >= 0) {
+  // ВАЖНО: Game_Event.page() в MV/MZ аргумент НЕ принимает (возвращает
+  // текущую активную страницу) — берём страницу напрямую из ev.event().pages.
+  var pgd = null;
+  try {
+    var edata = (typeof ev.event === 'function') ? ev.event() : ev.event;
+    if (edata && edata.pages && edata.pages[pageIdx]) pgd = edata.pages[pageIdx];
+  } catch (e) {}
+  if (!pgd) return { ok: false, error: 'у события #' + id + ' нет страницы ' + (pageIdx + 1) };
+  list = Array.isArray(pgd.list) ? pgd.list : [];
+  if (!list.length) return { ok: false, error: 'у страницы ' + (pageIdx + 1) + ' события #' + id + ' нет команд' };
+} else {
+  try { if (typeof ev.list === 'function') list = ev.list(); } catch (e) {}
+  if (!list || !list.length) return { ok: false, error: 'у активной страницы события нет команд' };
+}
 var interp = gm._interpreter || null;
 if (!interp || typeof interp.setup !== 'function') return { ok: false, error: 'интерпретатор карты недоступен' };
 try { if (typeof interp.clear === 'function') interp.clear(); } catch (e) {}
 interp.setup(list, id);
-return { ok: true, started: true, cmds: list.length };`);
+return { ok: true, started: true, cmds: list.length, page: pageIdx };`);
 
     case 'map.eventSelfSwitch':
       return wrapAct(a, `

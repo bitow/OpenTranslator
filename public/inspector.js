@@ -500,6 +500,30 @@
       h += '<button type="button" class="btn small" data-oti="act-cond" data-cond="' + esc(cid) + '"' +
         (capOk ? '' : ' disabled title="' + esc(capsTitle()) + '"') + '>' + esc(tr('Активировать')) + '</button>';
     }
+    // 0.89 QA: условия можно менять (переключить/задать) прямо здесь —
+    // раньше был только список «что должно быть активно» + «Активировать».
+    const actA = (c.action && c.action.args) || {};
+    const actId = int(actA.id !== undefined ? actA.id : c.idRef, 0);
+    const curOn = (c.current === true || Number(c.current) === 1);
+    const disCap = capOk ? '' : ' disabled title="' + esc(capsTitle()) + '"';
+    const tog = (label) => '<button type="button" class="btn small secondary" data-oti="cond-toggle" data-cond="' + esc(cid) + '" title="' + esc(tr('Переключить')) + '"' + disCap + '>' + esc(label) + '</button>';
+    const numCtl = (val) => '<input type="number" class="oti-cond-val" data-oti-val="' + esc(cid) + '" value="' + esc(fmtVal(val)) + '"' + (capOk ? '' : ' disabled') + '>' +
+      '<button type="button" class="btn small secondary" data-oti="cond-set" data-cond="' + esc(cid) + '" title="' + esc(tr('Задать значение')) + '"' + disCap + '>' + esc(tr('Задать')) + '</button>';
+    if (c.type === 'switch' && actId > 0) {
+      h += tog(curOn ? tr('Выключить') : tr('Включить'));
+    } else if (c.type === 'variable' && actId > 0) {
+      const needV = (c.required && (c.required.min !== undefined ? c.required.min : c.required.value));
+      h += numCtl(needV === undefined ? (Number(c.current) || 0) : needV);
+    } else if (c.type === 'gold') {
+      h += numCtl((c.required && c.required.min !== undefined) ? c.required.min : 0);
+    } else if (c.type === 'self_switch' && c.activatable === true) {
+      h += tog(curOn ? tr('Выключить') : tr('Включить'));
+    } else if (c.type === 'item' && actId > 0) {
+      const hasIt = (Number(c.current) > 0 || c.current === true);
+      h += tog(hasIt ? tr('Убрать') : tr('Дать'));
+    } else if (c.type === 'actor' && actId > 0) {
+      h += tog(curOn ? tr('Из партии') : tr('В партию'));
+    }
     h += '</div></div>';
     return h;
   }
@@ -1210,8 +1234,11 @@
         const met = c.met === true ? 'true' : (c.met === false ? 'false' : 'null');
         const ic = met === 'true' ? '✓' : (met === 'false' ? '✗' : '?');
         const nm = c.name || c.originalName || c.localizedName || ('#' + String(c.id === null || c.id === undefined ? i : c.id));
-        h += '<span class="oti-pgcond oti-met-' + met + '" title="' + esc(nm + ': ' + fmtVal(c.current) + ' → ' + reqText(c)) + '">' +
-          '<span class="oti-cond-ic" aria-hidden="true">' + ic + '</span>' + esc(nm) + '</span>';
+        const cid2 = (c.id === null || c.id === undefined) ? String(i) : String(c.id);
+        // 0.89 QA: чипы условий в карточке события кликабельны — меняют значение
+        // (переключатель/переменная/self/item/актор), а не только показывают.
+        h += '<button type="button" class="oti-pgcond oti-pgcond-btn oti-met-' + met + '" data-oti="cond-toggle" data-cond="' + esc(cid2) + '" title="' + esc(nm + ': ' + fmtVal(c.current) + ' → ' + reqText(c) + ' · ' + tr('Нажмите, чтобы изменить')) + '">' +
+          '<span class="oti-cond-ic" aria-hidden="true">' + ic + '</span>' + esc(nm) + '</button>';
       }
       h += '</div>';
     }
@@ -1254,7 +1281,7 @@
     h += '</div>';
     h += '<div class="oti-form-row">';
     const runDis = (curMap && capEdit) ? '' : (' disabled title="' + esc(curMap ? capsTitle() : tr('Только для текущей карты')) + '"');
-    h += '<button type="button" class="btn small" data-oti="run-event"' + runDis + '>' + esc('▶ ' + tr('Запустить в игре')) + '</button>';
+    h += '<button type="button" class="btn small" data-oti="run-event"' + runDis + '>' + esc('▶ ' + tr('Запустить в игре') + ' · ' + tr('Страница') + ' ' + (cur + 1)) + '</button>';
     if (!curMap) h += '<span class="hint">' + esc(tr('Только для текущей карты')) + '</span>';
     h += '</div>';
     const sim = (S.preview && S.preview.simulation && typeof S.preview.simulation === 'object') ? S.preview.simulation : null;
@@ -1412,6 +1439,17 @@
     // (сброс раскрытых секций, мигание, сдвиг строк). Перестраиваем DOM только
     // когда разметка реально изменилась.
     if (card.__otiHtml !== html) {
+      // 0.89 QA: если внутри карточки открыт выпадающий список или поле ввода —
+      // не перестраиваем DOM (иначе список сворачивается / теряется ввод);
+      // отложим перерисовку до focusout.
+      try {
+        const ae = document.activeElement;
+        if (ae && card.contains(ae) && (ae.tagName === 'SELECT' || ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')) {
+          S.pendingHtml = html;
+          return;
+        }
+      } catch (e) { /* noop */ }
+      S.pendingHtml = '';
       card.innerHTML = html;
       card.__otiHtml = html;
       restoreCardState(key);
@@ -1844,6 +1882,60 @@
     renderCard();
   }
 
+  // ---------- 0.89 QA: правка условий (переключить/задать) ----------
+  function condById(id) {
+    const conds = displayConditions();
+    for (const c of conds) if (c && String(c.id) === String(id)) return c;
+    return null;
+  }
+  async function condApply(act, args) {
+    if (!S.ctx || !act) return;
+    const key = selKeyOf(S.sel);
+    S.busy = true; S.status = tr('Выполнение…'); S.statusType = ''; renderCard();
+    let r = null;
+    try { r = await S.ctx.act(String(act), args || {}); }
+    catch (e) { r = { ok: false, error: String(e && e.message || e) }; }
+    S.busy = false;
+    if (!S.mounted || key !== selKeyOf(S.sel)) return;
+    if (r && r.ok) { S.status = tr('Выполнено'); S.statusType = 'ok'; toast(tr('Выполнено'), 'ok'); }
+    else { S.status = tr('Ошибка') + ': ' + String((r && r.error) || tr('неизвестная ошибка')); S.statusType = 'bad'; }
+    renderCard();
+    try { if (typeof S.ctx.reloadState === 'function') await S.ctx.reloadState(); } catch (e2) { /* noop */ }
+    if (key === selKeyOf(S.sel)) await loadEntity({ silent: true });
+  }
+  async function condToggle(condId) {
+    const c = condById(condId);
+    if (!c) return;
+    const a = (c.action && c.action.args) || {};
+    const id = int(a.id !== undefined ? a.id : c.idRef, 0);
+    const bcur = (c.current === true || Number(c.current) === 1);
+    if (c.type === 'switch' && id > 0) {
+      await condApply('switch.set', { id: id, v: !bcur });
+    } else if (c.type === 'self_switch' && c.activatable === true) {
+      const sel = S.sel || {};
+      const evId = int(a.id !== undefined ? a.id : (sel.eventId || sel.id), 0);
+      const ch = String(a.ch || (c.required && c.required.ch) || 'A').toUpperCase();
+      await condApply('map.eventSelfSwitch', { id: evId, ch: ch, v: !bcur });
+    } else if (c.type === 'actor' && id > 0) {
+      await condApply('actor.party', { id: id, inTeam: !bcur });
+    } else if (c.type === 'item' && id > 0) {
+      const has = (Number(c.current) > 0 || c.current === true);
+      await condApply('item.set', { kind: (a.kind || 'item'), id: id, n: has ? 0 : 1 });
+    } else if (c.activatable === true && c.action && c.action.act) {
+      await condApply(c.action.act, Object.assign({}, a));
+    }
+  }
+  async function condSet(condId, rawVal) {
+    const c = condById(condId);
+    if (!c) return;
+    const a = (c.action && c.action.args) || {};
+    const id = int(a.id !== undefined ? a.id : c.idRef, 0);
+    const n = Number(String(rawVal == null ? '' : rawVal).replace(',', '.'));
+    if (!isFinite(n)) { setStatus(tr('Введите число.'), 'bad'); return; }
+    if (c.type === 'variable' && id > 0) await condApply('var.set', { id: id, v: n });
+    else if (c.type === 'gold') await condApply('gold.set', { v: n });
+    else if (c.type === 'item' && id > 0) await condApply('item.set', { kind: (a.kind || 'item'), id: id, n: Math.max(0, Math.trunc(n)) });
+  }
   async function activateOne(condId) {
     const sel = S.sel, e = S.entity;
     if (!sel || !e) return;
@@ -2007,8 +2099,13 @@
     if (S.caps && S.caps.canEdit === false) { setStatus(capsTitle(), 'bad'); return; }
     const key = selKeyOf(sel);
     const nm = (S.entity && (S.entity.name || S.entity.originalName)) ? String(S.entity.name || S.entity.originalName) : ('#' + eventId);
-    const msg = tr('Запустить событие в игре?') + '\n' + nm + ' (' + tr('Карта') + ' ' + mapId + ', ' + tr('Событие') + ' ' + eventId + ')\n' +
-      tr('Команды активной страницы будут выполнены в игре.');
+    // 0.89 QA: запускаем выбранную страницу события (даже если её условия не
+    // выполнены) — разные страницы/варианты события можно проверить по очереди.
+    const pagesR = mergedPages(S.entity);
+    const pageNo = pagesR.length ? currentPageIdx(S.entity, pagesR) : -1;
+    const msg = tr('Запустить событие в игре?') + '\n' + nm + ' (' + tr('Карта') + ' ' + mapId + ', ' + tr('Событие') + ' ' + eventId + ')' +
+      (pageNo >= 0 ? ('\n' + tr('Страница') + ' ' + (pageNo + 1)) : '') + '\n' +
+      tr('Команды выбранной страницы будут выполнены в игре.');
     if (!(await confirmDlg(msg))) { setStatus(tr('Отменено'), ''); return; }
     S.busy = true;
     S.status = tr('Запуск события…');
@@ -2016,7 +2113,8 @@
     renderCard();
     let r = null;
     try {
-      r = await apiPost('/api/inspector/run-event', { gameExe: S.exe, mapId: mapId, eventId: eventId, confirm: true });
+      r = await apiPost('/api/inspector/run-event', Object.assign({ gameExe: S.exe, mapId: mapId, eventId: eventId, confirm: true },
+        pageNo >= 0 ? { page: pageNo } : {}));
     } catch (err) { r = { ok: false, error: String(err && err.message || err) }; }
     S.busy = false;
     if (!S.mounted || key !== selKeyOf(S.sel)) return;
@@ -2096,6 +2194,14 @@
       case 'preset': savePreset(); break;
       case 'goto-cond': gotoCond(t.getAttribute('data-cond')); break;
       case 'act-cond': activateOne(t.getAttribute('data-cond')); break;
+      case 'cond-toggle': condToggle(t.getAttribute('data-cond')); break;
+      case 'cond-set': {
+        const cid0 = t.getAttribute('data-cond');
+        let inp0 = null;
+        try { inp0 = S.dom.card ? S.dom.card.querySelector('[data-oti-val="' + String(cid0).replace(/[\\"]/g, '\\$&') + '"]') : null; } catch (e0) { inp0 = null; }
+        condSet(cid0, inp0 ? inp0.value : '');
+        break;
+      }
       case 'actor-set': actorSet(t.getAttribute('data-field')); break;
       case 'actor-skill': actorSkill(t.getAttribute('data-op')); break;
       case 'actor-state': actorState(t.getAttribute('data-op')); break;
@@ -2230,6 +2336,14 @@
     S.el.addEventListener('input', b.input);
     S.el.addEventListener('keydown', b.key);
     if (S.dom.card) S.dom.card.addEventListener('toggle', b.toggle, true);
+    if (S.dom.card) S.dom.card.addEventListener('focusout', () => {
+      setTimeout(() => {
+        if (!S.mounted || !S.pendingHtml || !S.dom.card) return;
+        try { if (S.dom.card.contains(document.activeElement)) return; } catch (e) { /* noop */ }
+        S.pendingHtml = '';
+        renderCard();
+      }, 90);
+    });
     S.bind = b;
   }
   function mount(el, ctx) {

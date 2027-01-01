@@ -13,6 +13,13 @@
 - Translation coverage: MV/MZ full-text extraction now also scans `js/plugins.js`, `js/plugins/*.js` and `js/*.js` (quest journals, item/enemy books, plugin messages); the MV/MZ hook translates text drawn via `Window_Base.drawTextEx` (custom windows, quest logs, popups).
 - i18n: about 190 more UI strings (inspector categories, capability badges, event command names, messages, inspector engine notes) translated for en/ja/zh/hi; leftover fragments such as backup/trash counters, "Search everywhere", "in stock", "Quantity", "Set quantity".
 
+- QA pass 3 (live MV game): game object names (variables, switches, items, actors, maps, common events) are now machine-translated to the UI language in bulk — the auto queue used to take only 6 names per request while the client marked 500+ as sent (hence "4 of 500 translated"). The source language follows the name's script (kana → ja; kanji-only names use the game's language, e.g. ja with an English UI); untranslated/identical output is not saved. On the test game 460/471 names were translated.
+- Cheats/Inspector: event page conditions are editable in place — toggle switches, self switches, items and party members, set variable/gold values; condition chips in the event card are clickable.
+- Events: any event page can be run (buttons per page in the MCenter map card, "Run in game · Page N" in the Inspector) even when its conditions are not met; a cell with several events opens a chooser; the event panel shows only the selected event.
+- Map/MapEx: a different map can be selected and loaded statically (all its events listed on the map tab / drawn on MapEx), like in the map list.
+- Dropdowns and opened page sections no longer collapse on live refresh: open `<details>` stay open across snapshot re-renders, and the Inspector card is not rebuilt while a select/input is focused.
+- i18n: new UI strings for the above translated for en/ja/zh/hi.
+
 ## 0.88
 
 - Local LLM `<think>…</think>` reasoning no longer leaks into translations or the cache.
