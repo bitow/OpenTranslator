@@ -7,6 +7,7 @@
 - Restarting the server from the UI after changing the bridge port now moves the app window to the new port instead of leaving it on the dead one ("the server did not respond", then "Failed to fetch" on the next click).
 - Restart button: disabled while restarting; a page left on a port with no server probes the port from settings (reopens the UI there when it answers), otherwise shows "Server is not responding (port N). Start OpenTranslator again."
 - A hidden window (minimized or behind a fullscreen game) no longer stops the server: the heartbeat idle timeout tolerates browser timer throttling, and the UI sends a heartbeat as soon as the window becomes visible again.
+- QA pass on the live UI with real games (RPG Maker MV/MZ/VX Ace, Ren'Py, NW.js): Cancel button for a background snapshot restore (the cancel endpoint existed but was not wired to the UI); manual Start/Stop buttons for background auto-translation in the sidebar; Delete button for uploaded background images; `GET //` now returns 400 instead of 500; missing English strings and icon button names added; tab list gets `role=tab`/`aria-selected` and arrow-key navigation; duplicate dialog no longer stacks listeners; dead `alwaysSpeedUp` handler removed; null-guards in session refresh.
 
 ## 0.88
 

@@ -603,6 +603,7 @@ function createApp(opts) {
     let done = 0;
     let consecutiveFail = 0;
     let aborted = false;
+    let cancelled = false; // 0.89: остановлено через shouldStop() — отмена, а не сбой
     const abortAfter = Number.isFinite(Number(o.abortAfter)) && Number(o.abortAfter) > 0 ? Number(o.abortAfter) : 20;
     const errors = [];
     const report = () => {
@@ -615,7 +616,7 @@ function createApp(opts) {
       return { ok: false, applied: 0, failed: 0, total: list.length, errors: [], aborted: true, cancelled: true };
     }
     for (let i = 0; i < list.length; i += cheathistLib.RESTORE_CHUNK) {
-      if (typeof o.shouldStop === 'function' && o.shouldStop()) { aborted = true; break; }
+      if (typeof o.shouldStop === 'function' && o.shouldStop()) { aborted = true; cancelled = true; break; }
       const chunk = list.slice(i, i + cheathistLib.RESTORE_CHUNK);
       const entries = [];
       for (const item of chunk) {
@@ -643,6 +644,7 @@ function createApp(opts) {
     }
     const out = { ok: failed === 0 && !aborted, applied: applied, failed: failed, total: list.length, errors: errors.slice(0, 20) };
     if (aborted) out.aborted = true;
+    if (cancelled) out.cancelled = true;
     if (errors.length > 20) out.errorsTotal = errors.length;
     return out;
   }
@@ -686,7 +688,7 @@ function createApp(opts) {
         job.state = r.cancelled ? 'cancelled' : (r.ok && verify && verify.ok ? 'done' : (r.ok && !verify ? 'done' : 'partial'));
         if (r.ok && verify && !verify.ok) { job.result.ok = false; job.result.partial = true; }
         try {
-          cheathist.add(exe, { act: 'snapshot.restore', args: { id: snap.id, name: snap.name }, ok: !!job.result.ok, status: job.result.ok ? 'ok' : (r.cancelled ? 'failed' : 'partial'), result: 'applied ' + r.applied + '/' + r.total });
+          cheathist.add(exe, { act: 'snapshot.restore', args: { id: snap.id, name: snap.name }, ok: !!job.result.ok, status: r.cancelled ? 'cancelled' : (job.result.ok ? 'ok' : 'partial'), result: 'applied ' + r.applied + '/' + r.total });
         } catch (e) { /* noop */ }
       } catch (e) {
         job.state = 'error';
@@ -1427,7 +1429,10 @@ function createApp(opts) {
       // превращается в unhandledRejection и роняет весь процесс: например,
       // запрос «GET //» даёт ERR_INVALID_URL и убивал сервер вместе с хуками
       // уже запущенных игр.
-      const u = new URL(req.url, 'http://127.0.0.1');
+      let u;
+      // 0.89 (API-смоук): «GET //» давал ERR_INVALID_URL → 500. Теперь 400.
+      try { u = new URL(req.url, 'http://127.0.0.1'); }
+      catch (e) { return sendJson(res, 400, { error: 'bad url' }); }
       const p = u.pathname;
       if (p.startsWith('/api/')) console.log('[req]', req.method, p);
       // --- защита API от чужих страниц/сайтов ---

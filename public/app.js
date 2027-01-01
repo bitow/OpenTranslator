@@ -14,6 +14,7 @@ let pollTimer = null;    // интервал опроса сессии
 // : выбранная игра в Библиотеке (клик по строке) — к ней привязаны
 // кнопки «Импорт документа»/«Экспорт» на вкладке «Перевод».
 let selectedGame = null; // { id, name, exe } или null
+let lastLaunchedExe = ''; // 0.89: exe последней запущенной игры — кнопки автоперевода работают и без выбора строки
 let libGames = [];       // кэш списка игр (нужен для выбора строки)
 
 // ---------- утилиты ----------
@@ -272,14 +273,41 @@ function showAutoTr(exe, info) {
     autoTrPoll(exe);
   }
 }
+// 0.89 (статический аудит B-5): ручной старт/стоп фонового автоперевода.
+(function bindAutoTrBtns() {
+  const bStart = $('#btnAutoTrStart'), bStop = $('#btnAutoTrStop');
+  // S скоуплен внутри замыкания MCenter — берём глобальный selectedGame.
+  const curExe = () => (typeof selectedGame !== 'undefined' && selectedGame && selectedGame.exe) || lastLaunchedExe || '';
+  if (bStart) bStart.addEventListener('click', async () => {
+    const exe = curExe();
+    if (!exe) { toast(tr('Сначала выберите игру в библиотеке.'), 'bad'); return; }
+    try {
+      const r = await api('/api/autotr/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gameExe: exe }) });
+      if (r && r.ok) showAutoTr(exe, r);
+      else toast(tr('Ошибка: ') + ((r && r.error) || 'нет ответа'), 'bad');
+    } catch (e) { toast(tr('Ошибка: ') + e.message, 'bad'); }
+  });
+  if (bStop) bStop.addEventListener('click', async () => {
+    const exe = curExe();
+    if (!exe) { toast(tr('Сначала выберите игру в библиотеке.'), 'bad'); return; }
+    try {
+      const r = await api('/api/autotr/stop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gameExe: exe }) });
+      if (autoTrTimer) { clearInterval(autoTrTimer); autoTrTimer = null; }
+      if (r && r.ok) { toast(tr('Автоперевод остановлен')); autoTrPoll(exe); }
+      else toast(tr('Ошибка: ') + ((r && r.error) || 'нет ответа'), 'bad');
+    } catch (e) { toast(tr('Ошибка: ') + e.message, 'bad'); }
+  });
+})();
 
 // ---------- вкладки ----------
 $$('.tab-btn').forEach(btn => {
   btn.addEventListener('click', () => {
-    $$('.tab-btn').forEach(b => b.classList.remove('active'));
-    $$('.tab').forEach(t => t.classList.remove('active'));
+    $$('.tab-btn').forEach(b => { b.classList.remove('active'); b.setAttribute('aria-selected', 'false'); });
+    $$('.tab').forEach(t => { t.classList.remove('active'); t.setAttribute('aria-hidden', 'true'); });
     btn.classList.add('active');
+    btn.setAttribute('aria-selected', 'true');
     $('#tab-' + btn.dataset.tab).classList.add('active');
+    $('#tab-' + btn.dataset.tab).removeAttribute('aria-hidden');
     // : новая вкладка всегда открывается с верха — иначе после
     // длинной вкладки («Перевод») короткая («Библиотека») открывалась
     // прокрученной вниз и «прыгала».
@@ -288,6 +316,16 @@ $$('.tab-btn').forEach(btn => {
     if (btn.dataset.tab === 'settings' && CFG) fillSettings();
   });
 });
+// 0.89 (статический аудит B-9): role=tab/aria-selected + стрелки ←/→.
+$$('.tabs').forEach(nav => nav.addEventListener('keydown', ev => {
+  if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return;
+  const btns = $$('.tab-btn');
+  const i = btns.indexOf(document.activeElement);
+  if (i < 0) return;
+  ev.preventDefault();
+  const n = btns[(i + (ev.key === 'ArrowRight' ? 1 : btns.length - 1)) % btns.length];
+  n.focus(); n.click();
+}));
 
 // Масштаб интерфейса (80..150 %): Ctrl+колесо меняет zoom самого UI, а не
 // масштаб страницы браузера (иначе Edge запоминает зум по origin). Значение
@@ -1097,6 +1135,7 @@ async function libClick(ev) {
       const r = await api('/api/launch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: lb.dataset.launch }) });
       lb.textContent = r.ok ? 'pid ' + r.pid : 'ошибка';
       toast(r.ok ? 'Игра запущена, pid ' + r.pid + '.' : 'Не удалось запустить игру.', r.ok ? '' : 'bad');
+      if (r && r.ok && r.exe) lastLaunchedExe = r.exe;
       // Конфликт стороннего плагина перевода (mtool_translator.js и пр.) —
       // сервер сообщает предупреждения; показываем их пользователю.
       if (r && Array.isArray(r.warnings)) {
@@ -1821,7 +1860,7 @@ function renderGlossary() {
     const tr = document.createElement('tr');
     tr.innerHTML =
       '<td>' + esc(term) + '</td><td>' + esc(repl) + '</td><td class="hint">' + scope + '</td>' +
-      '<td><button class="btn small danger" data-glossdel="' + esc(term) + '" data-glossscope="' + (scope === 'игра' ? 'game' : 'global') + '">✕</button></td>';
+      '<td><button class="btn small danger" data-glossdel="' + esc(term) + '" data-glossscope="' + (scope === 'игра' ? 'game' : 'global') + '" title="' + esc(tr('Удалить')) + '" aria-label="' + esc(tr('Удалить')) + '">✕</button></td>';
     tbody.appendChild(tr);
   }
 }
@@ -1928,10 +1967,12 @@ async function refreshSession() {
     const s = await api('/api/session');
     const cs = $('#connState');
     if (cs && cs.className !== 'conn ok') { cs.textContent = 'подключено'; cs.className = 'conn ok'; }
-    $('#trState').textContent = s.active ? 'идёт' : 'остановлена';
-    $('#trCalling').textContent = s.calling;
-    $('#stSession').textContent = s.active ? 'идёт' : 'остановлена';
-    $('#stCalling').textContent = s.calling;
+    // 0.89 (статический аудит B-12): guard'ы — статичные элементы могут отсутствовать.
+    const setTxt = (sel, v) => { const el = $(sel); if (el) el.textContent = v; };
+    setTxt('#trState', s.active ? 'идёт' : 'остановлена');
+    setTxt('#trCalling', s.calling);
+    setTxt('#stSession', s.active ? 'идёт' : 'остановлена');
+    setTxt('#stCalling', s.calling);
     // 0.86: шапка (sideState/sideSession) раньше была статичной — кнопка
     // «Начать перевод» в шапке ничего не делала.
     const ss = $('#sideState'); if (ss) ss.textContent = s.active ? 'идёт' : 'остановлена';
@@ -1943,10 +1984,10 @@ async function refreshSession() {
       '</td><td>' + (e.error ? '<span style="color:var(--bad)">ошибка: ' + esc(e.error) + '</span>' : esc((e.translated || '').slice(0, 80))) + '</td></tr>'
     ).join('');
     const btn = $('#btnSession');
-    btn.textContent = s.active ? 'Остановить' : 'Начать перевод';
+    if (btn) btn.textContent = s.active ? 'Остановить' : 'Начать перевод';
   } catch (e) {
-    $('#connState').textContent = 'нет связи: ' + e.message;
-    $('#connState').className = 'conn bad';
+    const cse = $('#connState');
+    if (cse) { cse.textContent = 'нет связи: ' + e.message; cse.className = 'conn bad'; }
   }
 }
 
@@ -3491,6 +3532,21 @@ if (btnBgUpload) btnBgUpload.addEventListener('click', () => {
   const fi = $('#bgFileInput');
   if (fi) fi.click();
 });
+// 0.89 (статический аудит B-6): удаление загруженной картинки фона.
+const btnBgDelete = $('#btnBgDelete');
+if (btnBgDelete) btnBgDelete.addEventListener('click', async () => {
+  const sel = $('#setBgImage');
+  const name = sel ? sel.value : '';
+  if (!name) { toast(tr('Изображение не выбрано'), 'bad'); return; }
+  try {
+    const r = await api('/api/backgrounds/remove', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) });
+    if (r && r.ok) {
+      if (CFG && CFG.background && CFG.background.image === name) CFG.background.image = '';
+      toast(tr('Изображение фона удалено'));
+      await loadBackgroundCatalog();
+    } else toast(tr('Ошибка: ') + ((r && r.error) || 'нет ответа'), 'bad');
+  } catch (e) { toast(tr('Ошибка: ') + e.message, 'bad'); }
+});
 const bgFileInput = $('#bgFileInput');
 if (bgFileInput) bgFileInput.addEventListener('change', async ev => {
   const f = ev.target.files && ev.target.files[0];
@@ -4580,13 +4636,18 @@ function showDupModal(resp) {
     }
     const btnAdd = $('#btnDupAdd'), btnOpen = $('#btnDupOpen'), btnCancel = $('#btnDupCancel');
     if (btnAdd) btnAdd.textContent = kind === 'same-exe' ? 'Добавить дубликат' : 'Добавить как новую';
+    // 0.89 (статический аудит B-11): если окно уже открыто (повторный вызов),
+    // прошлые слушатели снимаются через его done(null) — иначе копились.
+    if (typeof m.__dupCancel === 'function') { try { m.__dupCancel(); } catch (e2) { /* noop */ } }
     function done(v) {
       m.hidden = true;
+      m.__dupCancel = null;
       if (btnAdd) btnAdd.removeEventListener('click', onAdd);
       if (btnOpen) btnOpen.removeEventListener('click', onOpen);
       if (btnCancel) btnCancel.removeEventListener('click', onCancel);
       resolve(v);
     }
+    m.__dupCancel = function () { done(null); };
     function onAdd() { done('add'); }
     function onOpen() { if (resp && picked) resp.picked = picked; done('open'); }
     function onCancel() { done(null); }
@@ -5396,7 +5457,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
         '<td>' + (editing
           ? '<button type="button" class="btn small" data-cc="loc-save" data-orig="' + esc(r.name) + '">Сохранить</button> ' +
             '<button type="button" class="btn small secondary" data-cc="loc-cancel">Отмена</button>'
-          : '<button type="button" class="btn small secondary" data-cc="loc-edit" data-orig="' + esc(r.name) + '">✎</button> ' +
+          : '<button type="button" class="btn small secondary" data-cc="loc-edit" data-orig="' + esc(r.name) + '" title="' + esc(tr('Редактировать')) + '" aria-label="' + esc(tr('Редактировать')) + '">✎</button> ' +
             '<button type="button" class="btn small secondary" data-cc="loc-reset" data-orig="' + esc(r.name) + '" title="Вернуть оригинальное название">Сброс</button>') +
         '</td></tr>';
     }
@@ -6699,6 +6760,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
       '<button type="button" class="btn small secondary" data-cc="hist-clear">Очистить историю</button>' +
       '<button type="button" class="btn small secondary" data-cc="hist-export">Экспорт снимков</button>' +
       '<button type="button" class="btn small secondary" data-cc="hist-import">Импорт</button>' +
+      (S.hist.job ? '<button type="button" class="btn small danger" data-cc="hist-cancel">Отменить восстановление</button>' : '') +
       '<input type="file" id="ccHistFile" accept=".json,application/json" hidden>' +
       '<span class="hint">' + esc(h.msg || '') + '</span>' +
       '</div>';
@@ -6763,7 +6825,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
         } catch (er) { argTxt = ''; }
         out += '<tr><td class="hint">' + esc(ccHistTime(e.t)) + '</td><td>' + esc(nm) + '</td>' +
           '<td class="hint" title="' + esc(argTxt) + '">' + esc(argTxt.slice(0, 160)) + '</td>' +
-          '<td>' + (e.ok ? esc(String(e.result || 'ok').slice(0, 80)) : '<span class="cc-bad">' + esc(e.error || 'ошибка') + '</span>') + '</td></tr>';
+          '<td>' + (e.ok ? esc(String(e.result || 'ok').slice(0, 80)) : (e.status === 'cancelled' ? esc(tr('отменено')) : '<span class="cc-bad">' + esc(e.error || 'ошибка') + '</span>')) + '</td></tr>';
       }
       out += '</tbody></table></div>';
     }
@@ -6834,6 +6896,20 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
       S.hist.job = r.job;
       ccHistPollJob(id);
     } catch (e) { S.hist.msg = tr('Ошибка: ') + e.message; ccRenderBody(true); }
+  }
+  // 0.89 (статический аудит B-1): отмена фонового восстановления — серверный
+  // маршрут /api/cheat/snapshot/restore/cancel был, а кнопки в UI не было.
+  async function ccHistCancelJob() {
+    const job = S.hist.job;
+    if (!job) return;
+    try {
+      const r = await api('/api/cheat/snapshot/restore/cancel', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ job })
+      });
+      if (r && r.ok) { S.hist.msg = tr('Отмена восстановления…'); toast(tr('Отмена восстановления…')); }
+      else toast(tr('Ошибка: ') + ((r && r.error) || 'нет ответа'), 'bad');
+      if (S.tab === 'history' && ccCanRerender()) ccRenderBody(true);
+    } catch (e) { toast(tr('Ошибка: ') + e.message, 'bad'); }
   }
   function ccHistPollJob(id, already) {
     if (S.hist.jobTimer) clearInterval(S.hist.jobTimer);
@@ -6981,7 +7057,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
           (!compat ? ' <span class="hint">(' + esc(tr('другой движок')) + ')</span>' : '') + '</td>' +
           '<td>' + esc(p.engine) + '</td><td class="hint">' + esc(p.category || '—') + '</td><td>' + esc((p.commands || []).length) + '</td>' +
           '<td><button type="button" class="btn small" data-cc="preset-apply" data-id="' + esc(p.id) + '" data-name="' + esc(p.name) + '">' + esc(tr('Применить')) + '</button> ' +
-          '<button type="button" class="btn small secondary" data-cc="preset-fav" data-id="' + esc(p.id) + '" data-v="' + (p.fav ? 0 : 1) + '">' + (p.fav ? '★' : '☆') + '</button> ' +
+          '<button type="button" class="btn small secondary" data-cc="preset-fav" data-id="' + esc(p.id) + '" data-v="' + (p.fav ? 0 : 1) + '" title="' + esc(p.fav ? tr('Убрать из избранного') : tr('В избранное')) + '" aria-label="' + esc(p.fav ? tr('Убрать из избранного') : tr('В избранное')) + '">' + (p.fav ? '★' : '☆') + '</button> ' +
           '<button type="button" class="btn small secondary" data-cc="preset-toggle" data-id="' + esc(p.id) + '" data-v="' + (p.enabled === 0 ? 1 : 0) + '" title="' + esc(tr('Включить или отключить пресет')) + '">' + esc(p.enabled === 0 ? tr('Вкл') : tr('Выкл')) + '</button> ' +
           '<button type="button" class="btn small secondary" data-cc="preset-bind" data-id="' + esc(p.id) + '" data-v="' + (p.gameExe ? '' : esc(S.exe || '')) + '" title="' + esc(tr('Привязать пресет к текущей игре или отвязать')) + '">' + esc(p.gameExe ? tr('Отвязать') : tr('К игре')) + '</button> ' +
           '<button type="button" class="btn small secondary" data-cc="preset-copy" data-id="' + esc(p.id) + '" data-name="' + esc(p.name) + '">' + esc(tr('Копия')) + '</button> ' +
@@ -7178,6 +7254,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
       case 'hist-del': ccHistDel(el.dataset.id); break;
       case 'hist-export': ccHistExport(); break;
       case 'hist-import': { const f = $('#ccHistFile'); if (f) f.click(); break; }
+      case 'hist-cancel': ccHistCancelJob(); break;
       case 'hist-diff': ccHistDiff(el.dataset.id); break;
       case 'hist-diff-close': S.hist.diff = null; S.hist.msg = ''; ccRenderBody(true); break;
       case 'fav': ccFavToggle(el.dataset.key); break;
@@ -7284,7 +7361,6 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
       case 'god-max':
       case 'god-val': ccGodSend(el.dataset.mode); break;
       case 'speed': ccSpeedSend(el.dataset.field, el.value); break;
-      case 'alwaysSpeedUp': ccDo('alwaysSpeedUp', { on: !!el.checked }); break;
       case 'autosave-en':
       case 'autosave-min': ccAutosaveSend(); break;
       case 'sw-toggle': ccDo('switch.set', { id: Number(el.dataset.id), v: !!el.checked }); break;
