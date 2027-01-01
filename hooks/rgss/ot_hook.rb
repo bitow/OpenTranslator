@@ -32,12 +32,31 @@ end
 require 'net/http'
 require 'json'
 require 'uri'
+begin
+  require 'timeout'
+rescue LoadError
+end
 
 module OpenTranslatorBridge
-  BRIDGE = ENV['OT_BRIDGE'] || 'http://127.0.0.1:37883'
+  # 0.87-фикс (аудит): прямой запуск без env — bridge и токен из
+  # ot_hook_config.json (_OtScripts, пишет installRgssHook): иначе при
+  # нестандартном порте хук стучался в 37883, а после верификации хука сервер
+  # отвечал прямому запуску 403.
+  _ot_cfg0 = nil
+  begin
+    _ot_cp0 = File.join(File.dirname(__FILE__), 'ot_hook_config.json')
+    _ot_cfg0 = JSON.parse(File.read(_ot_cp0)) if File.file?(_ot_cp0)
+  rescue StandardError
+    _ot_cfg0 = nil
+  end
+  _ot_envb0 = ENV['OT_BRIDGE'].to_s
+  _ot_cfgb0 = (_ot_cfg0 && _ot_cfg0['bridge'].to_s =~ %r{\Ahttp://127\.0\.0\.1:[0-9]+\z}) ? _ot_cfg0['bridge'].to_s : ''
+  BRIDGE = (!_ot_envb0.empty? ? _ot_envb0 : (!_ot_cfgb0.empty? ? _ot_cfgb0 : 'http://127.0.0.1:37883'))
   GAME_EXE = ENV['OT_GAME_EXE'] || (ARGV[0] || '')
   # 0.87/T-05: токен моста (env OT_HOOK_TOKEN от launch) — заголовок X-OT-Hook.
-  HOOK_TOKEN = (ENV['OT_HOOK_TOKEN'] || '').to_s
+  _ot_envt0 = ENV['OT_HOOK_TOKEN'].to_s
+  _ot_cfgt0 = (_ot_cfg0 && _ot_cfg0['hookToken']) ? _ot_cfg0['hookToken'].to_s : ''
+  HOOK_TOKEN = (!_ot_envt0.empty? ? _ot_envt0 : _ot_cfgt0)
 
   # Заголовки запроса к мосту с токеном (0.87/T-05): если launch передал
   # OT_HOOK_TOKEN, добавляем X-OT-Hook (сервер после первого верного токена
@@ -64,6 +83,19 @@ module OpenTranslatorBridge
     begin; ENV['LANG'] = 'ja_JP.UTF-8'; rescue StandardError; end
   end
   CACHE = {}
+  # 0.87: кэп кэша хука (R-04) — FIFO-вытеснение старых ключей.
+  CACHE_MAX = 10000
+  CACHE_KEYS = []
+  def self.cache_set(key, val)
+    unless CACHE.key?(key)
+      CACHE_KEYS << key
+      while CACHE_KEYS.size > CACHE_MAX
+        old = CACHE_KEYS.shift
+        CACHE.delete(old) if old
+      end
+    end
+    CACHE[key] = val
+  end
   LAST_TEXT = ['']   # последняя переведённая строка (для copy-line маппера)
 
   def self.translate(text)
@@ -73,8 +105,10 @@ module OpenTranslatorBridge
       begin
         uri = URI.parse(BRIDGE + '/api/game/translate')
         http = Net::HTTP.new(uri.host, uri.port)
-        http.open_timeout = 10
-        http.read_timeout = 20
+        # 0.87: короткие тайм-ауты (R-01) — локальный мост; при медленном
+        # движке лучше показать оригинал и повторить позже, чем морозить игру.
+        http.open_timeout = 2
+        http.read_timeout = 4
         req = Net::HTTP::Post.new(uri.request_uri)
         req['Content-Type'] = 'application/json'
         req['X-OT-Hook'] = HOOK_TOKEN unless HOOK_TOKEN.empty?
@@ -84,7 +118,7 @@ module OpenTranslatorBridge
         dst = out && out['translated']
         # : не кэшируем оригинал при ошибке/403/таймауте — строка повторится
         # при следующей реплике (раньше один сбой закреплял строку навсегда).
-        CACHE[text] = dst if dst && !dst.to_s.empty? && !(out['error'] && dst.to_s == text)
+        cache_set(text, dst) if dst && !dst.to_s.empty? && !(out['error'] && dst.to_s == text)
       rescue StandardError => e
         OpenTranslatorBridge.log('translate error: ' + e.class.to_s + ' ' + e.message)
       end
@@ -103,8 +137,9 @@ module OpenTranslatorBridge
     begin
       uri = URI.parse(BRIDGE + '/api/overlay/toggle')
       http = Net::HTTP.new(uri.host, uri.port)
-      http.open_timeout = 3
-      http.read_timeout = 5
+      # 0.87: короткие тайм-ауты (R-03) — действие маппера не должно морозить игру.
+      http.open_timeout = 1
+      http.read_timeout = 2
       http.request(Net::HTTP::Post.new(uri.request_uri, hook_headers({ 'Content-Type' => 'application/json' })))
     rescue StandardError => e
       OpenTranslatorBridge.log('overlay_toggle error: ' + e.message)
@@ -115,7 +150,13 @@ module OpenTranslatorBridge
     t = LAST_TEXT[0].to_s
     return false if t.empty?
     begin
-      IO.popen('clip', 'wb') { |io| io.write(t.encode('UTF-16LE')) }
+      # 0.87: тайм-аут 2 с (R-05) — зависший clip.exe не вешает игру.
+      copy_blk = lambda { IO.popen('clip', 'wb') { |io| io.write(t.encode('UTF-16LE')) } }
+      if defined?(Timeout)
+        Timeout.timeout(2) { copy_blk.call }
+      else
+        copy_blk.call
+      end
       OpenTranslatorBridge.log('copy-line: ' + t.length.to_s + ' chars')
       true
     rescue StandardError => e
@@ -141,8 +182,8 @@ module OpenTranslatorBridge
     begin
       uri = URI.parse(BRIDGE + '/api/mapper?gameExe=' + URI.encode_www_form_component(OpenTranslatorBridge::GAME_EXE.to_s)) # 0.87/T-06: профиль игры
       http = Net::HTTP.new(uri.host, uri.port)
-      http.open_timeout = 5
-      http.read_timeout = 10
+      http.open_timeout = 1
+      http.read_timeout = 2
       req = Net::HTTP::Get.new(uri.request_uri)
       req['X-OT-Hook'] = HOOK_TOKEN unless HOOK_TOKEN.empty?
       res = http.request(req)
@@ -162,6 +203,7 @@ module OpenTranslatorBridge
       OpenTranslatorBridge.log('mapper: translate-toggle -> ' + (MAPPER_TRANSLATE_ON[0] ? 'on' : 'off'))
     when 'translate-retry'
       CACHE.clear
+      CACHE_KEYS.clear
       OpenTranslatorBridge.log('mapper: translate-retry (кэш хука сброшен)')
     when 'copy-line'
       copy_last()
@@ -177,8 +219,8 @@ module OpenTranslatorBridge
     begin
       uri = URI.parse(BRIDGE + '/api/hook/hello')
       http = Net::HTTP.new(uri.host, uri.port)
-      http.open_timeout = 5
-      http.read_timeout = 10
+      http.open_timeout = 1
+      http.read_timeout = 2
       req = Net::HTTP::Post.new(uri.request_uri)
       req['Content-Type'] = 'application/json'
       req['X-OT-Hook'] = HOOK_TOKEN unless HOOK_TOKEN.empty?
@@ -198,12 +240,45 @@ module OpenTranslatorBridge
   end
 
   # : последняя переведённая строка в оверлей-«плашку».
-  # Отдельный поток + короткие таймауты — push не тормозит Game_Message#add
-  # и не ронает диалог при недоступном мосте. Fire-and-forget.
-  def self.overlay_push(text)
-    return unless OVERLAY_ON
-    return if text.nil? || text.to_s.empty?
-    Thread.new do
+  # 0.87 (R-02): ОДИН фоновый поток-воркер + ячейка «последняя строка»
+  # вместо Thread.new на каждый вызов: лавины потоков нет, порядок
+  # «последняя строка побеждает» сохраняется. Fire-and-forget.
+  OVERLAY_PENDING = [nil]   # последняя строка, ждущая отправки
+  OVERLAY_MUTEX = begin
+    Mutex.new
+  rescue StandardError
+    nil
+  end
+
+  def self.overlay_pending_set(text)
+    if OVERLAY_MUTEX
+      OVERLAY_MUTEX.synchronize { OVERLAY_PENDING[0] = text }
+    else
+      OVERLAY_PENDING[0] = text
+    end
+  end
+
+  def self.overlay_pending_take
+    if OVERLAY_MUTEX
+      OVERLAY_MUTEX.synchronize do
+        t = OVERLAY_PENDING[0]
+        OVERLAY_PENDING[0] = nil
+        t
+      end
+    else
+      t = OVERLAY_PENDING[0]
+      OVERLAY_PENDING[0] = nil
+      t
+    end
+  end
+
+  def self.overlay_worker_loop
+    loop do
+      text = overlay_pending_take
+      if text.nil?
+        sleep 0.05
+        next
+      end
       begin
         uri = URI.parse(BRIDGE + '/api/overlay/push')
         http = Net::HTTP.new(uri.host, uri.port)
@@ -218,6 +293,24 @@ module OpenTranslatorBridge
         nil # оверлей не критичен для диалога
       end
     end
+  end
+
+  def self.overlay_worker_start
+    th = @overlay_worker
+    return th if th && th.alive?
+    @overlay_worker = Thread.new { overlay_worker_loop }
+  rescue StandardError
+    @overlay_worker = nil
+  end
+
+  def self.overlay_push(text)
+    return unless OVERLAY_ON
+    return if text.nil? || text.to_s.empty?
+    if @overlay_worker.nil? || !@overlay_worker.alive?
+      overlay_worker_start
+    end
+    overlay_pending_set(text.to_s)
+    nil
   end
 
   def self.log(msg)
@@ -1096,8 +1189,8 @@ module OpenTranslatorBridge
     begin
       uri = URI.parse(BRIDGE + '/api/hook/ping')
       http = Net::HTTP.new(uri.host, uri.port)
-      http.open_timeout = 2
-      http.read_timeout = 2
+      http.open_timeout = 1
+      http.read_timeout = 1
       res = http.get(uri.request_uri)
       return res && res.code.to_s == '200'
     rescue StandardError
@@ -1107,7 +1200,7 @@ module OpenTranslatorBridge
 
   # Мост не отвечает — поднимаем сервер OpenTranslator (node server/index.js
   # --port=… --no-browser) по _OtScripts/ot_hook_config.json (otDir, nodeExe)
-  # и ждём до 20 с. Через программу (OT_BRIDGE задан) не вызывается.
+  # и ждём до 6 с (0.87: было 20 с). Через программу (OT_BRIDGE задан) не вызывается.
   def self.ensure_bridge
     return true if OpenTranslatorBridge.ping_bridge
     cfg = nil
@@ -1128,7 +1221,7 @@ module OpenTranslatorBridge
     rescue StandardError
       return false
     end
-    40.times do
+    12.times do
       sleep 0.5
       return true if OpenTranslatorBridge.ping_bridge
     end

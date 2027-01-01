@@ -47,6 +47,11 @@ function isUiLang(l) { return typeof l === 'string' && UI_LANGS.indexOf(l) >= 0;
 // 0.86: потолок импорта локализации (недоверенный файл не должен раздувать
 // хранилище игры до бесконечности).
 const MAX_IMPORT_ENTRIES = 5000;
+// 0.87/F-07: лимиты хранилища и опасные ключи объектов.
+const MAX_ORIG_LEN = 200;
+const MAX_ENTRIES_PER_LANG = 20000;
+const BAD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+function isBadKey(k) { return BAD_KEYS.has(String(k == null ? '' : k)); }
 
 // ============================================================
 // Офлайн-словарь: точные имена (нормализованные, без регистра и
@@ -414,7 +419,7 @@ function isTranslatableName(raw) {
 function imported_guard(entries) {
   if (!entries || typeof entries !== 'object') return false;
   for (const k of Object.keys(entries)) {
-    if (!k || k === '__proto__') continue;
+    if (!k || isBadKey(k)) continue;
     const v = entries[k];
     if (typeof v === 'string' && v.trim()) return true;
     if (v && typeof v === 'object' && String(v.label == null ? '' : v.label).trim()) return true;
@@ -452,7 +457,13 @@ class VarLocStore {
       const raw = JSON.parse(fs.readFileSync(this.fileFor(exe), 'utf8'));
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return this._empty();
       if (!raw.langs || typeof raw.langs !== 'object' || Array.isArray(raw.langs)) raw.langs = {};
-      for (const lk of Object.keys(raw.langs)) { if (!isUiLang(lk)) delete raw.langs[lk]; }
+      for (const lk of Object.keys(raw.langs)) {
+        if (!isUiLang(lk)) { delete raw.langs[lk]; continue; }
+        const m = raw.langs[lk];
+        if (!m || typeof m !== 'object' || Array.isArray(m)) { raw.langs[lk] = {}; continue; }
+        // 0.87/F-07: не тащим прототипные ключи из файла в карту языка.
+        for (const k of Object.keys(m)) { if (isBadKey(k)) delete m[k]; }
+      }
       return raw;
     } catch (e) {
       return this._empty();
@@ -478,7 +489,11 @@ class VarLocStore {
     if (!isUiLang(lang)) return {};
     const doc = this.read(exe);
     const m = (doc.langs && doc.langs[lang]) || {};
-    return Object.assign({}, m);
+    const out = {};
+    for (const k of Object.keys(m)) {
+      if (!isBadKey(k)) out[k] = m[k];
+    }
+    return out;
   }
 
   // Локализовать список имён офлайн-словарём + вернуть неизвестные для
@@ -490,6 +505,7 @@ class VarLocStore {
     const doc = this.read(exe);
     if (!doc.langs[lang]) doc.langs[lang] = {};
     const map = doc.langs[lang];
+    let mapCount = Object.keys(map).length;
     const entries = {};
     const unknown = [];
     const seen = new Set();
@@ -498,8 +514,11 @@ class VarLocStore {
       const name = String(it && it.name != null ? it.name : '').trim();
       if (!name || seen.has(name)) continue;
       seen.add(name);
+      // 0.87/F-07: опасные ключи/слишком длинные имена не локализуем.
+      if (isBadKey(name) || name.length > MAX_ORIG_LEN) continue;
       if (!isTranslatableName(name)) continue;
-      let cur = map[name];
+      const hadKey = Object.prototype.hasOwnProperty.call(map, name);
+      let cur = hadKey ? map[name] : undefined;
       const k = ctxKey(engine || '', lang, name);
       // 0.86: тип сущности (variable/switch/item/actor/...) и язык оригинала
       // хранятся отдельно от имени — для фильтрации в UI и отчёта.
@@ -519,19 +538,22 @@ class VarLocStore {
       }
       const d = dictLabel(name, lang);
       if (d) {
+        if (!hadKey && mapCount >= MAX_ENTRIES_PER_LANG) continue; // лимит записей на язык
         const entry = {
           label: d.label, desc: (cur && cur.desc) || '', src: 'dict', doubtful: !!d.doubtful,
           t: Date.now(), k: k, engine: engine || '',
           kind: kind || (cur && cur.kind) || '', srcLang: srcLang
         };
         map[name] = entry;
+        if (!hadKey) mapCount++;
         entries[name] = entry;
         changed = true;
       } else {
         if (cur && cur.label && cur.src === 'auto' && cur.k !== k) {
           // Контекст/движок сменился — старый машинный перевод устарел.
           delete map[name];
-          cur = null; // : не отдаём удалённый устаревший перевод ниже
+          if (hadKey) mapCount--;
+          cur = null; // не отдаём удалённый устаревший перевод ниже
           changed = true;
         }
         unknown.push({ name: name, kind: String(it.kind || '') });
@@ -548,11 +570,15 @@ class VarLocStore {
     const name = String(orig == null ? '' : orig).trim();
     const lbl = String(label == null ? '' : label).trim();
     if (!name || !lbl) return null;
+    // 0.87/F-07: опасный ключ/слишком длинное имя — отказ.
+    if (isBadKey(name) || name.length > MAX_ORIG_LEN) return null;
     const doc = this.read(exe);
     if (!doc.langs[lang]) doc.langs[lang] = {};
     const map = doc.langs[lang];
-    const cur = map[name];
+    const hadKey = Object.prototype.hasOwnProperty.call(map, name);
+    const cur = hadKey ? map[name] : undefined;
     if (cur && (cur.src === 'user' || cur.src === 'dict')) return cur;
+    if (!hadKey && Object.keys(map).length >= MAX_ENTRIES_PER_LANG) return null;
     const entry = {
       label: lbl.slice(0, 120), desc: String(desc == null ? '' : desc).slice(0, 300), src: 'auto', doubtful: true,
       t: Date.now(), k: ctxKey(engine || '', lang, name), engine: engine || '',
@@ -569,13 +595,19 @@ class VarLocStore {
     if (!isUiLang(lang)) return { ok: false, error: 'неизвестный язык: ' + lang };
     const name = String(orig == null ? '' : orig).trim();
     if (!name) return { ok: false, error: 'нужен orig' };
+    if (isBadKey(name)) return { ok: false, error: 'недопустимый ключ: ' + name };
+    if (name.length > MAX_ORIG_LEN) return { ok: false, error: 'orig длиннее ' + MAX_ORIG_LEN + ' символов' };
     const lbl = String(label == null ? '' : label).trim().slice(0, 120);
     const doc = this.read(exe);
     if (!doc.langs[lang]) doc.langs[lang] = {};
     const map = doc.langs[lang];
+    const hadKey = Object.prototype.hasOwnProperty.call(map, name);
     if (!lbl) {
-      if (map[name]) { delete map[name]; this.write(exe, doc); }
+      if (hadKey) { delete map[name]; this.write(exe, doc); }
       return { ok: true, orig: name, removed: true };
+    }
+    if (!hadKey && Object.keys(map).length >= MAX_ENTRIES_PER_LANG) {
+      return { ok: false, error: 'достигнут лимит записей на язык (' + MAX_ENTRIES_PER_LANG + ')' };
     }
     const entry = {
       label: lbl,
@@ -613,10 +645,11 @@ class VarLocStore {
     const doc = this.read(exe);
     if (!doc.langs[lang]) doc.langs[lang] = {};
     const map = doc.langs[lang];
-    let imported = 0, skipped = 0, limited = false;
+    let mapCount = Object.keys(map).length;
+    let imported = 0, skipped = 0, limited = false, limitedTotal = false;
     for (const orig of Object.keys(entries)) {
       if (imported >= MAX_IMPORT_ENTRIES) { limited = true; skipped++; continue; }
-      if (!orig || orig === '__proto__') { skipped++; continue; }
+      if (!orig || isBadKey(orig) || orig.length > MAX_ORIG_LEN) { skipped++; continue; }
       let v = entries[orig];
       if (typeof v === 'string') v = { label: v };
       if (!v || typeof v !== 'object') { skipped++; continue; }
@@ -624,7 +657,8 @@ class VarLocStore {
       const desc = String(v.desc == null ? '' : v.desc).trim().slice(0, 300);
       if (!label) { skipped++; continue; }
       const src = (v.src === 'auto' || v.src === 'dict') ? v.src : 'user';
-      const cur = map[orig];
+      const hadKey = Object.prototype.hasOwnProperty.call(map, orig);
+      const cur = hadKey ? map[orig] : undefined;
       // 0.86: иерархия источников (7.3): ручной перевод пользователя >
       // импортированный пользовательский перевод > проверенный словарь >
       // машинный перевод > оригинал. Раньше импорт мог перезаписать ручную
@@ -632,6 +666,8 @@ class VarLocStore {
       const curLocalUser = !!(cur && cur.src === 'user' && !cur.imp);
       if (curLocalUser) { skipped++; continue; }                       // ручная правка неприкосновенна
       if (src === 'auto' && cur && (cur.src === 'dict' || cur.src === 'user')) { skipped++; continue; } // auto не бьёт словарь/импорт-пользователя
+      // 0.87/F-07: общий лимит записей на язык (не только за один импорт).
+      if (!hadKey && mapCount >= MAX_ENTRIES_PER_LANG) { limited = true; limitedTotal = true; skipped++; continue; }
       map[orig] = {
         label: label, desc: desc, src: src,
         doubtful: src === 'auto' ? true : !!v.doubtful,
@@ -640,16 +676,52 @@ class VarLocStore {
         srcLang: scriptLangOfName(orig),
         imp: 1
       };
+      if (!hadKey) mapCount++;
       imported++;
     }
     this.write(exe, doc);
     return limited
-      ? { ok: true, imported: imported, skipped: skipped, limited: true, limit: MAX_IMPORT_ENTRIES }
+      ? { ok: true, imported: imported, skipped: skipped, limited: true, limit: limitedTotal && imported < MAX_IMPORT_ENTRIES ? MAX_ENTRIES_PER_LANG : MAX_IMPORT_ENTRIES }
       : { ok: true, imported: imported, skipped: skipped };
+  }
+
+  // 0.87/F-07: статистика хранилища — число записей по языкам.
+  stats(exe) {
+    const doc = this.read(exe);
+    const out = {};
+    for (const l of UI_LANGS) {
+      const m = (doc.langs && doc.langs[l]) || {};
+      out[l] = Object.keys(m).length;
+    }
+    return out;
+  }
+
+  // 0.87/F-07: удалить записи языка, чьих имён нет в keepNames.
+  // Ручные правки пользователя (src:'user') не удаляются никогда.
+  // Возвращает число удалённых записей.
+  removeUnused(exe, lang, keepNames) {
+    if (!isUiLang(lang)) return 0;
+    if (!Array.isArray(keepNames) && !(keepNames instanceof Set)) return 0;
+    const arr = (keepNames instanceof Set) ? Array.from(keepNames) : keepNames;
+    const keep = new Set(arr.map(x => String(x)));
+    const doc = this.read(exe);
+    const map = doc.langs && doc.langs[lang];
+    if (!map || typeof map !== 'object' || Array.isArray(map)) return 0;
+    let removed = 0;
+    for (const k of Object.keys(map)) {
+      if (keep.has(k)) continue;
+      const v = map[k];
+      if (v && v.src === 'user') continue;
+      delete map[k];
+      removed++;
+    }
+    if (removed) this.write(exe, doc);
+    return removed;
   }
 }
 
 module.exports = {
   VarLocStore, dictLabel, splitName, humanizeName, isTranslatableName, ctxKey, scriptLangOfName,
-  keyFor, normExe, UI_LANGS, isUiLang, PHRASES, TOKENS, MAX_IMPORT_ENTRIES
+  keyFor, normExe, UI_LANGS, isUiLang, isBadKey, PHRASES, TOKENS, MAX_IMPORT_ENTRIES,
+  MAX_ORIG_LEN, MAX_ENTRIES_PER_LANG
 };

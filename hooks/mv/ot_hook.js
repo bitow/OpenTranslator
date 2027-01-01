@@ -30,7 +30,29 @@
   // жить на другом порту), иначе дефолт оригинала 37883.
   var BRIDGE = 'http://127.0.0.1:37883';
   try { var _mb = require('process').env.OT_BRIDGE; if (_mb) BRIDGE = _mb; } catch (e) { /* нет env */ }
+  // 0.87-фикс (аудит): прямой запуск (ярлык/exe, без программы) — адрес моста
+  // из ot_hook_config.json (пишет установщик): иначе при нестандартном порте
+  // хук стучался в 37883 и поднимал второй сервер.
+  try {
+    if (!envOf('OT_BRIDGE')) {
+      var _otc0 = otHookConfig();
+      if (_otc0 && _otc0.bridge && /^http:\/\/127\.0\.0\.1:\d+$/.test(String(_otc0.bridge))) BRIDGE = String(_otc0.bridge);
+    }
+  } catch (eB0) { /* noop */ }
   var cache = {};
+  // 0.87: кэп кэша хука (M-07) — FIFO-вытеснение старых ключей.
+  var CACHE_MAX = 5000;
+  var cacheKeys = [];
+  function cacheSet(key, val) {
+    if (!Object.prototype.hasOwnProperty.call(cache, key)) {
+      cacheKeys.push(key);
+      while (cacheKeys.length > CACHE_MAX) {
+        var old = cacheKeys.shift();
+        if (old !== undefined) delete cache[old];
+      }
+    }
+    cache[key] = val;
+  }
 
   // ============================================================
   // Эмуляция JA-локали. Флаг OT_FORCE_LOCALE ставит
@@ -141,6 +163,12 @@
   // отклоняет запросы этой игры без него. Пусто (старый запуск/без env) —
   // заголовок не шлём, сервер работает по мягкой схеме.
   var HOOK_TOKEN = envOf('OT_HOOK_TOKEN') || '';
+  // 0.87-фикс (аудит): прямой запуск без env — токен из ot_hook_config.json
+  // (per-game, пишет установщик): иначе после верификации хука сервер отвечал
+  // прямому запуску 403 на все запросы.
+  if (!HOOK_TOKEN) {
+    try { var _otc1 = otHookConfig(); if (_otc1 && _otc1.hookToken) HOOK_TOKEN = String(_otc1.hookToken); } catch (eT1) { /* noop */ }
+  }
   function hookHeader(x) {
     try { if (HOOK_TOKEN) x.setRequestHeader('X-OT-Hook', HOOK_TOKEN); } catch (e) { /* noop */ }
   }
@@ -155,11 +183,11 @@
   // мост 127.0.0.1:37883 может быть не поднят. Поднимаем сервер сами:
   // ot_hook_config.json (рядом с хуком, пишется установщиком) даёт otDir и
   // nodeExe; запускаем detached node server/index.js --port=<порт> --no-browser
-  // и ждём до 20 с, пока /api/hook/ping не ответит. Только когда лаунчер не
-  // задал OT_BRIDGE (через программу сервер уже есть).
+  // и ждём до 6 с (0.87: было 20 с), пока /api/hook/ping не ответит. Только
+  // когда лаунчер не задал OT_BRIDGE (через программу сервер уже есть).
   // ============================================================
   var OT_PING_SRC = 'const http=require("http");const u=new URL(process.argv[1]);' +
-    'const r=http.get({hostname:u.hostname,port:u.port,path:u.pathname,timeout:2500},res=>{let a="";res.on("data",c=>a+=c);' +
+    'const r=http.get({hostname:u.hostname,port:u.port,path:u.pathname,timeout:1200},res=>{let a="";res.on("data",c=>a+=c);' +
     'res.on("end",()=>{process.stdout.write(/ok/.test(a)?"1":"0")})});r.on("error",()=>process.stdout.write("0"));' +
     'r.on("timeout",()=>{try{r.destroy()}catch(e){}process.stdout.write("0")});';
   function otHookConfig() {
@@ -184,7 +212,7 @@
     function pingOnce() {
       try {
         var out = cpM.execFileSync(nodeBin, ['-e', OT_PING_SRC, BRIDGE + '/api/hook/ping'],
-          { encoding: 'utf8', timeout: 4000, windowsHide: true });
+          { encoding: 'utf8', timeout: 1500, windowsHide: true });
         return String(out || '').trim() === '1';
       } catch (eP) { return false; }
     }
@@ -201,11 +229,11 @@
       ch.unref();
     } catch (eS) { bootLog('bridge: автозапуск не удался: ' + eS); return; }
     var t0 = Date.now();
-    while (Date.now() - t0 < 20000) {
+    while (Date.now() - t0 < 6000) {
       if (pingOnce()) { bootLog('bridge: сервер поднят (' + Math.round((Date.now() - t0) / 100) / 10 + ' с)'); return; }
       try { cpM.execFileSync(nodeBin, ['-e', 'setTimeout(function(){},400)'], { timeout: 2000, windowsHide: true }); } catch (eW) { break; }
     }
-    bootLog('bridge: сервер не поднялся за 20 с');
+    bootLog('bridge: сервер не поднялся за 6 с');
   }
   if (hasNode && !envOf('OT_BRIDGE')) { try { otEnsureBridge(); } catch (eEB) { /* noop */ } }
 
@@ -460,15 +488,32 @@
   // Стратегия и протокол — hooks/overlay/README.md.
   var OVERLAY = false;
   try { OVERLAY = ((require('process').env.OT_OVERLAY || '') === '1'); } catch (e) { /* нет env */ }
+  // 0.87: коалесценция overlayPush (M-04) — один запрос в полёте, последний
+  // текст ждёт в overlayQueued, одинаковые подряд не шлём, unhandled rejections гасим.
+  var overlayBusy = false;
+  var overlayQueued = null;   // последний текст, пришедший во время запроса
+  var overlayLast = null;     // последний отправленный текст (дедуп)
   function overlayPush(text) {
     if (!OVERLAY || !text) return;
+    if (overlayBusy) { overlayQueued = text; return; }
+    if (text === overlayLast) return;
+    overlayBusy = true;
+    overlayLast = text;
+    var overlayDone = function () {
+      overlayBusy = false;
+      var next = overlayQueued;
+      overlayQueued = null;
+      if (next !== null && next !== overlayLast) overlayPush(next);
+    };
     try {
-      fetch(BRIDGE + '/api/overlay/push', {
+      var p = fetch(BRIDGE + '/api/overlay/push', {
         method: 'POST',
         headers: hookHeaders({ 'Content-Type': 'text/plain' }), // text/plain evitaет CORS-preflight
         body: JSON.stringify({ text: text, gameExe: GAME_EXE })
       });
-    } catch (e) { /* молчим — оверлей не критичен для диалога */ }
+      if (p && typeof p.catch === 'function') p.catch(function () { /* оверлей не критичен */ }).then(overlayDone, overlayDone);
+      else overlayDone();
+    } catch (e) { overlayDone(); /* молчим — оверлей не критичен для диалога */ }
   }
   // : подмена локали — после env-констант (bootLog пишет в папку
   // игры через GAME_EXE) но всё ещё до main.js (весь IIFE синхронен).
@@ -811,7 +856,7 @@
       try {
         var out = require('child_process').execFileSync(
           NODE_EXE, ['-e', HELPER_SRC, BRIDGE + pathName, body, HOOK_TOKEN],
-          { encoding: 'utf8', timeout: 20000, windowsHide: true });
+          { encoding: 'utf8', timeout: 3000, windowsHide: true });
         return out ? JSON.parse(out) : null;
       } catch (e) {
         beacon({ exe: GAME_EXE, info: { stage: 'node-fail', err: String(e), via: pathName } });
@@ -870,8 +915,8 @@
         // строка залипнет навсегда (до перезапуска страницы).
         if (j && j.error) return text;
         var d = (j && j.translated) || '';
-        if (d && d !== text) { cache[text] = d; return d; }
-        cache[text] = text;           // нет перевода — не дёргаем повторно
+        if (d && d !== text) { cacheSet(text, d); return d; }
+        cacheSet(text, text);         // нет перевода — не дёргаем повторно
       }
     } catch (e) { /* мост недоступен — рисуем оригинал */ }
     return text;
@@ -1052,7 +1097,7 @@
         // иначе строка залипнет до перезапуска (негативный кэш с TTL нет).
         if (j && j.error) { overlayPush(text); return; }
         var dst = (j && j.translated) || text;
-        cache[text] = dst;
+        cacheSet(text, dst);
         overlayPush(dst);
         if (dst === text) return;
         // copy-line должен копировать свежий перевод, а не оригинал из add().
@@ -1482,7 +1527,7 @@
       }).then(function (r) { return r.json(); }).then(function (j) {
         var dst = (j && j.translated) || '';
         if (dst && dst !== text) {
-          cache[text] = dst;
+          cacheSet(text, dst);
           var cbs = uiPending[text] || [];
           for (var i = 0; i < cbs.length; i++) { try { cbs[i](dst); } catch (e) { /* noop */ } }
         } else {
@@ -1698,8 +1743,11 @@
           }
         }
       }
-    } catch (e) { /* сцена не готова */ }
-    sweepBusy = false;
+    } catch (e) { /* сцена не готова */ } finally {
+      // 0.87-фикс (аудит): ранний return «сцена ещё не создана» (первый вызов
+      // на boot) оставлял sweepBusy=true навсегда — sweep больше не запускался.
+      sweepBusy = false;
+    }
   }
 
   wrapFontScale();

@@ -2,6 +2,94 @@
 
 [Русская версия](CHANGELOG.ru.md)
 
+## 0.87
+
+Release 0.87: game object inspector in MCenter (characters, skills, states, maps,
+events, conditions, relations, preview and safe activation), hardening of the
+hook bridge token and API limits, hook latency limits, automatic background
+translation of all game text on launch; plus code-audit fixes. Details:
+`docs/AUDIT-087.md`, `docs/REPORT-087.md`, `docs/TEST-REPORT-087.md`,
+`docs/SECURITY-REPORT-087.md`, `docs/COMPATIBILITY-087.md`, `docs/TODO-088.md`,
+`docs/audit/087-inspector-design.md`.
+
+### MCenter game object inspector
+- New "Inspector" tab inside MCenter: categories (actors, skills, states, items,
+  weapons, armor, maps, variables, switches, classes, common events), a
+  searchable object list and a collapsible card with parameters, child objects,
+  conditions, related objects, actions and change history.
+- Character card: class, level, exp, HP/MP, all engine parameters with base
+  value, equipment bonus, buff multiplier and final value (only what the engine
+  reports — missing parts are not invented); skills (learn/forget), states
+  (add/remove), equipment (slot change through the game's own `changeEquip`),
+  party and recover actions. Every change goes through the engine API and the
+  card is re-read afterwards.
+- Skill and state cards: description, icon, MP/TP cost, effects, traits (raw
+  values are shown when the final effect cannot be computed), learners and who
+  the skill is taught to.
+- Map and event cards: map size, tileset, events, player position; event
+  pages, active page, graphics, trigger, page conditions (switch, variable,
+  self switch, item, actor), command list with script commands marked "not
+  executed"; visual map grid with event selection, sprite preview with
+  direction and animation, page switching; preview mode never changes the game,
+  "run event in game" requires confirmation.
+- Conditions: switch, variable, self switch, item, actor, gold, skill, state,
+  level — met/unmet state, current and required value, an activation plan that
+  shows the exact changes, a plan preview without confirmation, a snapshot
+  before applying and a re-check afterwards. Conditions driven by scripts or
+  dynamic logic are reported as "requires the game event" and are never
+  bypassed.
+- Relations graph built from real game data only (page conditions, event
+  commands, class learnings, skill/item effects, map reverse index); assumed
+  links are always marked as assumptions.
+- "Save as preset" from the selected conditions (declarative actions through
+  the regular cheat API).
+- Engine support: RPG Maker MV/MZ fully; RGSS (XP/VX/VX Ace) through the RGSS
+  hook with honest capability notes; Ren'Py — store variables only; NW.js —
+  the inspector is unavailable (honest refusal). Capabilities (`canInspect`,
+  `canPreview`, `canSimulate`, `canActivateCondition`, `canEdit`, `canRestore`,
+  supported condition types) are real adapter capabilities.
+- New cheat actions for MV/MZ and RGSS: `skill.learn`, `skill.forget`,
+  `state.add`, `state.remove`, `equip.set`, `actor.recover`.
+- Inspector HTTP API: `/api/inspector/caps|list|entity|relations|preview|check|
+  activate|run-event|preset|asset`.
+
+### Bridge and API security
+- `X-OT-Hook` token: once a game hook has presented its token, bridge body
+  endpoints without the header (or with a foreign token) get 403; commands
+  results are matched to the game the command was issued to; OPTIONS preflight
+  of bridge paths is allowed and does not require the token.
+- Eval queue: a result is accepted only for an issued command id (404
+  otherwise) and only from the same game (409); results are capped by a 16 MB
+  budget with eviction of the oldest entries.
+- Strict body reading with 413 `too_large` for JSON endpoints (inspector
+  256 KB, presets/cheats 512 KB, imports 4 MB); cheat batch apply is limited
+  to 200 commands of 2000 characters.
+- Cheat arguments are validated before queueing; snapshot strings longer than
+  4000 characters are dropped (not truncated) and the snapshot budget is
+  enforced; localization rejects prototype keys and caps entries.
+
+### Translation, hooks and performance
+- Automatic background translation of all game text on launch
+  (`server/autotr.js`): the task state is saved per game, an interrupted task
+  resumes on the next launch, `/api/autotr/start|stop|status` and a header
+  progress indicator.
+- Hook latency limits: MV/MZ bridge calls 3 s (was 20 s), hook auto-start 6 s,
+  overlay push coalescing, hook cache limits; RGSS `Net::HTTP` timeouts 2/4 s,
+  a single overlay worker and a cache cap; Ren'Py 3 s timeout with a 4 s
+  cooldown and an overlay worker; NW.js fetch timeouts.
+- Batch warm-up stops on request and limits non-Google concurrency.
+- Translator cache key includes the game (two games with the same line no
+  longer share the promise/cache); the `gameExe` alias is honoured on every
+  translate path.
+
+### Fixes
+- Code-audit fixes: xp3 MZ-prefix offset, locres v0/v1 hash, RPA-3.0 prefix,
+  UE pak 64 KB blocks, IoStore cycle guards, wolf ASCII UTF-8 and bounds,
+  Godot RSCC block count, `.ks` escaping, `.otbak` symlink guard, i18n no
+  longer translates game data nodes, RGSS `gain_exp` arity in VX, `--launch`
+  hook token, OPTIONS preflight, `/api/game/font` bridge path, NW.js hook
+  token, Ren'Py hook namespace-safe helpers.
+
 ## 0.86
 
 Release 0.86: full audit, snapshot restore without silent truncation (preview,

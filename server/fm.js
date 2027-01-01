@@ -82,17 +82,34 @@ function assertInside(root, abs) {
 
 // Полный путь + защита: сегменты, префикс, symlink-цепочка до существующего
 // предка (реальный путь не должен выводить за корень).
+// 0.87-фикс (аудит): обход делается через lstat, а не existsSync — висячая
+// символическая ссылка (existsSync=false) раньше пропускалась, и запись/чтение
+// уходило по ней за пределы песочницы. Ссылки разрешаются по цепочке.
+function resolveLinkChain(p, depth) {
+  if (depth > 16) throw fmError('traversal', 'слишком длинная цепочка символических ссылок');
+  let st = null;
+  try { st = fs.lstatSync(p); } catch (e) { st = null; }
+  if (!st) return p;                       // цели ещё нет — путь как есть
+  if (!st.isSymbolicLink()) {
+    try { return fs.realpathSync(p); } catch (e) { return p; }
+  }
+  let tgt = '';
+  try { tgt = fs.readlinkSync(p); } catch (e) { tgt = ''; }
+  if (!tgt) return p;
+  return resolveLinkChain(path.resolve(path.dirname(p), tgt), depth + 1);
+}
 function safePath(root, rel) {
   const relN = normalizeRel(rel);
   const abs = relN ? path.resolve(root, ...relN.split('/')) : root;
   assertInside(root, abs);
   let cur = abs;
   for (;;) {
-    let exists = false;
-    try { exists = fs.existsSync(cur); } catch (e) { exists = false; }
-    if (exists) {
+    let st = null;
+    try { st = fs.lstatSync(cur); } catch (e) { st = null; }
+    if (st) {
       let real;
-      try { real = fs.realpathSync(cur); } catch (e) { real = cur; }
+      if (st.isSymbolicLink()) real = resolveLinkChain(cur, 0);
+      else { try { real = fs.realpathSync(cur); } catch (e) { real = cur; } }
       assertInside(root, real);
       break;
     }

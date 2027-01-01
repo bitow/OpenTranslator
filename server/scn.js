@@ -116,9 +116,11 @@ async function translateAttrBody(inner, allowed, trFn) {
   let out = '';
   let last = 0;
   let changed = false;
-  ATTR_RE.lastIndex = 0;
+  // 0.87-фикс (аудит): локальная копия /g-регэкспа — await в цикле и
+  // параллельные вызовы делили lastIndex и могли пропускать совпадения.
+  const reAttr = new RegExp(ATTR_RE.source, 'g');
   let m;
-  while ((m = ATTR_RE.exec(inner))) {
+  while ((m = reAttr.exec(inner))) {
     const name = m[1];
     if (!allowed.includes(name)) continue;
     const dq = m[2];
@@ -158,9 +160,9 @@ async function translateTagLine(ln, trFn) {
   let last = 0;
   let handled = false;
   let changed = false;
-  TAG_RE.lastIndex = 0;
+  const reTag = new RegExp(TAG_RE.source, 'g'); // 0.87-фикс: свой lastIndex на вызов
   let m;
-  while ((m = TAG_RE.exec(ln))) {
+  while ((m = reTag.exec(ln))) {
     const tok = m[0];
     if (!tok.startsWith('[')) continue;
     const inner = tok.slice(1, -1);
@@ -258,9 +260,9 @@ async function translateSelEvalLine(ln, trFn) {
   let changed = false;
   const parts = [];
   let last = 0;
-  SEL_EVAL_RE.lastIndex = 0;
+  const reSel = new RegExp(SEL_EVAL_RE.source, 'g'); // 0.87-фикс: свой lastIndex на вызов
   let m;
-  while ((m = SEL_EVAL_RE.exec(exp))) {
+  while ((m = reSel.exec(exp))) {
     const quoted = m[2];
     const q = quoted[0];
     const raw = unescapeTjsLiteral(quoted);

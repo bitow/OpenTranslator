@@ -1,0 +1,228 @@
+/* ============================================================
+   OpenTranslator 0.87 — «Инспектор» (public/inspector.js).
+   Только переменные темы из style.css: своих цветов и шрифтов нет.
+   Все классы с префиксом .oti- — не конфликтуют с классами MCenter.
+   ============================================================ */
+
+.oti-wrap { display: flex; flex-direction: column; gap: var(--sp-2); }
+
+/* ---------- возможности движка (строка над зонами) ---------- */
+.oti-caps { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-2); font-size: 12px; color: var(--mut); }
+.oti-notes { flex-basis: 100%; }
+.oti-notes.bad { color: var(--bad); }
+.oti-inline-load { display: inline-flex; align-items: center; gap: 6px; }
+.oti-bad { color: var(--bad); }
+.oti-ok { color: var(--ok); }
+
+/* ---------- три зоны: категории / список / карточка ---------- */
+.oti-grid {
+  display: grid;
+  grid-template-columns: 172px minmax(220px, 0.9fr) minmax(320px, 1.6fr);
+  gap: var(--sp-3);
+  align-items: start;
+}
+.oti-cats {
+  display: flex; flex-direction: column; gap: 2px;
+  background: var(--card2); border: 1px solid var(--border);
+  border-radius: var(--radius-sm); padding: var(--sp-1);
+}
+.oti-cat {
+  display: flex; align-items: center; gap: 6px; width: 100%; text-align: left;
+  font: inherit; font-size: 13px; line-height: 1.3; color: var(--fg);
+  background: transparent; border: 1px solid transparent;
+  border-radius: var(--radius-sm); padding: 6px 8px; cursor: pointer;
+  transition: background-color .15s ease, border-color .15s ease;
+}
+.oti-cat:hover { background: var(--border); }
+.oti-cat.sel { background: var(--acc-soft); border-color: var(--acc); }
+
+.oti-mid { min-width: 0; }
+.oti-search { display: flex; gap: var(--sp-2); margin-bottom: var(--sp-1); }
+.oti-q { flex: 1 1 auto; min-width: 0; }
+.oti-list-info { min-height: 18px; margin-bottom: var(--sp-1); }
+.oti-list-info.bad { color: var(--bad); }
+.oti-list {
+  max-height: 560px; overflow: auto;
+  background: var(--card2); border: 1px solid var(--border);
+  border-radius: var(--radius-sm); padding: var(--sp-1);
+}
+.oti-item {
+  display: flex; align-items: center; gap: 6px; width: 100%; text-align: left;
+  font: inherit; font-size: 13px; color: var(--fg); background: transparent;
+  border: 1px solid transparent; border-radius: var(--radius-sm);
+  padding: 4px 6px; cursor: pointer;
+}
+.oti-item:hover { background: var(--border); }
+.oti-item.sel { background: var(--acc-soft); border-color: var(--acc); }
+.oti-item.oti-unsup { opacity: .6; }
+.oti-item .oti-nm { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oti-item .oti-sub { flex: 0 1 auto; max-width: 42%; color: var(--mut); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oti-id { color: var(--mut); font-size: 11px; }
+.oti-ico { display: inline-block; flex: 0 0 auto; background-repeat: no-repeat; border-radius: 3px; }
+
+/* ---------- карточка ---------- */
+.oti-card {
+  min-width: 0;
+  background: var(--card2); border: 1px solid var(--border);
+  border-radius: var(--radius-sm); padding: var(--sp-3);
+}
+.oti-pad { padding: var(--sp-2); }
+.oti-loading { display: flex; align-items: center; gap: 6px; color: var(--mut); font-size: 12.5px; padding: var(--sp-2) 0; }
+.oti-err { color: var(--bad); font-size: 12.5px; }
+.oti-status { display: flex; align-items: center; gap: 6px; min-height: 16px; margin-bottom: var(--sp-1); font-size: 12px; color: var(--mut); overflow-wrap: anywhere; }
+.oti-status.bad { color: var(--bad); }
+.oti-status.ok { color: var(--ok); }
+
+.oti-spin {
+  display: inline-block; flex: 0 0 auto; width: 12px; height: 12px;
+  border: 2px solid var(--border); border-top-color: var(--acc);
+  border-radius: 50%; animation: oti-spin .8s linear infinite;
+}
+@keyframes oti-spin { to { transform: rotate(360deg); } }
+
+.oti-head { display: flex; flex-direction: column; gap: var(--sp-1); }
+.oti-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.oti-name { margin: 0; font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+.oti-badge {
+  display: inline-block; padding: 1px 6px; font-size: 11px; line-height: 1.5;
+  color: var(--mut); background: transparent;
+  border: 1px solid var(--border); border-radius: 999px; white-space: nowrap;
+}
+.oti-badge.ok { color: var(--ok); border-color: var(--ok); }
+.oti-badge.bad { color: var(--bad); border-color: var(--bad); }
+.oti-badge.acc { color: var(--acc); border-color: var(--acc); background: var(--acc-soft); }
+.oti-alt { overflow-wrap: anywhere; }
+.oti-desc { margin: var(--sp-1) 0; font-size: 13px; white-space: pre-line; overflow-wrap: anywhere; }
+.oti-src { display: flex; flex-wrap: wrap; gap: 4px; }
+.oti-warn { margin: var(--sp-1) 0; padding-left: 18px; font-size: 12px; color: var(--bad); }
+.oti-toolbar { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin: var(--sp-2) 0 var(--sp-1); }
+
+/* ---------- секции <details> ---------- */
+.oti-det { margin-top: var(--sp-3); border-top: 1px solid var(--border); padding-top: var(--sp-1); }
+.oti-det > summary { cursor: pointer; font-size: 13px; font-weight: 600; padding: 4px 0; }
+.oti-det-body { padding-top: var(--sp-1); }
+
+.oti-group { margin: var(--sp-2) 0; }
+.oti-group-head { font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--mut); margin: var(--sp-1) 0; }
+.oti-group-list { display: flex; flex-direction: column; gap: 2px; }
+.oti-crow {
+  display: flex; align-items: center; gap: 6px; width: 100%; text-align: left;
+  font: inherit; font-size: 12.5px; color: var(--fg); background: transparent;
+  border: 1px solid transparent; border-radius: var(--radius-sm); padding: 3px 6px;
+}
+.oti-crow .oti-nm { flex: 1 1 auto; overflow-wrap: anywhere; }
+.oti-crow .oti-sub { flex: 0 1 auto; color: var(--mut); font-size: 11px; }
+button.oti-link { cursor: pointer; }
+button.oti-link:hover { background: var(--border); }
+
+.oti-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.oti-table th, .oti-table td { text-align: left; padding: 3px 6px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.oti-table th { color: var(--mut); font-weight: 600; }
+.oti-table tr:last-child td { border-bottom: none; }
+
+/* ---------- условия ---------- */
+.oti-cond { display: flex; gap: var(--sp-2); align-items: flex-start; padding: var(--sp-2) 0; border-bottom: 1px solid var(--border); }
+.oti-cond:last-child { border-bottom: none; }
+.oti-cond-ic { flex: 0 0 auto; width: 14px; text-align: center; font-weight: 700; color: var(--mut); }
+.oti-met-true > .oti-cond-ic { color: var(--ok); }
+.oti-met-false > .oti-cond-ic { color: var(--bad); }
+.oti-met-null > .oti-cond-ic { color: var(--mut); }
+.oti-cond-main { flex: 1 1 auto; min-width: 0; }
+.oti-cond-nm { font-size: 12.5px; overflow-wrap: anywhere; }
+.oti-cond-vals { font-size: 12px; color: var(--mut); overflow-wrap: anywhere; }
+.oti-cond-reason { margin-top: 2px; }
+.oti-cond-btns { display: flex; flex-wrap: wrap; gap: 4px; flex: 0 0 auto; }
+
+/* ---------- связи ---------- */
+.oti-rel { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-1) 0; border-bottom: 1px solid var(--border); }
+.oti-rel:last-child { border-bottom: none; }
+.oti-rel-main { flex: 1 1 auto; min-width: 0; }
+.oti-rel-nm { font-size: 12.5px; overflow-wrap: anywhere; }
+.oti-rel-lbl { margin-top: 2px; }
+
+/* ---------- формы действий ---------- */
+.oti-form-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin: var(--sp-2) 0; font-size: 12.5px; }
+.oti-form-row label { display: inline-flex; align-items: center; gap: 4px; color: var(--mut); }
+.oti-num { width: 92px; max-width: 100%; }
+.oti-on { border-color: var(--acc); color: var(--acc); }
+
+/* ---------- событие: страницы, спрайт, команды ---------- */
+.oti-event { margin: var(--sp-2) 0; padding: var(--sp-2); border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--card); }
+.oti-pgtabs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: var(--sp-1); }
+.oti-pgtab {
+  min-width: 30px; padding: 3px 8px; font: inherit; font-size: 12px; line-height: 1.3;
+  color: var(--mut); background: var(--card2); border: 1px solid var(--border);
+  border-radius: var(--radius-sm); cursor: pointer;
+}
+.oti-pgtab:hover { color: var(--fg); border-color: var(--acc); }
+.oti-pgtab.sel { color: var(--fg); background: var(--acc-soft); border-color: var(--acc); }
+.oti-pgconds { display: flex; flex-wrap: wrap; gap: 4px 10px; margin: var(--sp-1) 0; font-size: 12px; }
+.oti-pgcond { display: inline-flex; align-items: center; gap: 3px; overflow-wrap: anywhere; }
+.oti-sprite-row { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--sp-3); margin: var(--sp-2) 0; }
+.oti-sprite-side { flex: 1 1 160px; min-width: 0; }
+.oti-sprite {
+  display: inline-block; flex: 0 0 auto; background-repeat: no-repeat;
+  background-color: var(--card); border: 1px solid var(--border);
+  border-radius: var(--radius-sm); background-position-x: var(--oti-sx, 0px);
+}
+.oti-sprite.oti-anim { animation: oti-walk .66s steps(1) infinite; }
+@keyframes oti-walk {
+  0%, 100% { background-position-x: var(--oti-sx, 0px); }
+  33% { background-position-x: calc(var(--oti-sx, 0px) - var(--oti-fw, 96px)); }
+  66% { background-position-x: calc(var(--oti-sx, 0px) - var(--oti-fw, 96px) * 2); }
+}
+.oti-cmds {
+  max-height: 260px; overflow: auto; margin: var(--sp-2) 0; padding: var(--sp-1);
+  background: var(--card2); border: 1px solid var(--border); border-radius: var(--radius-sm);
+}
+.oti-cmd { font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--fg); }
+.oti-preview-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin: var(--sp-2) 0; }
+
+/* ---------- карта ---------- */
+.oti-map-head { margin: var(--sp-1) 0; }
+.oti-map-wrap {
+  overflow: auto; max-height: 520px; padding: var(--sp-1); margin: var(--sp-2) 0;
+  background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-sm);
+}
+.oti-map { position: relative; display: grid; }
+.oti-map.oti-map-lines { display: block; background-image: linear-gradient(to right, var(--border) 1px, transparent 1px), linear-gradient(to bottom, var(--border) 1px, transparent 1px); }
+.oti-map-cell { display: block; border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); box-sizing: border-box; }
+.oti-map-mark {
+  position: absolute; z-index: 2; margin: 0; padding: 0; overflow: hidden;
+  font: inherit; font-size: 9px; line-height: 1; color: var(--fg);
+  background: var(--acc-soft); border: 1px solid var(--acc); border-radius: 2px; cursor: pointer;
+}
+.oti-map-mark:hover { border-color: var(--acc2); outline: 1px solid var(--acc2); }
+.oti-map-mark.active { border-color: var(--ok); }
+.oti-map-mark.sel { border-color: var(--ok); outline: 2px solid var(--ok); z-index: 3; }
+.oti-map-player { position: absolute; z-index: 1; border: 2px solid var(--ok); border-radius: 50%; box-sizing: border-box; pointer-events: none; }
+
+/* ---------- история изменений и локализация из карточки (0.87) ---------- */
+.oti-loc-row { margin-top: 0; }
+.oti-hist-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px var(--sp-2); padding: var(--sp-1) 0; border-bottom: 1px solid var(--border); font-size: 12px; }
+.oti-hist-row:last-child { border-bottom: none; }
+.oti-hist-t { color: var(--mut); font-variant-numeric: tabular-nums; }
+.oti-hist-act { font-weight: 600; overflow-wrap: anywhere; }
+.oti-hist-args { flex: 1 1 100%; overflow-wrap: anywhere; }
+.oti-hist-res { flex: 1 1 100%; color: var(--mut); overflow-wrap: anywhere; }
+.oti-hist-res.bad { color: var(--bad); }
+
+/* ---------- фокус ---------- */
+.oti-wrap button:focus-visible,
+.oti-wrap input:focus-visible,
+.oti-wrap select:focus-visible,
+.oti-wrap summary:focus-visible,
+.oti-det > summary:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+
+/* ---------- адаптивность ---------- */
+@media (max-width: 900px) {
+  .oti-grid { grid-template-columns: 1fr; }
+  .oti-cats { flex-direction: row; flex-wrap: wrap; }
+  .oti-cat { width: auto; }
+  .oti-list { max-height: 300px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .oti-sprite.oti-anim { animation: none; }
+  .oti-spin { animation-duration: 1.6s; }
+}

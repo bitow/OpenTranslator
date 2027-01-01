@@ -75,7 +75,9 @@ const PAD_LEGACY_MAX = 99;   // старые файлы могли хранит�
 const AXIS_INDEX_MAX = 15;   // осей у устройств может быть больше 4 — берём с запасом
 const AXES_MAX = 4;          // не больше 4 осей на одно действие
 const ACTION_RE = /^[A-Za-z0-9_-]{1,64}$/;
-const RESERVED_KEYS = { devices: true };
+// 0.87-фикс (аудит): 'games' — служебный ключ профилей (см. load ниже), он не
+// должен приниматься за имя привязки/действия в данных.
+const RESERVED_KEYS = { devices: true, games: true };
 const DEVICE_MAX = 120;      // длина id/handle (без управляющих символов)
 const CTRL_RE = /[\x00-\x1f\x7f]/;
 

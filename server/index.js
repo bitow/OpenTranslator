@@ -25,6 +25,8 @@ const localeLib = require('./locale');
 const { OverlayStore } = require('./overlay');
 const { BatchRunner } = require('./batch');
 const batchExports = require('./batch');
+// 0.87: автоперевод всего текста при запуске игры (+ продолжение незавершённого).
+const autotrLib = require('./autotr');
 const langdetect = require('./langdetect');
 const cheatsLib = require('./cheats');
 // : локализация названий игровых переменных для интерфейса (data/varloc/).
@@ -40,6 +42,10 @@ const evalMvLib = require('./evalmv');
 // сервер работает, а /api/cheat/* отвечают «не поддерживается».
 let cheatMvLib = null; try { cheatMvLib = require('./cheatmv'); } catch (e) { cheatMvLib = null; }
 let cheatRgssLib = null; try { cheatRgssLib = require('./cheatrgss'); } catch (e) { cheatRgssLib = null; }
+// 0.87: инспектор игровых объектов (MCenter → «Инспектор»). Единая модель
+// сущности, условия, связи, предпросмотр и адаптеры движков; модуль
+// подключается мягко — без него сервер работает как раньше.
+let gameinspectorLib = null; try { gameinspectorLib = require('./gameinspector'); } catch (e) { gameinspectorLib = null; }
 const { GlossaryStore } = require('./glossary');
 const coversLib = require('./covers');
 const bgmLib = require('./bgm');
@@ -394,8 +400,12 @@ function createApp(opts) {
     return crypto.createHash('sha256').update(hookSecret + '\n' + e, 'utf8').digest('hex').slice(0, 32);
   };
   const hookVerified = new Set(); // normExe игр, чей хук уже присылал верный токен
-  // true — запрос можно пускать; false — 403. exe пустой → проверять нечего.
+  // true — запрос можно пускать; false — 403.
+  // 0.87-фикс (аудит): запросы своего UI (Origin = http://127.0.0.1:<наш порт>)
+  // не являются хуком и токену не подлежат — иначе после верификации любого
+  // хука ломались POST /api/game/translate из UI и GET /api/mapper?gameExe=.
   function hookAuth(exe, req) {
+    if (req && req.__otOwnOrigin) return true;
     const e = hookNormExe(exe);
     if (!e) return true;
     const got = String((req.headers && req.headers['x-ot-hook']) || '').trim();
@@ -403,6 +413,16 @@ function createApp(opts) {
     if (got && got === want) { hookVerified.add(e); return true; }
     if (got) return false;           // чужой/испорченный токен
     return !hookVerified.has(e);     // без заголовка: пока не проверялись — можно
+  }
+  // 0.87: строгая проверка для body-эндпоинтов моста. Раньше hookAuth('')
+  // возвращал true, и запрос без gameExe в теле обходил проверку токена
+  // после верификации игры. Теперь запрос без привязки к игре проходит,
+  // только пока ни одна игра не верифицирована (мягкая схема 0.87/T-05).
+  function hookAuthFor(exe, req) {
+    if (req && req.__otOwnOrigin) return true;
+    const e = hookNormExe(exe);
+    if (!e) return hookVerified.size === 0;
+    return hookAuth(exe, req);
   }
   // : маппер контроллеров/клавиш — таблица «действие -> клавиша/геймпад»
   // в data/mappings.json (дефолты — server/mapper.js). Опция mapperFile нужна
@@ -481,8 +501,10 @@ function createApp(opts) {
     const k = String(exe || '').toLowerCase().replace(/\//g, '\\');
     for (const x of varlocQueue) if (String(x.exe || '').toLowerCase().replace(/\//g, '\\') === k && x.lang === lang) n++;
     for (const key of varlocInflight) {
-      // ключ не содержит exe; считаем общий счётчик для индикации
-      if (key.indexOf('|' + lang + '|') >= 0) n++;
+      // ключ lang|engine|name (без exe) — считаем по языку.
+      // 0.87-фикс (аудит): раньше искали '|'+lang+'|' (с ведущим разделителем),
+      // а ключ начинается с lang — счётчик всегда был 0, и UI переставал опрашивать.
+      if (String(key).split('|')[0] === String(lang)) n++;
     }
     return n;
   }
@@ -755,6 +777,131 @@ function createApp(opts) {
     ? !!o.fmAllowCustomRoot
     : process.env.OT_FM_ANY_ROOT === '1';
   const fm = new fmLib.Fm(library, { allowCustomRoot: fmAllowAnyRoot });
+
+  // --- 0.87: инспектор игровых объектов (server/gameinspector) ---
+  // Фасад получает сервисы приложения: движок игры, живой снимок, eval-очередь
+  // (ленивая загрузка деталей), пачку act-действий, снимки/историю и
+  // локализацию имён. Никаких новых путей исполнения кода: инспектор умеет
+  // только декларативные действия из белого списка движка.
+  async function applyInspectorActs(exe, acts) {
+    const eng = cheatEngineOf(exe);
+    const cl = cheatLibFor(eng);
+    const list = Array.isArray(acts) ? acts.slice(0, 200) : [];
+    const out = { ok: true, applied: 0, failed: 0, results: [] };
+    if (!cl) return { ok: false, applied: 0, failed: 0, results: [], error: 'читы для движка не поддерживаются' };
+    // 0.87 (независимые тесты инспектора): игра не подключена (хук не опрашивает
+    // очередь 12 с) — сразу контролируемая ошибка game_not_connected, а не
+    // 8-секундное ожидание таймаута на каждое действие.
+    let inspLive = false;
+    try {
+      const k = String(exe).toLowerCase().replace(/\//g, '\\');
+      inspLive = !!(cheatLive && cheatLive.list().some(x => String(x.exe || '').toLowerCase().replace(/\//g, '\\') === k));
+    } catch (e) { inspLive = false; }
+    if (!list.length) return out;
+    if (!inspLive) {
+      return { ok: false, status: 'game_not_connected', applied: 0, failed: list.length, results: [], error: 'игра не подключена: хук не опрашивает очередь (игра запущена?)' };
+    }
+    const pending = [];
+    for (const a of list) {
+      const act = String((a && a.act) || '');
+      try {
+        const stt = (typeof cl.actStatus === 'function') ? cl.actStatus(act) : { status: 'ok' };
+        if (stt.status === 'unsupported') {
+          out.results.push({ act: act, ok: false, status: 'unsupported', error: stt.reason || ('действие не поддерживается: ' + act) });
+          out.failed++;
+          continue;
+        }
+        const code = cl.actCode(act, (a && a.args) || {});
+        const entry = mveval.enqueue(exe, code);
+        pending.push({ act: act, idx: out.results.length, entry: entry });
+        out.results.push(null);
+      } catch (e) {
+        out.results.push({ act: act, ok: false, status: 'execution_error', error: String(e && e.message || e) });
+        out.failed++;
+      }
+    }
+    const rs = await Promise.all(pending.map(x => waitEvalResult(x.entry.id, 8000)));
+    for (let i = 0; i < pending.length; i++) {
+      const pd = pending[i], r = rs[i] || {};
+      let ok = !!r.ok;
+      let res = r.ok ? (r.result === undefined ? null : r.result) : null;
+      let err = r.ok ? '' : (r.error || 'ошибка');
+      let status = ok ? 'ok' : (r.status === 'timeout' ? 'timeout' : 'execution_error');
+      // RGSS-хук возвращает строку: «error: …» / «not supported» — не успех.
+      if (ok && eng === 'rgss' && typeof res === 'string' && (/^error:/.test(res) || /not supported/i.test(res))) {
+        ok = false;
+        status = /not supported/i.test(res) ? 'unsupported' : 'execution_error';
+        err = res;
+        res = null;
+      }
+      // 0.87: настоящий MV/MZ-хук возвращает результат act-кода объектом
+      // {ok:false, error:…} — это ошибка выполнения, а не успех (0.87: не
+      // записывать операцию как успешную, если игра не подтвердила её).
+      if (ok && res && typeof res === 'object' && !Array.isArray(res) && res.ok === false) {
+        ok = false;
+        status = 'execution_error';
+        err = String(res.error || res.message || 'действие не выполнено игрой');
+        res = null;
+      }
+      out.results[pd.idx] = { act: pd.act, ok: ok, status: status, result: res, error: err };
+      if (ok) out.applied++; else out.failed++;
+    }
+    out.ok = out.failed === 0;
+    return out;
+  }
+  const inspector = gameinspectorLib ? gameinspectorLib.createInspector({
+    // MV и MZ используют общий JS-хук (cheatEngineOf → 'mv'), но инспектору
+    // нужен честный движок сущности: MZ отличаем по файлам rmmz_core.js.
+    engineOf: (exe) => {
+      const e = cheatEngineOf(exe);
+      if (e !== 'mv') return e;
+      try {
+        const d = path.dirname(String(exe || ''));
+        if (fs.existsSync(path.join(d, 'www', 'js', 'rmmz_core.js')) || fs.existsSync(path.join(d, 'js', 'rmmz_core.js'))) return 'mz';
+      } catch (err) { /* остаётся mv */ }
+      return 'mv';
+    },
+    snapshotFor: (exe) => liveSnapshotFor(exe),
+    evalCode: async (exe, code, timeoutMs) => {
+      try {
+        const entry = mveval.enqueue(exe, code);
+        const r = await waitEvalResult(entry.id, timeoutMs || 8000);
+        return { ok: !!r.ok, result: r.ok ? r.result : undefined, error: r.ok ? '' : (r.error || 'ошибка'), status: r.status || (r.ok ? 'ok' : 'error') };
+      } catch (e) {
+        return { ok: false, error: String(e && e.message || e), status: 'error' };
+      }
+    },
+    libraryGet: (exe) => {
+      const k = String(exe || '').toLowerCase().replace(/\//g, '\\');
+      return library.list().find(g => String(g.exe || '').toLowerCase().replace(/\//g, '\\') === k) || null;
+    },
+    applyActs: (exe, acts) => applyInspectorActs(exe, acts),
+    saveSnapshot: (exe, name, state, opts) => cheathist.saveSnap(exe, name, state, opts),
+    addHistory: (exe, entry) => cheathist.add(exe, entry),
+    actCode: (engine, act, args) => {
+      const cl = cheatLibFor(engine === 'mz' ? 'mv' : engine);
+      if (!cl || typeof cl.actCode !== 'function') return null;
+      try { return cl.actCode(act, args || {}); } catch (e) { return null; }
+    },
+    // Код ленивой инспекции сущности в игре (cheatmv/cheatrgss.inspectCode).
+    inspectCode: (engine, kind, args) => {
+      const cl = cheatLibFor(engine === 'mz' ? 'mv' : engine);
+      if (!cl || typeof cl.inspectCode !== 'function') return null;
+      try { return cl.inspectCode(kind, args || {}); } catch (e) { return null; }
+    },
+    presetSave: (rec) => cheatPresets.upsert(rec),
+    varlocLabel: (exe, name) => {
+      try {
+        let lang = String(config.get('uiLang') || 'ru');
+        if (varlocLib.UI_LANGS.indexOf(lang) < 0) lang = 'ru';
+        const r = varloc.localize(exe, lang, '', [{ name: String(name || ''), kind: '' }]);
+        const en = r && r.entries && r.entries[name];
+        return (en && en.label) ? String(en.label) : null;
+      } catch (e) { return null; }
+    },
+    renpySnapshot: (exe) => renpyVars.snapshotFor(exe),
+    snapshotState: (snap) => cheathistLib.extractState(snap)
+  }) : null;
   // Ошибки FM -> HTTP: traversal/invalid/unsupported 400, forbidden 403,
   // not_found 404, exists 409, too_large 413.
   function fmFail(res, e) {
@@ -921,7 +1068,7 @@ function createApp(opts) {
         return { translated: glossary.apply(hit.dst, glossary.get(gameExe)), cached: true, engine: eng };
       }
     }
-    const inflightKey = String(eng) + '|' + from + '|' + to + '|' + String(text);
+    const inflightKey = String(eng) + '|' + from + '|' + to + '|' + String(gameExe || '').toLowerCase().replace(/\//g, '\\') + '|' + String(text);
     if (!o.refresh && translateInflight.has(inflightKey)) {
       return translateInflight.get(inflightKey);
     }
@@ -1010,18 +1157,97 @@ function createApp(opts) {
   // clear: сбросить и буфер в памяти (иначе список кэша покажет старое)
   const trsClearOrig = typeof trs.clear === 'function' ? trs.clear.bind(trs) : null;
   if (trsClearOrig) trs.clear = (exe) => { trsBuf.delete(exe); trsDropTimer(exe); trsPinned.delete(exe); return trsClearOrig(exe); };
+  // 0.87-фикс (аудит): ручная правка кэша (/api/trs/set → trs.update) и импорт
+  // (/api/trs/import → trs.putMany) шли мимо буфера trsBuf: отложенный
+  // trsBufFlush перезаписывал правку старым переводом, а trs.get отдавал старое
+  // значение из буфера. Теперь буфер правится вместе с диском.
+  const trsUpdateOrig = typeof trs.update === 'function' ? trs.update.bind(trs) : null;
+  if (trsUpdateOrig) {
+    trs.update = (exe, text, dst) => {
+      const ok = trsUpdateOrig(exe, text, dst);
+      if (ok) {
+        const b = trsBuf.get(exe);
+        if (b) {
+          const s = String(text);
+          b.items = b.items.filter(it => it && it.src !== s);
+          if (ownProp(b.map, s)) {
+            const cur = b.map[s];
+            setMapEntry(b.map, s, {
+              from: (cur && cur.from) || b.from, to: (cur && cur.to) || b.to,
+              dst: String(dst == null ? '' : dst), t: Date.now()
+            });
+          }
+        }
+      }
+      return ok;
+    };
+  }
+  const trsPutManyOrig = trs.putMany.bind(trs);
+  trs.putMany = (exe, entries, from, to) => {
+    const list = Array.isArray(entries) ? entries : [];
+    trsPutManyOrig(exe, list, from, to);
+    const b = trsBuf.get(exe);
+    if (b && list.length) {
+      const srcs = new Set(list.map(e => String((e && e.src) || '')));
+      b.items = b.items.filter(it => it && !srcs.has(String(it.src)));
+      const now = Date.now();
+      for (const e of list) {
+        if (!e || typeof e.src !== 'string' || !e.src) continue;
+        setMapEntry(b.map, e.src, { from: from, to: to, dst: String(e.dst == null ? '' : e.dst), t: now });
+      }
+    }
+  };
+  const trsMergeOrig = typeof trs.merge === 'function' ? trs.merge.bind(trs) : null;
+  if (trsMergeOrig) {
+    trs.merge = (exe, entries, from, to) => {
+      const res = trsMergeOrig(exe, entries, from, to);
+      const list = Array.isArray(entries) ? entries : [];
+      const b = trsBuf.get(exe);
+      if (b && list.length) {
+        const srcs = new Set(list.map(e => String((e && e.src) || '')));
+        b.items = b.items.filter(it => it && !srcs.has(String(it.src)));
+        try {
+          const disk = trsGetOrig(exe);
+          for (const s of srcs) {
+            if (!s || !ownProp(disk, s)) continue;
+            const cur = disk[s];
+            if (cur && typeof cur === 'object') {
+              setMapEntry(b.map, s, {
+                from: cur.from || b.from, to: cur.to || b.to,
+                dst: String(cur.dst == null ? '' : cur.dst), t: cur.t || Date.now()
+              });
+            }
+          }
+        } catch (e) { /* noop */ }
+      }
+      return res;
+    };
+  }
+
   function trsBufFlush(exe) {
     const b = trsBuf.get(exe);
     if (!b || !b.items.length) return 0;
-    const items = b.items;
+    // 0.87-фикс (аудит): отложенные items не должны перекрывать более поздние
+    // прямые правки карты (glossary/batch и replace-коллекции правят b.map на
+    // месте): item с устаревшим dst отбрасываем.
+    const pending = b.items;
+    const items = [];
+    for (const it of pending) {
+      if (!it) continue;
+      const cur = ownProp(b.map, it.src) ? b.map[it.src] : null;
+      if (cur && typeof cur === 'object' && String(cur.dst) !== String(it.dst)) continue;
+      items.push(it);
+    }
+    b.items = [];
+    if (!items.length) return 0;
     try {
       trs.putMany(exe, items, b.from, b.to);
     } catch (e) {
       // Не теряем записи при ошибке записи: очередь остаётся, повтор позже.
+      b.items = items.concat(b.items);
       scheduleTrsFlush(exe);
       return -1;
     }
-    b.items = [];
     for (const it of items) setMapEntry(b.map, it.src, { from: b.from, to: b.to, dst: it.dst, t: Date.now() });
     return items.length;
   }
@@ -1141,6 +1367,50 @@ function createApp(opts) {
     }
   });
 
+  // 0.87: автоперевод всего текста при запуске игры. Фоновая задача:
+  // строки игры → кэш trs (те же экстракторы, что у пакетного перевода).
+  // Не блокирует запуск; состояние хранится в data/autotr/<sha1>.json,
+  // поэтому незавершённый перевод продолжается при следующем запуске.
+  const autotr = new autotrLib.AutoTranslate({
+    // Каталог состояния — рядом с config.json (в тестах это temp-каталог,
+    // рабочий data/ не пачкается); опция autotrDir — для явного пути.
+    dir: o.autotrDir || path.join(path.dirname(o.configFile || path.join(DATA_DIR, 'config.json')), 'autotr'),
+    engineOf: (exe) => batchExports.detectEngine(exe),
+    extract: (exe) => {
+      const eng = batchExports.detectEngine(exe);
+      if (eng !== 'mv' && eng !== 'renpy' && eng !== 'rgss') return { engine: eng, strings: [] };
+      const gameDir = path.dirname(String(exe || ''));
+      let cap = Math.floor(Number(config.get('autoTranslateMaxStrings')) || 20000);
+      if (!Number.isFinite(cap) || cap < 1) cap = 20000;
+      if (cap > autotrLib.MAX_STRINGS) cap = autotrLib.MAX_STRINGS;
+      let strings = [];
+      if (eng === 'mv') strings = batchExports.extractMvStrings(gameDir, cap);
+      else if (eng === 'renpy') strings = batchExports.extractRenpyStrings(gameDir, cap);
+      else if (eng === 'rgss') strings = batchExports.extractRgssStrings(gameDir, cap);
+      const out = [];
+      const seen = new Set();
+      for (const raw of (Array.isArray(strings) ? strings : [])) {
+        const t = String(raw == null ? '' : raw);
+        if (!t || seen.has(t)) continue;
+        seen.add(t);
+        out.push(t);
+        if (out.length >= cap) break;
+      }
+      return { engine: eng, strings: out };
+    },
+    translateForGame: (text, from, to, exe, engine) => translateForGame(text, from, to, exe, engine, null),
+    fromOf: (exe) => resolveFromLang(exe),
+    toOf: () => config.get('toLang'),
+    isBusy: (exe) => {
+      try {
+        const k = String(exe || '').toLowerCase().replace(/\//g, '\\');
+        return batch.status().items.some(i => (i.status === 'running' || i.status === 'queued') &&
+          String(i.exe || '').toLowerCase().replace(/\//g, '\\') === k);
+      } catch (e) { return false; }
+    },
+    concurrency: 4
+  });
+
   const server = http.createServer(async (req, res) => {
     try {
       // ВАЖНО: разбор URL — внутри try. У async-обработчика исключение наружу
@@ -1165,6 +1435,8 @@ function createApp(opts) {
         const local = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::(\d+))?$/i.exec(origin);
         // Другой порт на localhost — это другое приложение, а не наш UI.
         const ownOrigin = !!local && Number(local[2] || 80) === req.socket.localPort;
+        // 0.87-фикс: флаг «это наш UI» для hookAuth/hookAuthFor (см. выше).
+        req.__otOwnOrigin = ownOrigin;
         // Мост доступен играм (file://, chrome-extension://, локальный сервер
         // игры), но не сайтам из интернета.
         const remoteSite = !local && /^https?:/i.test(origin);
@@ -2003,6 +2275,10 @@ function createApp(opts) {
         // запуска (только для godot-игр: launchExe не подменён mkxp-z).
         if (launchExe === exe) {
           try { launchArgs += launchLib.godotMainPackArgs(exe); } catch (e) { /* не godot */ }
+          // 0.87-фикс (аудит): шов B (in-place .pck для бинарей без
+          // path overrides) применялся только в resolveLaunchTarget и
+          // installHooksForGame — /api/launch его не звал. Идемпотентен.
+          try { launchLib.godotInplaceSeam(exe); } catch (e) { /* не godot / нет маркера */ }
           // UE: patch-pak overlay — копия ot-tr/ue/patch.pak
           // в Content/Paks как OpenTranslator_1_P.pak (side-effect, аргументы '').
           try { launchArgs += launchLib.uePatchArgs(exe); } catch (e) { /* не UE */ }
@@ -2069,7 +2345,15 @@ function createApp(opts) {
         } : null;
         // История запусков: отметка времени для сортировки «По недавним запускам».
         if (gameRec) { try { library.update(gameRec.id, { lastLaunch: Date.now() }); } catch (e) { /* noop */ } }
-        return sendJson(res, 200, { ok: true, pid: pid, warnings: launchWarnings, il2cpp: il2cppResp });
+        // 0.87: автоперевод всего текста игры в фоне (config.autoTranslateOnLaunch,
+        // по умолчанию включён). Незавершённый прошлый запуск продолжается.
+        let autoTr = null;
+        try {
+          // Только для игр библиотеки (запуск «через приложение»): тестовые
+          // фикстуры и чужие exe без записи в библиотеке не трогаем.
+          if (gameRec && config.get('autoTranslateOnLaunch') !== false) autoTr = autotr.start(exe);
+        } catch (e) { autoTr = { ok: false, error: String(e && e.message || e) }; }
+        return sendJson(res, 200, { ok: true, pid: pid, exe: exe, warnings: launchWarnings, il2cpp: il2cppResp, autotr: autoTr });
       }
       // --- Пакетный перевод: очередь + статус ---
       if (p === '/api/batch/start' && req.method === 'POST') {
@@ -2102,6 +2386,28 @@ function createApp(opts) {
       if (p === '/api/batch/clear' && req.method === 'POST') {
         return sendJson(res, 200, batch.clear());
       }
+      // --- 0.87: автоперевод всего текста при запуске ---
+      // GET /api/autotr/status?gameExe= — прогресс фоновой задачи игры.
+      if (p === '/api/autotr/status' && req.method === 'GET') {
+        const exe = u.searchParams.get('gameExe') || u.searchParams.get('exe') || '';
+        if (!exe) return sendJson(res, 400, { ok: false, error: 'нужен gameExe' });
+        return sendJson(res, 200, autotr.status(exe));
+      }
+      // POST /api/autotr/stop {gameExe} — остановить фоновый автоперевод
+      // (состояние сохраняется: следующий запуск игры продолжит).
+      if (p === '/api/autotr/stop' && req.method === 'POST') {
+        const b = await readBody(req);
+        const exe = b.gameExe || b.exe || '';
+        if (!exe) return sendJson(res, 400, { ok: false, error: 'нужен gameExe' });
+        return sendJson(res, 200, autotr.stop(exe));
+      }
+      // POST /api/autotr/start {gameExe} — запустить/продолжить вручную.
+      if (p === '/api/autotr/start' && req.method === 'POST') {
+        const b = await readBody(req);
+        const exe = b.gameExe || b.exe || '';
+        if (!exe) return sendJson(res, 400, { ok: false, error: 'нужен gameExe' });
+        return sendJson(res, 200, autotr.start(exe));
+      }
       if (p === '/api/session' && req.method === 'GET') return sendJson(res, 200, session.status());
       if (p === '/api/session' && req.method === 'POST') {
         const b = await readBody(req);
@@ -2113,7 +2419,7 @@ function createApp(opts) {
       // См. hooks/overlay/README.md — стратегия выбора вариантов A/B.
       if (p === '/api/overlay/push' && req.method === 'POST') {
         const b = await readBody(req);
-        if (!hookAuth(b.gameExe, req)) return sendJson(res, 403, { ok: false, error: 'нужен токен хука (X-OT-Hook)' });
+        if (!hookAuthFor(b.gameExe, req)) return sendJson(res, 403, { ok: false, error: 'нужен токен хука (X-OT-Hook)' });
         const ok = overlay.push(b.text, b.gameExe);
         return sendJson(res, 200, { ok: ok, count: overlay.count });
       }
@@ -2511,13 +2817,16 @@ function createApp(opts) {
       if (p === '/api/game/translate' && req.method === 'POST') {
         const b = await readBody(req);
         // 0.87/T-05: токен хука (мягкая проверка, см. hookAuth в createApp).
-        if (!hookAuth(b.gameExe || b.exe, req)) return sendJson(res, 403, { ok: false, error: 'нужен токен хука (X-OT-Hook)' });
+        // 0.87: алиас exe учитывается везде (раньше только в hookAuth —
+        // перевод без кэша и без per-game fromLang).
+        const gexe = b.gameExe || b.exe || null;
+        if (!hookAuthFor(gexe, req)) return sendJson(res, 403, { ok: false, error: 'нужен токен хука (X-OT-Hook)' });
         // Перевод «под игру»: per-game override (record.fromLang), иначе
         // настройка. Если override ещё нет — детектим язык по первой строке.
-        let from = b.from || resolveFromLang(b.gameExe || null);
+        let from = b.from || resolveFromLang(gexe);
         const to = b.to || config.get('toLang');
-        if (!b.from && b.gameExe) {
-          const g = library.list().find(x => x.exe === b.gameExe);
+        if (!b.from && gexe) {
+          const g = library.list().find(x => x.exe === gexe);
           if (g && !g.fromLang) {
             const det = langdetect.detectLangFromSample([String(b.text || '')]);
             if (det) {
@@ -2531,7 +2840,7 @@ function createApp(opts) {
         }
         try {
           // refresh: true — минуть кэш (действие translate-retry маппера).
-          const r = await translateForGame(String(b.text || ''), from, to, b.gameExe || null, b.engine || null, { refresh: !!b.refresh });
+          const r = await translateForGame(String(b.text || ''), from, to, gexe, b.engine || null, { refresh: !!b.refresh });
           return sendJson(res, 200, { translated: r.translated, cached: r.cached, engine: r.engine, fallback: !!r.fallback, active: session.active });
         } catch (e) {
           // Движок недоступен — отдаём оригинал, чтобы игра не ломалась.
@@ -2597,7 +2906,7 @@ function createApp(opts) {
       if (p === '/api/hook/hello' && req.method === 'POST') {
         const b = await readBody(req);
         // 0.87/T-05: токен хука (перед записью маркера рядом с игрой).
-        if (!hookAuth(b.exe || b.gameExe, req)) return sendJson(res, 403, { ok: false, error: 'нужен токен хука (X-OT-Hook)' });
+        if (!hookAuthFor(b.exe || b.gameExe, req)) return sendJson(res, 403, { ok: false, error: 'нужен токен хука (X-OT-Hook)' });
         console.log('[hook-hello]', JSON.stringify(b.info || {}));
         if (b.exe) {
           // Реестр для ожидания batch-очереди (шаг «hello»): игра жива.
@@ -2905,6 +3214,12 @@ function createApp(opts) {
           // Атомарно (tmp + rename), как TrsCache: прямой writeFileSync мог
           // оставить полузаписанный data/trs/<hash>.json при сбое/краше.
           writeJsonAtomic(trs.fileFor(exe), JSON.stringify(map, null, 1));
+          // 0.87-фикс (аудит): в буфере могли остаться отложенные items с
+          // прежним dst — их сброс перезаписал бы замену (см. trsBufFlush).
+          const bf = trsBuf.get(exe);
+          if (bf && Array.isArray(bf.items) && bf.items.length) {
+            bf.items = bf.items.filter(it => !(it && it.src && map[it.src] && String(it.dst) !== String(map[it.src].dst)));
+          }
         }
         return sendJson(res, 200, { ok: true, changed: changed });
       }
@@ -3054,7 +3369,7 @@ function createApp(opts) {
       // Пишем data/cheats/<sha1(exe)>.json; хук игры подхватит файл (boot +
       // перепроверка раз в 2 с) и исполнит команды через свой движковый шов.
       if (p === '/api/cheats/apply' && req.method === 'POST') {
-        const b = await readBody(req);
+        const b = await readBody(req, 512 * 1024, { strict: true });
         const exe = b.gameExe || b.exe;
         if (!exe) return sendJson(res, 400, { error: 'нужен gameExe' });
         let doc = null;
@@ -3069,7 +3384,11 @@ function createApp(opts) {
           }
           doc = { preset: pr.id, engine: pr.engine, commands: pr.commands.slice(), t: Date.now() };
         } else if (Array.isArray(b.commands) && b.commands.length) {
-          doc = { preset: '', engine: b.engine || 'custom', commands: b.commands.map(String), t: Date.now() };
+          // 0.87/аудит F-05: лимиты как у пресетов — 200 команд × 2000 симв.
+          if (b.commands.length > 200) return sendJson(res, 400, { error: 'не больше 200 команд' });
+          const cmds = b.commands.map(x => String(x == null ? '' : x));
+          if (cmds.some(c => c.length > 2000)) return sendJson(res, 400, { error: 'команда длиннее 2000 символов' });
+          doc = { preset: '', engine: b.engine || 'custom', commands: cmds, t: Date.now() };
         } else {
           return sendJson(res, 400, { error: 'нужен preset или список commands' });
         }
@@ -3101,7 +3420,7 @@ function createApp(opts) {
       }
       // POST /api/cheat/presets — создать/обновить (id — обновление).
       if (p === '/api/cheat/presets' && req.method === 'POST') {
-        const b = await readBody(req);
+        const b = await readBody(req, 512 * 1024, { strict: true });
         try {
           const preset = cheatPresets.upsert(b);
           return sendJson(res, 200, { ok: true, preset: preset });
@@ -3127,7 +3446,7 @@ function createApp(opts) {
         return sendJson(res, 200, cheatPresets.exportDoc());
       }
       if (p === '/api/cheat/presets/import' && req.method === 'POST') {
-        const b = await readBody(req);
+        const b = await readBody(req, 4 * 1024 * 1024, { strict: true });
         const data = (b.data && typeof b.data === 'object') ? b.data : (b.presets ? { presets: b.presets } : null);
         if (!data) return sendJson(res, 400, { ok: false, error: 'нет presets' });
         const r = cheatPresets.importDoc(data);
@@ -3147,10 +3466,34 @@ function createApp(opts) {
         const gEng = cheatEngineOf(String(exe));
         const compat = cheatPresetsLib.compatEngine(pr.engine, gEng);
         const boundToGame = !pr.gameExe || cheatPresetsLib.normExe(pr.gameExe) === cheatPresetsLib.normExe(exe);
+        // 0.87-фикс (аудит): декларативный пресет (kind:'actions', actions:[{act,args}])
+        // раньше применялся с пустыми commands — действия молча терялись.
+        // Собираем команды из действий через actCode движка (только разрешённые act).
+        let applyCmds = pr.commands.slice();
+        if (!applyCmds.length && Array.isArray(pr.actions) && pr.actions.length) {
+          const cl = cheatLibFor(pr.engine);
+          if (!cl || typeof cl.actCode !== 'function' || !Array.isArray(cl.ACTS)) {
+            return sendJson(res, 400, { ok: false, error: 'декларативные действия не поддерживаются движком ' + pr.engine });
+          }
+          const built = [];
+          for (const a of pr.actions) {
+            const act = String((a && a.act) || '');
+            if (cl.ACTS.indexOf(act) < 0) {
+              return sendJson(res, 400, { ok: false, error: 'действие пресета не поддержано движком: ' + act });
+            }
+            let code = null;
+            try { code = cl.actCode(act, (a && a.args) || {}); } catch (e) { code = null; }
+            if (typeof code !== 'string' || !code.trim()) {
+              return sendJson(res, 400, { ok: false, error: 'не удалось собрать команду для действия: ' + act });
+            }
+            built.push(code);
+          }
+          applyCmds = built;
+        }
         if (b.dryRun === true) {
           return sendJson(res, 200, {
             ok: true, dryRun: true, id: pr.id, name: pr.name, desc: pr.desc || '', engine: pr.engine,
-            category: pr.category || '', commands: pr.commands.slice(), compatible: compat,
+            category: pr.category || '', commands: applyCmds, compatible: compat,
             game: gEng || '', bound: boundToGame, gameExe: pr.gameExe || '',
             enabled: !!pr.enabled, source: pr.source || 'user'
           });
@@ -3162,7 +3505,7 @@ function createApp(opts) {
         if (!boundToGame) {
           return sendJson(res, 400, { ok: false, error: 'пресет привязан к другой игре' });
         }
-        const doc = { preset: 'user:' + pr.id, engine: pr.engine, commands: pr.commands.slice(), t: Date.now() };
+        const doc = { preset: 'user:' + pr.id, engine: pr.engine, commands: applyCmds, t: Date.now() };
         cheats.put(exe, doc);
         return sendJson(res, 200, { ok: true, file: cheats.fileFor(exe), commands: doc.commands });
       }
@@ -3194,28 +3537,87 @@ function createApp(opts) {
       // старого UI. Неподдерживаемое действие НЕ ставится в очередь хука.
       function cheatArgError(act, b) {
         const needId = ['switch.set', 'var.set', 'item.set', 'item.gain', 'actor.set', 'actor.party',
-          'map.tpEvent', 'map.eventStart', 'map.eventSelfSwitch', 'map.eventErase', 'map.eventMove', 'common.run'];
+          'map.tpEvent', 'map.eventStart', 'map.eventSelfSwitch', 'map.eventErase', 'map.eventMove', 'common.run',
+          'skill.learn', 'skill.forget', 'state.add', 'state.remove', 'equip.set', 'actor.recover'];
         if (needId.indexOf(act) >= 0) {
           const n = Math.floor(Number(b.id));
           if (!isFinite(n) || n <= 0) return 'нужен положительный id (получено: ' + String(b.id) + ')';
+        }
+        const posInt = (v) => v !== undefined && v !== null && v !== '' && typeof v !== 'boolean' && Number.isInteger(Number(v)) && Number(v) > 0;
+        const nonNegInt = (v) => v !== undefined && v !== null && v !== '' && typeof v !== 'boolean' && Number.isInteger(Number(v)) && Number(v) >= 0;
+        if (act === 'skill.learn' || act === 'skill.forget') {
+          if (!posInt(b.skillId)) return 'нужен положительный skillId';
+        }
+        if (act === 'state.add' || act === 'state.remove') {
+          if (!posInt(b.stateId)) return 'нужен положительный stateId';
+          if (b.turns !== undefined && b.turns !== null && b.turns !== '' && !(nonNegInt(b.turns))) return 'turns: нужно целое ≥ 0';
+        }
+        if (act === 'equip.set') {
+          if (!nonNegInt(b.slot)) return 'нужен слот экипировки (slot ≥ 0)';
+          if (!nonNegInt(b.equipId)) return 'нужен equipId (0 = снять)';
+          const k = String(b.kind == null ? '' : b.kind).toLowerCase();
+          if (k && k !== 'weapon' && k !== 'armor') return 'kind должен быть weapon, armor или пустым';
         }
         // 0.86: числовой аргумент — не null/''/boolean: Number(null)===0 и
         // Number(true)===1 проходили isFinite и map.tp с x:null уводил игрока
         // в (0,0) вместо invalid_input (найдено живым прогоном 0.86, RGSS).
         const numArg = (v) => v !== undefined && v !== null && v !== '' && typeof v !== 'boolean' && isFinite(Number(v));
+        // 0.87/аудит F-05: полные проверки аргументов (раньше часть значений
+        // молча искажалась: item.gain без n → 0, actor.set level:null → 1,
+        // switch.set v:'false' → true, var.set — объект/строка 50 КБ).
+        if (act === 'switch.set') {
+          const sv = b.v;
+          const okv = (typeof sv === 'boolean') || sv === 0 || sv === 1 || sv === '0' || sv === '1' || sv === 'true' || sv === 'false';
+          if (!okv) return 'переключатель: v должно быть true/false (0/1)';
+        }
+        if (act === 'var.set') {
+          const vv = b.v;
+          if (vv !== undefined && vv !== null && typeof vv === 'object') return 'переменная: значение — только число, строка или true/false';
+          if (typeof vv === 'string' && vv.length > 4000) return 'переменная: строка длиннее 4000 символов';
+        }
         if (act === 'gold.set') {
           if (!numArg(b.v) || Number(b.v) < 0) return 'золото: нужно число ≥ 0';
+          if (Number(b.v) > 1e9) return 'золото: максимум 1000000000';
         }
         if (act === 'item.set') {
           if (!numArg(b.n) || Number(b.n) < 0) return 'количество: нужно число ≥ 0';
+          if (Number(b.n) > 9999) return 'количество: максимум 9999';
+        }
+        if (act === 'item.gain') {
+          if (!numArg(b.n) || Number(b.n) === 0) return 'item.gain: нужно ненулевое число n';
+          if (Math.abs(Number(b.n)) > 9999) return 'item.gain: |n| максимум 9999';
         }
         if (act === 'map.tp') {
           if (!numArg(b.x) || !numArg(b.y)) return 'нужны числовые координаты x и y';
+          if (b.mapId !== undefined && b.mapId !== null && b.mapId !== '') {
+            if (!numArg(b.mapId) || !Number.isInteger(Number(b.mapId)) || Number(b.mapId) < 1 || Number(b.mapId) > 9999) return 'mapId: целое 1..9999';
+          }
+        }
+        if (act === 'map.eventSelfSwitch') {
+          const ch = String(b.ch == null ? '' : b.ch).toUpperCase();
+          if (['A', 'B', 'C', 'D'].indexOf(ch) < 0) return 'канал self-switch: A..D';
+        }
+        if (act === 'actor.set') {
+          const fields = ['name', 'nickname', 'desc', 'profile', 'classId', 'level', 'exp', 'hp', 'mp', 'tp'];
+          const f = String(b.field == null ? '' : b.field);
+          if (fields.indexOf(f) < 0) return 'actor.set: неизвестное поле "' + f + '"';
+          if (f === 'level') {
+            if (!numArg(b.v) || !Number.isInteger(Number(b.v)) || Number(b.v) < 1 || Number(b.v) > 9999) return 'уровень: целое 1..9999';
+          } else if (f === 'exp') {
+            if (!numArg(b.v) || Number(b.v) < 0 || Number(b.v) > 1e12) return 'опыт: число ≥ 0';
+          } else if (f === 'classId') {
+            if (!numArg(b.v) || !Number.isInteger(Number(b.v)) || Number(b.v) < 1 || Number(b.v) > 9999) return 'classId: целое 1..9999';
+          } else if (f === 'hp' || f === 'mp' || f === 'tp') {
+            if (!numArg(b.v) || Number(b.v) < 0 || Number(b.v) > 1e7) return f + ': число ≥ 0';
+          } else {
+            if (b.v === undefined || b.v === null || typeof b.v === 'object') return f + ': нужна строка';
+            if (String(b.v).length > 400) return f + ': строка длиннее 400 символов';
+          }
         }
         return '';
       }
       if (p === '/api/cheat/act' && req.method === 'POST') {
-        const b = await readBody(req);
+        const b = await readBody(req, 256 * 1024, { strict: true });
         const exe = b.gameExe || b.exe || '';
         if (!exe) return sendJson(res, 400, { ok: false, status: 'invalid_input', error: 'нужен gameExe' });
         const act = String(b.act == null ? '' : b.act).trim();
@@ -3268,6 +3670,16 @@ function createApp(opts) {
             ok = false;
             err = actRes;
             status = /not supported/i.test(actRes) ? 'unsupported' : 'execution_error';
+            actRes = null;
+          }
+          // 0.87 (B3 независимых тестов и живого прогона MZ): настоящий MV/MZ-хук
+          // шлёт ok:true, а ошибку действия кладёт в result:{ok:false,error}
+          // (например «changeEquip не применён»). Это ошибка выполнения —
+          // в историю не писать ok:true и не отвечать ok:true.
+          if (ok && actRes && typeof actRes === 'object' && !Array.isArray(actRes) && actRes.ok === false) {
+            ok = false;
+            status = 'execution_error';
+            err = String(actRes.error || actRes.message || 'действие не выполнено игрой');
             actRes = null;
           }
           histAdd(ok, status, actRes, err);
@@ -3412,7 +3824,7 @@ function createApp(opts) {
         return sendJson(res, 200, cheathist.exportSnaps(exe));
       }
       if (p === '/api/cheat/snapshot/import' && req.method === 'POST') {
-        const b = await readBody(req);
+        const b = await readBody(req, 4 * 1024 * 1024, { strict: true });
         const exe = b.gameExe || b.exe || '';
         if (!exe) return sendJson(res, 400, { ok: false, error: 'нужен gameExe' });
         const data = (b.data && typeof b.data === 'object') ? b.data : (Array.isArray(b.snaps) ? { snaps: b.snaps } : null);
@@ -3444,6 +3856,182 @@ function createApp(opts) {
         }
         const diff = cheathistLib.stateDiff(snapA.state, stateB);
         return sendJson(res, 200, { ok: true, a: { id: snapA.id, name: snapA.name }, b: metaB, diff: diff });
+      }
+      // --- 0.87: инспектор игровых объектов (MCenter → «Инспектор») ---
+      // Только чтение и декларативные действия из белого списка движка.
+      // Предпросмотр ничего не исполняет в игре; активация условий и запуск
+      // события — только с confirm:true (снимок + перепроверка результата).
+      if (p.indexOf('/api/inspector/') === 0) {
+        const inspUnavailable = () => sendJson(res, 503, { ok: false, status: 'unsupported', error: 'Инспектор недоступен (нет server/gameinspector)' });
+        if (!inspector) return inspUnavailable();
+        const inspNum = (v) => {
+          if (v === undefined || v === null || v === '' || typeof v === 'boolean') return 0;
+          const n = Number(v);
+          // 0.87: допустимый диапазон id игры — 1..9999 (как у аргументов читов);
+          // больше — не «не найдено», а некорректный ввод.
+          return (Number.isInteger(n) && n > 0 && n <= 9999) ? n : 0;
+        };
+        const inspTarget = (b) => {
+          const t = (b && b.target && typeof b.target === 'object') ? b.target : {};
+          return { type: String(t.type || ''), id: inspNum(t.id), mapId: inspNum(t.mapId), eventId: inspNum(t.eventId), page: inspNum(t.page) };
+        };
+        const inspFail = (e) => {
+          const st = (e && e.code === 'too_large') ? 413 : (e && e.status >= 400 && e.status < 500 ? e.status : 200);
+          return sendJson(res, st, { ok: false, status: (e && e.code) || 'error', error: String(e && e.message || e) });
+        };
+        const inspBody = () => readBody(req, 256 * 1024, { strict: true });
+        const inspExe = (b) => String((b && (b.gameExe || b.exe)) || u.searchParams.get('gameExe') || u.searchParams.get('exe') || '').trim();
+        const inspTypes = ['actor', 'skill', 'state', 'item', 'weapon', 'armor', 'map', 'class', 'common_event', 'switch', 'variable'];
+        // entity/relations/target принимают ещё и событие (id = eventId + mapId).
+        const inspEntityTypes = inspTypes.concat(['event']);
+        try {
+          if (p === '/api/inspector/caps' && req.method === 'GET') {
+            const exe = inspExe(null);
+            if (!exe) return sendJson(res, 400, { ok: false, error: 'нужен gameExe' });
+            return sendJson(res, 200, await inspector.caps(exe));
+          }
+          if (p === '/api/inspector/list' && req.method === 'GET') {
+            const exe = inspExe(null);
+            if (!exe) return sendJson(res, 400, { ok: false, error: 'нужен gameExe' });
+            const type = String(u.searchParams.get('type') || '').trim();
+            if (inspTypes.indexOf(type) < 0) return sendJson(res, 400, { ok: false, status: 'invalid_input', error: 'неизвестный type: ' + type });
+            const limit = Math.min(500, Math.max(1, inspNum(u.searchParams.get('limit')) || 300));
+            return sendJson(res, 200, await inspector.list(exe, type, { q: String(u.searchParams.get('q') || ''), limit: limit }));
+          }
+          if (p === '/api/inspector/entity' && req.method === 'GET') {
+            const exe = inspExe(null);
+            if (!exe) return sendJson(res, 400, { ok: false, error: 'нужен gameExe' });
+            const type = String(u.searchParams.get('type') || '').trim();
+            if (inspEntityTypes.indexOf(type) < 0) return sendJson(res, 400, { ok: false, status: 'invalid_input', error: 'неизвестный type: ' + type });
+            // 0.87 (живой прогон Ren'Py): переменная store адресуется ИМЕНЕМ
+            // ('default_energy_cost'), а не числом — для Ren'Py id-строку
+            // пропускаем дальше (имя проверяет адаптер), у остальных движков id числовой.
+            const idRaw = String(u.searchParams.get('id') === null ? '' : u.searchParams.get('id')).trim();
+            const id = inspNum(idRaw);
+            const mapId = inspNum(u.searchParams.get('mapId'));
+            const eventId = inspNum(u.searchParams.get('eventId'));
+            let renpyVar = false;
+            if (type === 'variable' && !id && idRaw) {
+              try { renpyVar = (cheatEngineOf(exe) === 'renpy'); } catch (e0) { renpyVar = false; }
+            }
+            if (type === 'event') {
+              // 0.87: событие адресуется ТОЛЬКО парой mapId + eventId; без mapId —
+              // некорректный ввод (раньше падало глубже как ok:false с HTTP 200).
+              if (!mapId) return sendJson(res, 400, { ok: false, status: 'invalid_input', error: 'нужен mapId (событие адресуется mapId + eventId)' });
+              if (!eventId && !id) return sendJson(res, 400, { ok: false, status: 'invalid_input', error: 'нужен eventId' });
+            } else if (type === 'map') {
+              if (!id && !mapId) return sendJson(res, 400, { ok: false, status: 'invalid_input', error: 'нужен положительный id карты' });
+            } else if (!id && !renpyVar) {
+              return sendJson(res, 400, { ok: false, status: 'invalid_input', error: 'нужен положительный id' });
+            }
+            return sendJson(res, 200, await inspector.entity(exe, { type: type, id: renpyVar ? idRaw : id, mapId: mapId, eventId: eventId || (type === 'event' ? id : 0) }));
+          }
+          if (p === '/api/inspector/relations' && req.method === 'GET') {
+            const exe = inspExe(null);
+            if (!exe) return sendJson(res, 400, { ok: false, error: 'нужен gameExe' });
+            const type = String(u.searchParams.get('type') || '').trim();
+            const idRaw = String(u.searchParams.get('id') === null ? '' : u.searchParams.get('id')).trim();
+            const id = inspNum(idRaw);
+            const mapId = inspNum(u.searchParams.get('mapId'));
+            const eventId = inspNum(u.searchParams.get('eventId'));
+            if (inspEntityTypes.indexOf(type) < 0) return sendJson(res, 400, { ok: false, status: 'invalid_input', error: 'неизвестный type: ' + type });
+            if (type === 'event' && !mapId) return sendJson(res, 400, { ok: false, status: 'invalid_input', error: 'нужен mapId (событие адресуется mapId + eventId)' });
+            let renpyVar = false;
+            if (type === 'variable' && !id && idRaw) {
+              try { renpyVar = (cheatEngineOf(exe) === 'renpy'); } catch (e0) { renpyVar = false; }
+            }
+            return sendJson(res, 200, await inspector.relations(exe, { type: type, id: renpyVar ? idRaw : id, mapId: mapId, eventId: eventId || (type === 'event' ? id : 0) }));
+          }
+          if (p === '/api/inspector/preview' && req.method === 'GET') {
+            const exe = inspExe(null);
+            if (!exe) return sendJson(res, 400, { ok: false, error: 'нужен gameExe' });
+            const mapId = inspNum(u.searchParams.get('mapId'));
+            const eventId = inspNum(u.searchParams.get('eventId'));
+            if (!mapId) return sendJson(res, 400, { ok: false, status: 'invalid_input', error: 'нужен mapId' });
+            return sendJson(res, 200, await inspector.preview(exe, { mapId: mapId, eventId: eventId }));
+          }
+          if (p === '/api/inspector/check' && req.method === 'POST') {
+            const b = await inspBody();
+            const exe = inspExe(b);
+            if (!exe) return sendJson(res, 400, { ok: false, error: 'нужен gameExe' });
+            const target = inspTarget(b);
+            if (!target.type || inspEntityTypes.indexOf(target.type) < 0) return sendJson(res, 400, { ok: false, status: 'invalid_input', error: 'нужен корректный target.type' });
+            const conds = Array.isArray(b.conditions) ? b.conditions.slice(0, 50) : undefined;
+            return sendJson(res, 200, await inspector.check(exe, { target: target, conditions: conds }));
+          }
+          if (p === '/api/inspector/activate' && req.method === 'POST') {
+            const b = await inspBody();
+            const exe = inspExe(b);
+            if (!exe) return sendJson(res, 400, { ok: false, error: 'нужен gameExe' });
+            const target = inspTarget(b);
+            if (!target.type || inspEntityTypes.indexOf(target.type) < 0) return sendJson(res, 400, { ok: false, status: 'invalid_input', error: 'нужен корректный target.type' });
+            const ids = Array.isArray(b.conditionIds) ? b.conditionIds.map(x => String(x).slice(0, 64)).filter(Boolean).slice(0, 50) : [];
+            if (!ids.length) return sendJson(res, 400, { ok: false, status: 'invalid_input', error: 'нужен conditionIds (непустой список)' });
+            if (b.confirm !== true) {
+              // План без изменений: что именно будет изменено (from → to).
+              return sendJson(res, 200, await inspector.activatePlan(exe, { target: target, conditionIds: ids }));
+            }
+            // 0.87/аудит F-11: снимок перед активацией — всегда (клиент не отключает).
+            return sendJson(res, 200, await inspector.activate(exe, { target: target, conditionIds: ids, snapshot: true }));
+          }
+          if (p === '/api/inspector/run-event' && req.method === 'POST') {
+            const b = await inspBody();
+            const exe = inspExe(b);
+            if (!exe) return sendJson(res, 400, { ok: false, error: 'нужен gameExe' });
+            const mapId = inspNum(b.mapId);
+            const eventId = inspNum(b.eventId);
+            if (!mapId || !eventId) return sendJson(res, 400, { ok: false, status: 'invalid_input', error: 'нужны mapId и eventId' });
+            if (b.confirm !== true) {
+              return sendJson(res, 200, {
+                ok: false, status: 'confirm_required', dryRun: true,
+                plan: [{ act: 'map.eventStart', args: { id: eventId }, label: 'Запустить событие ' + eventId + ' на карте ' + mapId }],
+                note: 'Реальный запуск события в игре — только с подтверждением (confirm:true).'
+              });
+            }
+            return sendJson(res, 200, await inspector.runEvent(exe, { mapId: mapId, eventId: eventId, snapshot: true }));
+          }
+          if (p === '/api/inspector/preset' && req.method === 'POST') {
+            const b = await inspBody();
+            const exe = inspExe(b);
+            if (!exe) return sendJson(res, 400, { ok: false, error: 'нужен gameExe' });
+            const target = inspTarget(b);
+            if (!target.type || inspEntityTypes.indexOf(target.type) < 0) return sendJson(res, 400, { ok: false, status: 'invalid_input', error: 'нужен корректный target.type' });
+            const name = String(b.name == null ? '' : b.name).trim();
+            if (!name) return sendJson(res, 400, { ok: false, status: 'invalid_input', error: 'нужен name' });
+            if (name.length > 80) return sendJson(res, 400, { ok: false, status: 'invalid_input', error: 'name длиннее 80 символов' });
+            const ids = Array.isArray(b.conditionIds) ? b.conditionIds.map(x => String(x).slice(0, 64)).filter(Boolean).slice(0, 50) : [];
+            if (!ids.length) return sendJson(res, 400, { ok: false, status: 'invalid_input', error: 'нужен conditionIds' });
+            return sendJson(res, 200, await inspector.savePreset(exe, {
+              name: name, desc: String(b.desc == null ? '' : b.desc), target: target,
+              conditionIds: ids, gameBind: b.gameBind === true
+            }));
+          }
+          // GET /api/inspector/asset?gameExe=&file=img/... — картинка из папки
+          // игры (иконки/спрайты) для карточки инспектора. Песочница — та же,
+          // что у ФМ (игра из библиотеки, путь внутри её папки), MIME — только
+          // по magic bytes (никакого svg/html), размер ≤ 8 МБ.
+          if (p === '/api/inspector/asset' && req.method === 'GET') {
+            const exe = inspExe(null);
+            const file = String(u.searchParams.get('file') || '');
+            if (!exe || !file) return sendJson(res, 400, { ok: false, error: 'нужен gameExe и file' });
+            if (!/\.(png|jpe?g|webp|gif)$/i.test(file)) return sendJson(res, 400, { ok: false, status: 'invalid_input', error: 'только изображения png/jpg/webp/gif' });
+            try {
+              const f0 = fm.resolveFile({ gameExe: exe }, file);
+              if (f0.size > 8 * 1024 * 1024) return sendJson(res, 413, { ok: false, error: 'файл больше 8 МБ' });
+              const buf = fs.readFileSync(f0.abs);
+              const mime = coversLib.sniffMime ? coversLib.sniffMime(buf) : null;
+              if (!mime) return sendJson(res, 404, { ok: false, error: 'не изображение' });
+              res.writeHead(200, {
+                'Content-Type': mime,
+                'Content-Length': buf.length,
+                'X-Content-Type-Options': 'nosniff',
+                'Cache-Control': 'private, max-age=300'
+              });
+              return res.end(buf);
+            } catch (e) { return fmFail(res, e); }
+          }
+          return sendJson(res, 404, { ok: false, error: 'неизвестный маршрут инспектора: ' + p });
+        } catch (e) { return inspFail(e); }
       }
       // --- : локализация названий переменных (язык интерфейса) ---
       // Оригинальные имена/ID/значения не меняются: здесь только подписи
@@ -3508,6 +4096,9 @@ function createApp(opts) {
         if (!orig) return sendJson(res, 400, { ok: false, error: 'нужен orig' });
         try {
           const r = varloc.setUser(exe, lang, orig, b.label, b.desc);
+          // 0.87/F-07: отказ setUser (лимит длины/записей, недопустимый ключ) —
+          // честный ok:false, а не ok:true с пустой записью.
+          if (r && r.ok === false) return sendJson(res, 200, { ok: false, error: r.error || 'не удалось сохранить' });
           return sendJson(res, 200, { ok: true, lang: lang, orig: orig, entry: r.entry || null, removed: !!r.removed, entries: varloc.getMap(exe, lang) });
         } catch (e) { return sendJson(res, 200, { ok: false, error: String(e && e.message || e) }); }
       }
@@ -3528,7 +4119,7 @@ function createApp(opts) {
         return sendJson(res, 200, varloc.exportDoc(exe, lang));
       }
       if (p === '/api/varloc/import' && req.method === 'POST') {
-        const b = await readBody(req);
+        const b = await readBody(req, 4 * 1024 * 1024, { strict: true });
         const exe = String(b.gameExe || b.exe || '');
         let lang = String(b.lang || config.get('uiLang') || 'ru');
         if (varlocLib.UI_LANGS.indexOf(lang) < 0) lang = 'ru';
@@ -3548,7 +4139,7 @@ function createApp(opts) {
       }
       // Поставить JS-команду в очередь живой игры: {gameExe, code} -> {id}.
       if (p === '/api/mv/eval' && req.method === 'POST') {
-        const b = await readBody(req);
+        const b = await readBody(req, 512 * 1024, { strict: true });
         try {
           const entry = mveval.enqueue(b.gameExe || b.exe, b.code);
           return sendJson(res, 200, { ok: true, id: entry.id });
@@ -3567,7 +4158,9 @@ function createApp(opts) {
         const b = await readBody(req);
         if (!b || !b.id) return sendJson(res, 400, { error: 'нужен id' });
         // 0.87/T-05: токен хука (payload.gameExe шлёт хук).
-        if (!hookAuth(b.gameExe || b.exe, req)) return sendJson(res, 403, { ok: false, error: 'нужен токен хука (X-OT-Hook)' });
+        let hExe = b.gameExe || b.exe || '';
+        if (!hExe) { try { const s0 = mveval.sent.get(String(b.id)); hExe = (s0 && s0.gameExe) || ''; } catch (e0) { hExe = ''; } }
+        if (!hookAuthFor(hExe, req)) return sendJson(res, 403, { ok: false, error: 'нужен токен хука (X-OT-Hook)' });
         try {
           const rec = mveval.setResult(b);
           return sendJson(res, 200, { ok: true, stored: rec.id });
@@ -3799,7 +4392,7 @@ function createApp(opts) {
         const b = await readBody(req);
         const exe = String(b.gameExe || b.exe || '');
         if (!exe) return sendJson(res, 400, { error: 'нужен gameExe' });
-        if (!hookAuth(exe, req)) return sendJson(res, 403, { ok: false, error: 'нужен токен хука (X-OT-Hook)' });
+        if (!hookAuthFor(exe, req)) return sendJson(res, 403, { ok: false, error: 'нужен токен хука (X-OT-Hook)' });
         const r = renpyVars.snapshot(exe, b.vars);
         return sendJson(res, 200, { ok: true, count: r.count, total: r.total });
       }
@@ -3818,7 +4411,12 @@ function createApp(opts) {
       // POST /api/renpy/commands/result {id, ok, value?, error?} — ответ хука.
       if (p === '/api/renpy/commands/result' && req.method === 'POST') {
         const b = await readBody(req);
-        if (!hookAuth(b.gameExe || b.exe, req)) return sendJson(res, 403, { ok: false, error: 'нужен токен хука (X-OT-Hook)' });
+        // 0.87-фикс: хук Ren'Py по контракту шлёт результат БЕЗ gameExe
+        // ({id, ok, value, error}) — игру берём из выданной команды (byId),
+        // иначе после верификации токена любой ответ получал 403 и команды
+        // переотдавались каждые 10 с (set/inc/dec исполнялись повторно).
+        const resExe = String(b.gameExe || b.exe || '') || ((typeof renpyVars.exeForId === 'function') ? renpyVars.exeForId(b.id) : '');
+        if (!hookAuthFor(resExe, req)) return sendJson(res, 403, { ok: false, error: 'нужен токен хука (X-OT-Hook)' });
         const r = renpyVars.result(b);
         if (!r.found) return sendJson(res, 404, { error: r.error });
         return sendJson(res, 200, { ok: true, id: r.id, snapshotUpdated: r.snapshotUpdated, result: r.result });
@@ -3990,7 +4588,8 @@ function createApp(opts) {
           try { res.end(); } catch (e2) { /* сокет уже закрыт */ }
           return;
         }
-        return sendJson(res, 500, { error: String(e && e.message || e) });
+        const st413 = (e && (e.code === 'too_large' || e.status === 413)) ? 413 : 500;
+        return sendJson(res, st413, { error: String(e && e.message || e) });
       } catch (e2) {
         try { res.destroy(); } catch (e3) { /* noop */ }
       }
@@ -4006,7 +4605,7 @@ function createApp(opts) {
     uiCancelGone();
   });
 
-  return { server, config, library, session, trs, translateForGame, batch, overlay, mapper, cheats, mveval, glossary, renpyVars, collections, fm, ensureGameLang, resolveFromLang, hookTokenFor };
+  return { server, config, library, session, trs, translateForGame, batch, overlay, mapper, cheats, mveval, glossary, renpyVars, collections, fm, inspector, autotr, ensureGameLang, resolveFromLang, hookTokenFor };
 }
 
 function openBrowser(url, mode) {
@@ -4234,6 +4833,8 @@ function main() {
       // => --main-pack в аргументах запуска (StartWithTool.bat ходит сюда).
       if (launchExe === args.launch) {
         try { launchArgs += launchLib.godotMainPackArgs(args.launch); } catch (e) { /* не godot */ }
+        // 0.87-фикс (аудит): Godot шов B (in-place .pck) и в CLI-запуске.
+        try { launchLib.godotInplaceSeam(args.launch); } catch (e) { /* не godot / нет маркера */ }
         // UE: patch-pak overlay — копия ot-tr/ue/patch.pak
         // в Content/Paks как OpenTranslator_1_P.pak (StartWithTool.bat ходит сюда).
         try { launchArgs += launchLib.uePatchArgs(args.launch); } catch (e) { /* не UE */ }
@@ -4250,6 +4851,8 @@ function main() {
           OT_CHEAT_FILE: app.cheats.fileFor(args.launch)
         }, bgLib.backgroundEnv(app.config, ROOT, port), localeEnv));
       console.log('Игра запущена, pid=' + pid);
+      // 0.87: автоперевод всего текста при запуске (в т.ч. через StartWithTool.bat).
+      try { if (app.config.get('autoTranslateOnLaunch') !== false) app.autotr.start(args.launch); } catch (e) { /* noop */ }
       // История запусков (сортировка «По недавним запускам»): в /api/launch
       // lastLaunch пишется, а тут (StartWithTool.bat → --launch) его не было,
       // и запуски через bat в истории не отмечались.

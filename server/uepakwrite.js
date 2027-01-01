@@ -112,7 +112,16 @@ function encodedRecord(o) {
   parts.push(u32(o.offset));
   parts.push(u32(o.usize));
   if (o.slot !== null && o.slot !== undefined) parts.push(u32(o.compSize));
-  // одиночный нешифрованный блок — размеры не пишутся (UE синтезирует)
+  // 0.87-фикс (аудит): после compSize идут размеры блоков (u32 каждый) —
+  // ровно как их читает decodeEncodedRecord (server/ue.js): для одиночного
+  // нешифрованного блока размеры НЕ пишутся (UE синтезирует), для остальных
+  // blockCount>0 — пишутся. Раньше не писалось ничего: запись > 64 КБ (несколько
+  // zlib-блоков) читалась со сдвигом и ломала индекс/данные.
+  const bc = o.blockCount || 0;
+  if (bc > 0 && !(bc === 1 && !o.encrypted)) {
+    const sizes = o.blockSizes || [];
+    for (let i = 0; i < bc; i++) parts.push(u32(sizes[i] || 0));
+  }
   return Buffer.concat(parts);
 }
 
@@ -183,7 +192,8 @@ function packPak(opts) {
         ? encodedRecord({ offset: recOffset, compSize: 0, usize: e.data.length, slot: null, blockCount: 0, blockSize: 0 })
         : encodedRecord({
             offset: recOffset, compSize, usize: e.data.length, slot,
-            blockCount: blocks ? blocks.length : 0, blockSize
+            blockCount: blocks ? blocks.length : 0, blockSize,
+            blockSizes: blocks ? blocks.map(bl => bl.end - bl.start) : []
           }),
       hash
     });

@@ -1,15 +1,15 @@
 'use strict';
 // ============================================================
-// Согласованность версии релиза 0.86 во всех файлах:
-//   - package.json — 0.86;
-//   - README.md (English default) / README.ru.md — версия 0.86,
+// Согласованность версии релиза 0.87 во всех файлах:
+//   - package.json — 0.87;
+//   - README.md (English default) / README.ru.md — версия 0.87,
 //     взаимные ссылки и ссылки на свои changelog;
-//   - CHANGELOG.md — английский по умолчанию, разделы 0.86 и 0.85,
-//     ссылка на CHANGELOG.ru.md; CHANGELOG.ru.md — русские разделы 0.86/0.85;
+//   - CHANGELOG.md — английский по умолчанию, разделы 0.87/0.86/0.85,
+//     ссылка на CHANGELOG.ru.md; CHANGELOG.ru.md — русские разделы 0.87/0.86/0.85;
 //   - версии Unity-хуков (BepInPlugin / MelonInfo) — 0.85: исходники хуков
-//     в релизе 0.86 не менялись (DLL пересобираются отдельно), поэтому
+//     в релизе 0.87 не менялись (DLL пересобираются отдельно), поэтому
 //     версия сборки хуков остаётся 0.85 и одинакова в обоих хуках;
-//   - документы аудита 0.85/0.86 и отчёты 0.86 на месте.
+//   - документы аудита 0.85–0.87 и отчёты 0.86/0.87 на месте.
 // ============================================================
 const assert = require('assert');
 const fs = require('fs');
@@ -20,25 +20,32 @@ function read(f) { return fs.readFileSync(path.join(ROOT, f), 'utf8'); }
 
 // 1. package.json.
 const pkg = JSON.parse(read('package.json'));
-assert.strictEqual(pkg.version, '0.86', 'package.json: version должен быть 0.86');
+assert.strictEqual(pkg.version, '0.87', 'package.json: version должен быть 0.87');
 
 // 2. README (English default + Russian version).
 const readme = read('README.md');
-assert.ok(readme.includes('Version **0.86**'), 'README.md: нет «Version **0.86**»');
-assert.ok(!readme.includes('Version **0.85**'), 'README.md: осталась старая версия 0.85');
+assert.ok(readme.includes('Version **0.87**'), 'README.md: нет «Version **0.87**»');
+assert.ok(!readme.includes('Version **0.86**'), 'README.md: осталась старая версия 0.86');
 assert.ok(readme.includes('[Русская версия](README.ru.md)'), 'README.md: нет ссылки на README.ru.md');
 assert.ok(readme.includes('[CHANGELOG.md](CHANGELOG.md)'), 'README.md: нет ссылки на CHANGELOG.md');
 const readmeRu = read('README.ru.md');
-assert.ok(readmeRu.includes('Версия **0.86**'), 'README.ru.md: нет «Версия **0.86**»');
+assert.ok(readmeRu.includes('Версия **0.87**'), 'README.ru.md: нет «Версия **0.87**»');
+assert.ok(!readmeRu.includes('Версия **0.86**'), 'README.ru.md: осталась старая версия 0.86');
 assert.ok(readmeRu.includes('[English version](README.md)'), 'README.ru.md: нет ссылки на README.md');
 assert.ok(readmeRu.includes('[CHANGELOG.ru.md](CHANGELOG.ru.md)'), 'README.ru.md: нет ссылки на CHANGELOG.ru.md');
 
 // 3. CHANGELOG.md — английский дефолт; CHANGELOG.ru.md — русский.
 const clEn = read('CHANGELOG.md');
+assert.ok(/^## 0\.87\s*$/m.test(clEn), 'CHANGELOG.md: нет раздела ## 0.87');
 assert.ok(/^## 0\.86\s*$/m.test(clEn), 'CHANGELOG.md: нет раздела ## 0.86');
 assert.ok(/^## 0\.85\s*$/m.test(clEn), 'CHANGELOG.md: нет раздела ## 0.85');
 assert.ok(/^## 0\.2\.0\s*$/m.test(clEn), 'CHANGELOG.md: нет раздела ## 0.2.0');
 assert.ok(clEn.includes('[Русская версия](CHANGELOG.ru.md)'), 'CHANGELOG.md: нет ссылки на CHANGELOG.ru.md');
+const en87 = clEn.split(/^## 0\.87\s*$/m)[1].split(/^## 0\.86\s*$/m)[0];
+assert.ok(!/[А-Яа-яЁё]/.test(en87), 'CHANGELOG.md: раздел 0.87 должен быть на английском');
+assert.ok(/inspector/i.test(en87), 'CHANGELOG.md: раздел 0.87 не описывает инспектор объектов');
+assert.ok(/X-OT-Hook/.test(en87), 'CHANGELOG.md: раздел 0.87 не описывает токен моста');
+assert.ok(/autotr|automatic background translation/i.test(en87), 'CHANGELOG.md: раздел 0.87 не описывает автоперевод');
 const en86 = clEn.split(/^## 0\.86\s*$/m)[1].split(/^## 0\.85\s*$/m)[0];
 assert.ok(!/[А-Яа-яЁё]/.test(en86), 'CHANGELOG.md: раздел 0.86 должен быть на английском');
 assert.ok(/Snapshot restore/i.test(en86), 'CHANGELOG.md: раздел 0.86 не описывает восстановление снимков');
@@ -48,9 +55,14 @@ assert.ok(!/[А-Яа-яЁё]/.test(en85), 'CHANGELOG.md: раздел 0.85 до�
 assert.ok(/Variable name localization/i.test(en85), 'CHANGELOG.md: раздел 0.85 не описывает локализацию имён');
 assert.ok(/Snapshot vs current game state diff/i.test(en85), 'CHANGELOG.md: раздел 0.85 не описывает diff снимков');
 const clRu = read('CHANGELOG.ru.md');
+assert.ok(/^## 0\.87\s*$/m.test(clRu), 'CHANGELOG.ru.md: нет раздела ## 0.87');
 assert.ok(/^## 0\.86\s*$/m.test(clRu), 'CHANGELOG.ru.md: нет раздела ## 0.86');
 assert.ok(/^## 0\.85\s*$/m.test(clRu), 'CHANGELOG.ru.md: нет раздела ## 0.85');
 assert.ok(clRu.includes('[English version](CHANGELOG.md)'), 'CHANGELOG.ru.md: нет ссылки на CHANGELOG.md');
+const ru87 = clRu.split(/^## 0\.87\s*$/m)[1].split(/^## 0\.86\s*$/m)[0];
+assert.ok(/[А-Яа-яЁё]/.test(ru87), 'CHANGELOG.ru.md: раздел 0.87 должен быть на русском');
+assert.ok(/Инспектор/.test(ru87), 'CHANGELOG.ru.md: раздел 0.87 не описывает инспектор объектов');
+assert.ok(/X-OT-Hook/.test(ru87), 'CHANGELOG.ru.md: раздел 0.87 не описывает токен моста');
 const ru86 = clRu.split(/^## 0\.86\s*$/m)[1].split(/^## 0\.85\s*$/m)[0];
 assert.ok(/[А-Яа-яЁё]/.test(ru86), 'CHANGELOG.ru.md: раздел 0.86 должен быть на русском');
 assert.ok(/Восстановление снимка/.test(ru86), 'CHANGELOG.ru.md: раздел 0.86 не описывает восстановление снимков');
@@ -66,7 +78,9 @@ assert.ok(read('hooks/unity/il2cpp/OtHook.cs').includes('"OpenTranslator Hook", 
 // 5. Документы аудита и отчётов на месте.
 for (const f of ['docs/AUDIT-085.md', 'docs/CHEATS-085.md', 'docs/REPORT-085.md', 'docs/ARCHITECTURE.md', 'docs/RUNTIME.md',
   'docs/AUDIT-086.md', 'docs/REPORT-086.md', 'docs/TEST-REPORT-086.md',
-  'docs/SECURITY-REPORT-086.md', 'docs/COMPATIBILITY-086.md', 'docs/TODO-087.md']) {
+  'docs/SECURITY-REPORT-086.md', 'docs/COMPATIBILITY-086.md', 'docs/TODO-087.md',
+  'docs/AUDIT-087.md', 'docs/REPORT-087.md', 'docs/TEST-REPORT-087.md',
+  'docs/SECURITY-REPORT-087.md', 'docs/COMPATIBILITY-087.md', 'docs/TODO-088.md']) {
   assert.ok(fs.existsSync(path.join(ROOT, f)), 'нет файла ' + f);
 }
 

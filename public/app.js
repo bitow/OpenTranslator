@@ -232,6 +232,47 @@ function esc(s) {
   ));
 }
 
+// ---------- 0.87: автоперевод всего текста при запуске игры ----------
+// Сервер после /api/launch запускает фоновую задачу (server/autotr.js) и
+// возвращает r.autotr; здесь — строка статуса в шапке и опрос прогресса.
+// Незавершённый перевод сервер продолжает при следующем запуске игры.
+let autoTrTimer = null;
+async function autoTrPoll(exe) {
+  const el = $('#autoTrState');
+  try {
+    const s = await api('/api/autotr/status?gameExe=' + encodeURIComponent(exe));
+    if (!el) return !!(s && s.active);
+    if (!s || !s.exists) { el.textContent = tr('нет задачи'); return false; }
+    if (s.completed) { el.textContent = tr('готово') + ' · ' + s.total + ' ' + tr('строк'); return false; }
+    if (s.active) { el.textContent = (s.percent || 0) + '% (' + s.done + '/' + s.total + ')'; return true; }
+    el.textContent = tr('приостановлено') + ' · ' + s.done + '/' + s.total + ' (' + tr('продолжится при запуске') + ')';
+    return false;
+  } catch (e) { return false; }
+}
+function showAutoTr(exe, info) {
+  const el = $('#autoTrState');
+  if (el) {
+    if (info && info.complete) el.textContent = tr('готово') + ' · ' + (info.total || 0) + ' ' + tr('строк');
+    else if (info && info.skipped) el.textContent = tr('недоступно') + ' (' + info.skipped + ')';
+    else el.textContent = '…';
+  }
+  if (info && info.ok === false) {
+    toast(tr('Автоперевод не запущен') + ': ' + String(info.error || ''), 'bad');
+    return;
+  }
+  if (info && info.started) {
+    toast(tr('Автоперевод всего текста запущен') + (info.resumed ? ' (' + tr('продолжение') + ')' : '') + ': ' + info.total + ' ' + tr('строк'), '');
+  }
+  if (autoTrTimer) { clearInterval(autoTrTimer); autoTrTimer = null; }
+  if (exe && info && !info.skipped && !info.complete) {
+    autoTrTimer = setInterval(async () => {
+      const more = await autoTrPoll(exe);
+      if (!more && autoTrTimer) { clearInterval(autoTrTimer); autoTrTimer = null; }
+    }, 4000);
+    autoTrPoll(exe);
+  }
+}
+
 // ---------- вкладки ----------
 $$('.tab-btn').forEach(btn => {
   btn.addEventListener('click', () => {
@@ -699,6 +740,7 @@ function fillSettings() {
   $('#setPort').value = CFG.port;
   $('#setAutoBrowser').checked = CFG.autoOpenBrowser !== false;
   { const cd = $('#setConfirmDelete'); if (cd) cd.checked = CFG.confirmDelete !== false; }
+  { const at = $('#setAutoTrOnLaunch'); if (at) at.checked = CFG.autoTranslateOnLaunch !== false; }
   const zr = $('#setUiZoom');
   if (zr) zr.value = String(uiZoom);
   const zv = $('#setUiZoomVal');
@@ -721,6 +763,7 @@ $('#btnSave').addEventListener('click', async () => {
     fallbackEngine: $('#setFallbackEngine') ? $('#setFallbackEngine').value : '',
     autoOpenBrowser: $('#setAutoBrowser').checked,
     confirmDelete: $('#setConfirmDelete') ? $('#setConfirmDelete').checked : true,
+    autoTranslateOnLaunch: $('#setAutoTrOnLaunch') ? $('#setAutoTrOnLaunch').checked : true,
     port: parseInt($('#setPort').value, 10) || CFG.port,
     libraryRoots: ($('#setLibraryRoots').value || '').split(/\r?\n/).map(x => x.trim()).filter(Boolean),
     uiZoom: uiZoom,
@@ -1021,6 +1064,10 @@ async function libClick(ev) {
       if (r && Array.isArray(r.warnings)) {
         for (const w of r.warnings) toast(w, 'bad');
       }
+      // 0.87: автоперевод всего текста игры в фоне (см. server/autotr.js).
+      // Экзешник — из ответа (r.exe): lb.dataset.launch — это id записи
+      // библиотеки, а /api/autotr/status ищет задачу по exe (0.87-фикс).
+      if (r && r.autotr) showAutoTr(r.exe || lb.dataset.launch, r.autotr);
     } catch (e) { lb.textContent = 'ошибка'; }
     return;
   }
@@ -4752,7 +4799,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
   if (!body || !tabsEl) return;
 
   const CC_TABS = [
-    ['mcenter', 'MCenter'], ['items', 'Предметы'], ['weapons', 'Оружие'], ['armors', 'Броня'],
+    ['mcenter', 'MCenter'], ['inspect', 'Инспектор'], ['items', 'Предметы'], ['weapons', 'Оружие'], ['armors', 'Броня'],
     ['switches', 'Переключатели'], ['variables', 'Переменные'], ['actors', 'Персонажи'],
     ['map', 'Карта'], ['common', 'Общие события'], ['dataedit', 'DataEdit'], ['mapex', 'MapEx'],
     ['scanner', 'Data Lock'], ['loc', 'Локализация'], ['history', 'История'], ['presets', 'Пресеты']
@@ -4775,6 +4822,11 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     snap: null, snapStr: '', stateErr: '', stateAgain: false,
     tab: 'mcenter',
     q: {},
+    // 0.87: вкладка «Переменные» — фильтр по типу значения, выбор строк
+    // (Set id) для пакетного редактирования и значения полей пакетной панели.
+    varType: 'all',
+    varSel: new Set(),
+    varBatch: { val: '', delta: '1' },
     sel: { item: null, actor: null, event: null, map: null },
     zoom: 16, follow: true,
     doc: { which: 'system', text: '', search: '' },
@@ -4891,6 +4943,125 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
   function ccFavOnlyBox() {
     return '<label class="inline" title="' + esc(tr('Только избранное')) + '"><input type="checkbox" data-cc="fav-only"' + (S.favOnly ? ' checked' : '') + '> ★</label>';
   }
+  // --- 0.87: переменные — фильтр по типу значения и пакетное редактирование ---
+  // Тип значения: строка → str, null/undefined → empty, иначе число (num).
+  function ccVarTypeName(v) {
+    const val = v ? v.v : undefined;
+    if (typeof val === 'string') return 'str';
+    if (val === null || val === undefined) return 'empty';
+    return 'num';
+  }
+  function ccVarTypeOk(v) {
+    const t = String(S.varType || 'all');
+    if (!t || t === 'all') return true;
+    return ccVarTypeName(v) === t;
+  }
+  function ccVarVisible() {
+    const arr = (S.snap && S.snap.variables) || [];
+    const q = S.q.variables || '';
+    return ccFavFilter('var', ccFilterArr(arr, q)).filter(ccVarTypeOk);
+  }
+  function ccVarSelCount() {
+    const n = S.varSel ? S.varSel.size : 0;
+    const el = $('#ccVarSelCount');
+    if (el) el.textContent = tr('Выбрано') + ': ' + n;
+    const b1 = $('#ccVarBatchSet'); if (b1) b1.disabled = n === 0;
+    const b2 = $('#ccVarBatchGain'); if (b2) b2.disabled = n === 0;
+  }
+  function ccVarSelAll() {
+    if (!S.varSel) S.varSel = new Set();
+    // 0.87-фикс (аудит): выбирались ВСЕ видимые, включая строки за пределами
+    // CC_MAX_ROWS, которых пользователь не видит, — теперь только показанные.
+    for (const v of ccVarVisible().slice(0, CC_MAX_ROWS)) S.varSel.add(String(v.id));
+    ccRenderBody(true);
+  }
+  // Пачки по 4 действия: не лавина запросов к /api/cheat/act.
+  async function ccBatchRun(items, fn) {
+    const out = [];
+    for (let i = 0; i < items.length; i += 4) {
+      const chunk = items.slice(i, i + 4);
+      const rs = await Promise.all(chunk.map(x => fn(x)));
+      for (const r of rs) out.push(r);
+    }
+    return out;
+  }
+  // Перейти на вкладку «Инспектор» и открыть карточку сущности.
+  function ccOpenInspect(type, id) {
+    if (!window.OTInspector || typeof window.OTInspector.select !== 'function') {
+      toast('Модуль инспектора не загружен (public/inspector.js).', 'bad');
+      return;
+    }
+    S.tab = 'inspect';
+    S.pending = false;
+    ccRenderTabs();
+    ccRenderBody(true);
+    try { window.OTInspector.select(type, Number(id)); }
+    catch (e) { toast(String(e && e.message || e), 'bad'); }
+  }
+  // Пакетное изменение выбранных переменных: mode 'set' | 'gain'.
+  async function ccVarBatchApply(mode) {
+    if (!S.exe || !S.snap) return;
+    const selIds = S.varSel || new Set();
+    const arr = (S.snap.variables || []);
+    const targets = arr.filter(v => selIds.has(String(v.id)));
+    if (!targets.length) { toast('Выберите переменные.', 'bad'); return; }
+    const valInp = $('#ccVarBatchVal');
+    const deltaInp = $('#ccVarBatchDelta');
+    const rawVal = valInp ? String(valInp.value == null ? '' : valInp.value) : String(S.varBatch.val || '');
+    const rawDelta = deltaInp ? String(deltaInp.value == null ? '' : deltaInp.value) : String(S.varBatch.delta || '');
+    let delta = NaN, valueNum = NaN;
+    if (mode === 'gain') {
+      delta = ccNum(rawDelta);
+      if (isNaN(delta)) { toast('Введите число', 'bad'); return; }
+    } else {
+      if (!rawVal.trim()) { toast('Введите значение.', 'bad'); return; }
+      valueNum = ccNum(rawVal);
+    }
+    const plan = [];
+    let skipped = 0, invalid = 0;
+    for (const v of targets) {
+      if (mode === 'gain') {
+        // Строковые переменные «Прибавить» не умеет (только числа).
+        if (typeof v.v === 'string') { skipped++; continue; }
+        const cur = (typeof v.v === 'number' && isFinite(v.v)) ? v.v : 0;
+        plan.push({ v: v, nv: cur + delta });
+      } else if (typeof v.v === 'string') {
+        plan.push({ v: v, nv: String(rawVal) });
+      } else {
+        if (isNaN(valueNum)) { invalid++; continue; }
+        plan.push({ v: v, nv: valueNum });
+      }
+    }
+    if (!plan.length) {
+      if (mode === 'gain' && skipped) toast('Нет числовых переменных.', 'bad');
+      else toast('Переменная: введите число.', 'bad');
+      return;
+    }
+    if (plan.length > 1) {
+      const q = (mode === 'gain' ? tr('Прибавить к выбранным переменным?') : tr('Установить значение выбранным переменным?')) +
+        ' (' + plan.length + ')';
+      let ok = false;
+      try {
+        ok = (typeof otConfirm === 'function')
+          ? await otConfirm(q, tr('Продолжить'), tr('Подтверждение'))
+          : window.confirm(q);
+      } catch (e) { ok = false; }
+      if (!ok) return;
+    }
+    // «Прибавить»: отдельного act var.gain у сервера нет — как и кнопки
+    // ±1/±10, считаем новое значение и шлём штатный var.set.
+    const results = await ccBatchRun(plan, (p) => ccAct('var.set', { id: Number(p.v.id), v: p.nv }, { silent: true }));
+    let applied = 0, failed = invalid;
+    for (const r of results) { if (r && r.ok) applied++; else failed++; }
+    S.hist.loaded = false;
+    await ccLoadState();
+    ccRenderBody(true);
+    let msg = tr('Применено') + ': ' + applied + ' / ' + plan.length;
+    if (failed) msg += ' · ' + tr('ошибок') + ': ' + failed;
+    if (skipped) msg += ' · ' + tr('пропущено') + ': ' + skipped;
+    toast(msg, applied && !failed ? 'ok' : (applied ? '' : 'bad'));
+    ccVarSelCount();
+  }
   function ccSec(title, inner) {
     return '<div class="sub-block"><div class="sub-head">' + esc(title) + '</div>' + inner + '</div>';
   }
@@ -4920,6 +5091,67 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
   function ccUnsupAttr(act) {
     if (ccKind() !== 'rgss' || !CC_RGSS_UNSUPPORTED[act]) return '';
     return ' disabled title="' + esc(tr('Не поддерживается RGSS-хуком')) + '"';
+  }
+
+  // --- 0.87: вкладка «Инспектор» — модуль public/inspector.js ---
+  // Сам инспектор живёт в отдельном файле (window.OTInspector): общая
+  // модель сущности, условия, связи и предпросмотр приходят с сервера
+  // (/api/inspector/*). Здесь только монтирование и передача контекста.
+  function ccInspectorMount() {
+    const el = $('#ccInspector');
+    if (!el) return;
+    if (!window.OTInspector) {
+      el.innerHTML = '<p class="hint">' + esc(tr('Модуль инспектора не загружен (public/inspector.js).')) + '</p>';
+      return;
+    }
+    try {
+      window.OTInspector.mount(el, {
+        exe: S.exe,
+        engine: String(S.engine || (S.snap && S.snap.engine) || ''),
+        snapshot: S.snap,
+        api: api,
+        act: (act, args) => ccDo(act, args || {}, { silent: true }),
+        reloadState: () => ccLoadState(),
+        toast: (m, t) => toast(m, t),
+        tr: tr, esc: esc,
+        confirm: (msg) => (typeof otConfirm === 'function'
+          ? otConfirm(String(msg), tr('Продолжить'), tr('Подтверждение'))
+          : Promise.resolve(window.confirm(String(msg)))),
+        prompt: (msg, def) => window.prompt(String(msg), def == null ? '' : String(def)),
+        // 0.87: локализация из карточки инспектора (меняется только отображение,
+        // данные игры не трогаются). S.loc.msg обновляем для вкладки «Локализация».
+        varlocSet: async (orig, label) => {
+          const r = await OTLoc.setUser(S.exe, orig, label);
+          if (r && r.ok !== false) {
+            if (S.loc) S.loc.msg = tr('Перевод сохранён');
+            if (S.snap && S.tab !== 'inspect') ccRenderBody(true);
+          }
+          return r;
+        },
+        varlocReset: async (orig) => {
+          const r = await OTLoc.resetUser(S.exe, orig);
+          if (r && r.ok !== false) {
+            if (S.loc) S.loc.msg = tr('Перевод сброшен');
+            if (S.snap && S.tab !== 'inspect') ccRenderBody(true);
+          }
+          return r;
+        },
+        openVarloc: (orig) => {
+          S.q.loc = String(orig == null ? '' : orig);
+          S.tab = 'loc';
+          S.pending = false;
+          ccRenderTabs();
+          ccRenderBody(true);
+          const inp = $('#ccSearch');
+          if (inp) {
+            inp.value = S.q.loc;
+            try { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); } catch (e) { /* noop */ }
+          }
+        }
+      });
+    } catch (e) {
+      el.innerHTML = '<p class="cc-bad">' + esc(String(e && e.message || e)) + '</p>';
+    }
   }
 
   // --- рендер: шапка (баннер, селект игры, подвкладки) ---
@@ -4993,6 +5225,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     let html = '';
     switch (S.tab) {
       case 'mcenter': html = ccMcHtml(); break;
+      case 'inspect': html = '<div id="ccInspector" class="cc-inspector"></div>'; break;
       case 'items': html = ccItemsTab('item'); break;
       case 'weapons': html = ccItemsTab('weapon'); break;
       case 'armors': html = ccItemsTab('armor'); break;
@@ -5011,6 +5244,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     }
     body.innerHTML = html;
     if (S.tab === 'dataedit') { const ta = $('#ccDocJson'); if (ta) ta.value = S.doc.text || ''; }
+    if (S.tab === 'inspect') ccInspectorMount();
     if (S.tab === 'actors') ccRenderActorInfo();
     if (S.tab === 'mapex') ccDrawMapEx();
     if (S.tab === 'history' && !S.hist.loaded && S.exe) ccHistLoad();
@@ -5316,7 +5550,8 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     for (const sw of list.slice(0, CC_MAX_ROWS)) {
       h += '<tr><td><input type="checkbox" data-cc="sw-toggle" data-id="' + esc(sw.id) + '"' + (sw.v ? ' checked' : '') + '></td>' +
         '<td title="' + esc(ccNmTitle(sw.name)) + '">' + esc(sw.id) + ': ' + esc(ccNm(sw.name)) + '</td>' +
-        '<td>' + (sw.v ? 'вкл' : 'выкл') + '</td><td>' + ccFavBtn('sw:' + sw.id) + '</td></tr>';
+        '<td>' + (sw.v ? 'вкл' : 'выкл') + '</td><td>' + ccFavBtn('sw:' + sw.id) +
+        ' <button type="button" class="btn small secondary" data-cc="sw-inspect" data-id="' + esc(sw.id) + '" title="' + esc(tr('Открыть в инспекторе')) + '">' + esc(tr('Инспектор')) + '</button></td></tr>';
     }
     return h;
   }
@@ -5340,14 +5575,18 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
       // (числовой input превращал строку в 0), числовая получает кнопки ±1/±10.
       const isStr = typeof v.v === 'string';
       const val = (v.v == null) ? (isStr ? '' : 0) : v.v;
+      const checked = S.varSel && S.varSel.has(String(v.id));
       const steps = isStr ? '' :
         '<button type="button" class="btn small secondary" data-cc="var-gain" data-id="' + esc(v.id) + '" data-n="-10" title="−10">−10</button>' +
         '<button type="button" class="btn small secondary" data-cc="var-gain" data-id="' + esc(v.id) + '" data-n="-1" title="−1">−1</button>' +
         '<button type="button" class="btn small secondary" data-cc="var-gain" data-id="' + esc(v.id) + '" data-n="1" title="+1">+1</button>' +
         '<button type="button" class="btn small secondary" data-cc="var-gain" data-id="' + esc(v.id) + '" data-n="10" title="+10">+10</button>';
-      h += '<tr><td title="' + esc(ccNmTitle(v.name)) + '">' + esc(v.id) + ': ' + esc(ccNm(v.name)) + '</td>' +
+      // 0.87: чекбокс выбора строки для пакетного редактирования.
+      h += '<tr><td><input type="checkbox" data-cc="var-check" data-id="' + esc(v.id) + '"' + (checked ? ' checked' : '') + '></td>' +
+        '<td title="' + esc(ccNmTitle(v.name)) + '">' + esc(v.id) + ': ' + esc(ccNm(v.name)) + '</td>' +
         '<td><input type="' + (isStr ? 'text' : 'number') + '" class="cc-num" data-cc="var-val" data-str="' + (isStr ? '1' : '0') + '" data-id="' + esc(v.id) + '" value="' + esc(val) + '"></td>' +
-        '<td class="cc-var-btns"><button type="button" class="btn small" data-cc="var-set" data-id="' + esc(v.id) + '">Set</button>' + steps + '</td>' +
+        '<td class="cc-var-btns"><button type="button" class="btn small" data-cc="var-set" data-id="' + esc(v.id) + '">Set</button>' + steps +
+        '<button type="button" class="btn small secondary" data-cc="var-inspect" data-id="' + esc(v.id) + '" title="' + esc(tr('Открыть в инспекторе')) + '">' + esc(tr('Инспектор')) + '</button></td>' +
         '<td>' + ccFavBtn('var:' + v.id) + '</td></tr>';
     }
     return h;
@@ -5355,13 +5594,32 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
   function ccVariablesHtml() {
     const arr = (S.snap && S.snap.variables) || [];
     const q = S.q.variables || '';
-    const list = ccFavFilter('var', ccFilterArr(arr, q));
-    let h = '<div class="search-row"><input type="text" id="ccSearch" placeholder="Поиск по номеру или имени…" value="' + esc(q) + '">' + ccFavOnlyBox() + '<span class="hint" id="ccCount">' + esc(ccCountLabel(arr.length, Math.min(list.length, CC_MAX_ROWS))) + '</span></div>';
+    const type = String(S.varType || 'all');
+    const list = ccVarVisible();
+    const selN = S.varSel ? S.varSel.size : 0;
+    let h = '<div class="search-row"><input type="text" id="ccSearch" placeholder="Поиск по номеру или имени…" value="' + esc(q) + '">' + ccFavOnlyBox() +
+      '<select id="ccVarType" data-cc="var-type" title="' + esc(tr('Фильтр по типу значения')) + '">' +
+      '<option value="all"' + (type === 'all' ? ' selected' : '') + '>' + esc(tr('Все типы')) + '</option>' +
+      '<option value="num"' + (type === 'num' ? ' selected' : '') + '>' + esc(tr('Числа')) + '</option>' +
+      '<option value="str"' + (type === 'str' ? ' selected' : '') + '>' + esc(tr('Строки')) + '</option>' +
+      '<option value="empty"' + (type === 'empty' ? ' selected' : '') + '>' + esc(tr('Пустые')) + '</option>' +
+      '</select>' +
+      '<span class="hint" id="ccCount">' + esc(ccCountLabel(arr.length, Math.min(list.length, CC_MAX_ROWS))) + '</span></div>';
+    // 0.87: панель пакетного редактирования выбранных переменных.
+    h += '<div class="actions cc-var-batch">' +
+      '<span class="hint" id="ccVarSelCount">' + esc(tr('Выбрано') + ': ' + selN) + '</span>' +
+      '<button type="button" class="btn small secondary" data-cc="var-sel-all">' + esc(tr('Выбрать все видимые')) + '</button>' +
+      '<button type="button" class="btn small secondary" data-cc="var-sel-none">' + esc(tr('Снять выбор')) + '</button>' +
+      '<input type="text" id="ccVarBatchVal" class="cc-num" placeholder="' + esc(tr('Значение')) + '" value="' + esc(S.varBatch.val) + '">' +
+      '<button type="button" class="btn small" id="ccVarBatchSet" data-cc="var-batch-set"' + (selN ? '' : ' disabled') + '>' + esc(tr('Установить выбранным')) + '</button>' +
+      '<input type="number" id="ccVarBatchDelta" class="cc-num" step="any" title="' + esc(tr('Шаг')) + '" value="' + esc(S.varBatch.delta) + '">' +
+      '<button type="button" class="btn small secondary" id="ccVarBatchGain" data-cc="var-batch-gain"' + (selN ? '' : ' disabled') + '>' + esc(tr('Прибавить')) + '</button>' +
+      '</div>';
     h += '<div class="actions">' +
       '<button type="button" class="btn small secondary" data-cc="locks-save" data-kind="variables" title="Запомнить ненулевые переменные">Save Lock Status</button>' +
       '<button type="button" class="btn small secondary" data-cc="locks-load" data-kind="variables" title="Снова применить сохранённые значения"' + ccUnsupAttr('lock.apply') + '>Load Lock Status</button>' +
       '</div>';
-    h += '<div class="table-wrap scroll-320"><table class="grid"><thead><tr><th>ID: имя</th><th>Значение</th><th></th><th></th></tr></thead><tbody id="ccTbody">' + ccVarRows(list) + '</tbody></table></div>';
+    h += '<div class="table-wrap scroll-320"><table class="grid"><thead><tr><th></th><th>ID: имя</th><th>Значение</th><th></th><th></th></tr></thead><tbody id="ccTbody">' + ccVarRows(list) + '</tbody></table></div>';
     return h;
   }
 
@@ -5826,7 +6084,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
       if (c) c.textContent = ccCountLabel(arr.length, Math.min(list.length, CC_MAX_ROWS));
     } else if (tab === 'variables') {
       const arr = (S.snap.variables || []);
-      const list = ccFavFilter('var', ccFilterArr(arr, q));
+      const list = ccVarVisible();
       const tb = $('#ccTbody');
       if (tb) tb.innerHTML = ccVarRows(list);
       if (c) c.textContent = ccCountLabel(arr.length, Math.min(list.length, CC_MAX_ROWS));
@@ -5943,6 +6201,19 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     if (snap.autosave && typeof snap.autosave === 'object') {
       S.autosave = { enable: !!snap.autosave.enable, min: (snap.autosave.min == null ? S.autosave.min : snap.autosave.min) };
     }
+    // 0.87: вкладка «Инспектор» не перерисовывается целиком (потерялся бы
+    // выбранный объект) — модуль сам обновляет живые данные карточки.
+    // 0.87-фикс (аудит): если модуль ещё не смонтирован (вкладку открыли до
+    // первого снимка), onSnapshot молча терялся и вкладка навсегда оставалась
+    // на «Загрузка состояния игры…» — тогда рисуем тело как обычно.
+    if (S.tab === 'inspect' && window.OTInspector && typeof window.OTInspector.onSnapshot === 'function') {
+      let mounted = false;
+      try { mounted = !!(window.OTInspector.state && window.OTInspector.state().mounted); } catch (e) { mounted = false; }
+      if (mounted) {
+        try { window.OTInspector.onSnapshot(snap); } catch (e) { /* noop */ }
+        return;
+      }
+    }
     ccRenderBody();
   }
 
@@ -5997,6 +6268,10 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     S.hist = { entries: [], snaps: [], loaded: false, busy: false, msg: '', diff: null, diffKind: '', cmpId: '', job: '', jobTimer: null };
     S.presets.loaded = false; S.presets.msg = ''; S.presets.edit = '';
     S.favOnly = false;
+    S.varType = 'all';
+    S.varSel = new Set();
+    S.varBatch = { val: '', delta: '1' };
+    S.scan = { value: '', results: null, err: '', busy: false }; // 0.87-фикс: скан не сбрасывался при смене игры
     ccFavLoad();
     if (exe) OTLoc.resetFor(exe); else OTLoc.resetFor('');
     ccMsg('');
@@ -6096,6 +6371,9 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     const which = S.doc.which || 'system';
     ccMsg('… doc.get ' + which);
     const r = await ccAct('doc.get', { which: which }, { silent: true });
+    // 0.87-фикс (аудит): пока шёл запрос, пользователь мог переключить
+    // документ (system↔map и т.п.) — устаревший ответ не должен его затирать.
+    if (S.doc.which !== which) return;
     if (!r.ok) return;
     const res = r.result;
     let txt = '';
@@ -6462,9 +6740,13 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
         const st = await api('/api/cheat/snapshot/restore/status?job=' + encodeURIComponent(job));
         // : чужой/неизвестный job — гасим таймер (раньше интервал крутился вечно)
         if (!st || st.job !== job) { clearInterval(S.hist.jobTimer); S.hist.jobTimer = null; return; }
+        S.hist.pollFails = 0;
         if (st.running) {
           S.hist.msg = tr('… восстановление') + ' ' + st.done + '/' + st.total + ' (' + tr('выполнено') + ': ' + st.applied + ', ' + tr('ошибок') + ': ' + st.failed + ')';
-          ccRenderBody(true);
+          // 0.87-фикс (аудит): тик раз в 600 мс перерисовывал тело целиком даже
+          // на чужой вкладке (сбрасывал поля ввода других панелей). Теперь —
+          // только на вкладке «История», где эта строка и показывается.
+          if (S.tab === 'history' && ccCanRerender()) ccRenderBody(true);
           return;
         }
         clearInterval(S.hist.jobTimer); S.hist.jobTimer = null; S.hist.job = '';
@@ -6485,7 +6767,16 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
         S.hist.loaded = false;
         if (res.applied) { try { await ccLoadState(); } catch (e) { /* noop */ } }
         await ccHistLoad();
-      } catch (e) { /* повторим на следующем тике */ }
+      } catch (e) {
+        // 0.87-фикс (аудит): при 404 (задание потеряно после перезапуска сервера)
+        // интервал крутился вечно. Останавливаемся после 5 ошибок подряд.
+        S.hist.pollFails = (S.hist.pollFails || 0) + 1;
+        if (S.hist.pollFails >= 5) {
+          clearInterval(S.hist.jobTimer); S.hist.jobTimer = null; S.hist.job = '';
+          S.hist.msg = tr('Ошибка: ') + String(e && e.message || e);
+          if (S.tab === 'history') ccRenderBody(true);
+        }
+      }
     };
     if (!already) S.hist.msg = tr('… восстановление');
     ccRenderBody(true);
@@ -6785,6 +7076,14 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
       case 'hist-diff': ccHistDiff(el.dataset.id); break;
       case 'hist-diff-close': S.hist.diff = null; S.hist.msg = ''; ccRenderBody(true); break;
       case 'fav': ccFavToggle(el.dataset.key); break;
+      // 0.87: пакетное редактирование переменных и переход в инспектор.
+      case 'var-check': break; /* чекбокс выбора — обработка в ccOnChange */
+      case 'var-sel-all': ccVarSelAll(); break;
+      case 'var-sel-none': S.varSel = new Set(); ccRenderBody(true); break;
+      case 'var-batch-set': ccVarBatchApply('set'); break;
+      case 'var-batch-gain': ccVarBatchApply('gain'); break;
+      case 'var-inspect': ccOpenInspect('variable', el.dataset.id); break;
+      case 'sw-inspect': ccOpenInspect('switch', el.dataset.id); break;
       case 'preset-save': ccPresetSave(); break;
       case 'preset-apply': ccPresetApply(el.dataset.id, el.dataset.name || ''); break;
       case 'preset-fav': ccPresetMeta(el.dataset.id, { fav: el.dataset.v === '1' ? 1 : 0 }); break;
@@ -6896,6 +7195,15 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
       case 'follow': S.follow = !!el.checked; ccDrawMapEx(); break;
       case 'item-lock': break; /* локальные локи — обработка в ccOnClickItemLock */
       case 'fav-only': S.favOnly = !!el.checked; ccRenderBody(true); break;
+      // 0.87: выбор переменных и фильтр по типу значения.
+      case 'var-check': {
+        const vid = String(el.dataset.id || '');
+        if (!S.varSel) S.varSel = new Set();
+        if (el.checked) S.varSel.add(vid); else S.varSel.delete(vid);
+        ccVarSelCount();
+        break;
+      }
+      case 'var-type': S.varType = el.value || 'all'; ccRenderBody(true); break;
       default: break;
     }
   }
@@ -6904,6 +7212,8 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     const el = ev.target;
     if (!el || !el.id) return;
     if (el.id === 'ccSearch') { S.q[S.tab] = el.value; ccRefreshList(); }
+    else if (el.id === 'ccVarBatchVal') { S.varBatch.val = el.value; }
+    else if (el.id === 'ccVarBatchDelta') { S.varBatch.delta = el.value; }
     else if (el.id === 'ccDocJson') { S.doc.text = el.value; }
     else if (el.id === 'ccDocSearch') { S.doc.search = el.value; const i = $('#ccDocSearchInfo'); if (i) { const ta = $('#ccDocJson'); const n = ta ? ccDocSearchCount(ta.value || '', el.value.trim()) : 0; i.textContent = el.value.trim() ? ('совпадений: ' + n) : ''; } }
   }

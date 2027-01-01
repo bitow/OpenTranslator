@@ -82,6 +82,32 @@ init -100 python:
     # 0.87/T-05: токен моста (env OT_HOOK_TOKEN от launch) — заголовок X-OT-Hook.
     OT_HOOK_TOKEN = os.environ.get("OT_HOOK_TOKEN") or ""
 
+    # 0.87-фикс (аудит): прямой запуск без env — параметры из ot_hook_config.json
+    # (пишет installRenpyHook): bridge (нестандартный порт) и hookToken (иначе
+    # после верификации хука сервер отвечал прямому запуску 403).
+    def _ot_read_cfg():
+        _c = None
+        _cands = []
+        try:
+            _gd0 = getattr(renpy.config, "gamedir", "") or ""
+            if _gd0:
+                _cands.append(os.path.join(_gd0, "ot_hook_config.json"))
+        except Exception:
+            pass
+        try:
+            _cands.append(os.path.join(os.path.dirname(OT_GAME_EXE), "game", "ot_hook_config.json"))
+        except Exception:
+            pass
+        for _cp in _cands:
+            try:
+                with io.open(_cp, "r", encoding="utf-8") as _fc:
+                    _c = _json_mod.load(_fc)
+                if _c:
+                    break
+            except Exception:
+                _c = None
+        return _c
+
     def ot_hook_headers(base=None):
         """Заголовки к мосту с токеном X-OT-Hook (если launch передал токен)."""
         h = _B.dict(base or {})
@@ -105,11 +131,11 @@ init -100 python:
 
     # ==== Автозапуск моста (прямой запуск игры, без программы) ====
     # Если мост не отвечает — поднимаем сервер OpenTranslator: ot_hook_config.json
-    # (game/, пишет installRenpyHook) содержит otDir и nodeExe. Ждём до 20 с.
-    # Через программу (OT_BRIDGE задан) не трогаем — сервер уже есть.
+    # (game/, пишет installRenpyHook) содержит otDir и nodeExe. Ждём до 6 с
+    # (0.87: было 20 с). Через программу (OT_BRIDGE задан) не трогаем.
     def _ot_bridge_ping():
         try:
-            urlopen(OT_BRIDGE + "/api/hook/ping", timeout=2).read()
+            urlopen(OT_BRIDGE + "/api/hook/ping", timeout=1).read()
             return True
         except Exception:
             return False
@@ -158,11 +184,25 @@ init -100 python:
         except Exception:
             return False
         _t0 = time.time()
-        while time.time() - _t0 < 20:
+        while time.time() - _t0 < 6:
             if _ot_bridge_ping():
                 return True
             time.sleep(0.4)
         return False
+
+    # 0.87-фикс (аудит): прямой запуск — адрес моста и токен из ot_hook_config.json
+    # (OT_GAME_EXE к этому месту уже определён, включая basedir-фолбэк).
+    if not os.environ.get("OT_BRIDGE"):
+        try:
+            _ot_cfg0 = _ot_read_cfg()
+            if _ot_cfg0:
+                _ot_b0 = str(_ot_cfg0.get("bridge") or "")
+                if _ot_b0.startswith("http://127.0.0.1:") and _ot_b0[17:].isdigit():
+                    OT_BRIDGE = _ot_b0
+                if not OT_HOOK_TOKEN and _ot_cfg0.get("hookToken"):
+                    OT_HOOK_TOKEN = str(_ot_cfg0.get("hookToken"))
+        except Exception:
+            pass
 
     try:
         if not os.environ.get("OT_BRIDGE"):
@@ -170,19 +210,39 @@ init -100 python:
     except Exception:
         pass
     _ot_cache = {}                        # текст -> перевод (в памяти процесса)
+    # 0.87: кэп кэша хука (P-05) — FIFO-вытеснение старых ключей (≤ 5000).
+    _ot_cache_order = []
+    _OT_CACHE_MAX = 5000
+
+    def _ot_cache_set(key, val):
+        if key not in _ot_cache:
+            _ot_cache_order.append(key)
+            while len(_ot_cache_order) > _OT_CACHE_MAX:
+                _old = _ot_cache_order.pop(0)
+                _ot_cache.pop(_old, None)
+        _ot_cache[key] = val
+
+    # 0.87: cooldown неудачных строк (P-01) — чтобы та же строка не блокировала
+    # interaction повторно каждую реплику после тайм-аута (3-5 с).
+    _ot_fail_until = {}
+    _OT_FAIL_COOLDOWN = 4.0
     _ot_last_text = [""]                  # оригинал последней реплики (маппер)
     _ot_last_dst = [""]                   # её перевод (copy-line / оверлей)
     #  — оверлей-«плашка»: env-флаг OT_OVERLAY=1 ставит сервер
     # при запуске игры. Хук шлёт последнюю переведённую строку на
     # /api/overlay/push; окно public/overlay.html опрашивает /api/overlay/last.
-    # Отдельный поток не нужен: push — fire-and-forget с коротким таймаутом
-    # (оверлей не должен тормозить диалог). Стратегия — hooks/overlay/README.md.
+    # 0.87: отправка идёт через фоновый daemon-воркер (ниже), не блокируя
+    # interaction; стратегия — hooks/overlay/README.md.
     _ot_overlay_on = os.environ.get("OT_OVERLAY", "") == "1"
+    # 0.87 (P-02): фоновый daemon-воркер + ячейка «последняя строка».
+    # ot_overlay_push больше не блокирует interaction синхронным urlopen;
+    # если поток не поднялся — fallback на синхронную отправку как раньше.
+    _ot_overlay_last = [None]             # последняя строка, ждущая отправки
+    _ot_overlay_thread = [None]           # фоновый воркер (один)
+    _ot_overlay_lock = threading.Lock()
 
-    def ot_overlay_push(text):
-        """Последняя строка в оверлей-«плашку». Никогда не бросает."""
-        if not _ot_overlay_on or not text:
-            return
+    def _ot_overlay_send_sync(text):
+        """Синхронная отправка строки в оверлей (никогда не бросает)."""
         try:
             # Request/urlopen — из импорта выше (Py2.7:
             # urllib2-фолбэк), urllib.request на Python 2.7 не существует.
@@ -194,6 +254,64 @@ init -100 python:
             urlopen(req, timeout=2).read()
         except Exception:
             pass  # оверлей не критичен для диалога
+
+    def _ot_overlay_worker():
+        """Фоновый воркер: забирает последнюю строку и шлёт её в мост."""
+        while True:
+            text = None
+            try:
+                _ot_overlay_lock.acquire()
+                try:
+                    text = _ot_overlay_last[0]
+                    _ot_overlay_last[0] = None
+                finally:
+                    _ot_overlay_lock.release()
+            except Exception:
+                text = None
+            if not text:
+                try:
+                    time.sleep(0.05)
+                except Exception:
+                    pass
+                continue
+            _ot_overlay_send_sync(text)
+
+    def _ot_overlay_start():
+        """Поднять воркер один раз. Возвращает поток или None (fallback)."""
+        try:
+            th = _ot_overlay_thread[0]
+            if th is not None:
+                alive = th.is_alive() if hasattr(th, "is_alive") else th.isAlive()
+                if alive:
+                    return th
+        except Exception:
+            pass
+        try:
+            th = threading.Thread(target=_ot_overlay_worker)
+            th.daemon = True
+            th.start()
+            _ot_overlay_thread[0] = th
+            return th
+        except Exception:
+            return None
+
+    def ot_overlay_push(text):
+        """Последняя строка в оверлей-«плашку». Никогда не бросает."""
+        if not _ot_overlay_on or not text:
+            return
+        th = _ot_overlay_start()
+        if th is None:
+            # fallback: поток не поднялся — синхронная отправка как раньше
+            _ot_overlay_send_sync(text)
+            return
+        try:
+            _ot_overlay_lock.acquire()
+            try:
+                _ot_overlay_last[0] = text
+            finally:
+                _ot_overlay_lock.release()
+        except Exception:
+            _ot_overlay_send_sync(text)
     #  — читы: env OT_CHEAT_FILE (ставит launch.js) — путь к
     # data/cheats/<sha1(exe)>.json. Хук применяет команды при boot,
     # перепроверяет файл раз в 2 с в фоновом потоке и повторно применяет
@@ -635,6 +753,9 @@ init -100 python:
         hit = _ot_cache.get(text)
         if hit is not None:
             return hit
+        # 0.87: неудачная строка не блокирует interaction повторно (cooldown).
+        if _ot_fail_until.get(text, 0) > time.time():
+            return text
         try:
             req = Request(
                 OT_BRIDGE + "/api/game/translate",
@@ -643,7 +764,8 @@ init -100 python:
             )
             # ВАЖНО: без `with` — на Py2.7 (эта игра!) urlopen-объект не
             # поддерживает контекст-менеджер (addinfourl без __exit__).
-            resp = urlopen(req, timeout=10)
+            # 0.87: timeout 10 -> 3 с (P-01), чтобы не морозить interaction.
+            resp = urlopen(req, timeout=3)
             try:
                 out = _json_mod.loads(resp.read().decode("utf-8"))
             finally:
@@ -655,9 +777,15 @@ init -100 python:
             # : кэшируем только удачный ответ (403/ошибка/таймаут → строка
             # повторится при следующей реплике, а не залипнет оригиналом).
             if out.get("translated") and not out.get("error"):
-                _ot_cache[text] = dst
+                _ot_cache_set(text, dst)
+                _ot_fail_until.pop(text, None)
+            else:
+                _ot_fail_until[text] = time.time() + _OT_FAIL_COOLDOWN
         except Exception:
             dst = text
+            _ot_fail_until[text] = time.time() + _OT_FAIL_COOLDOWN
+            if len(_ot_fail_until) > 1000:
+                _ot_fail_until.clear()
         return dst
 
     def ot_translate_menu_items(items):
@@ -707,7 +835,7 @@ init -100 python:
             # на urllib2), без urllib.request и без with (addinfourl в Py2.7
             # не гарантирует context manager).
             req = Request(OT_BRIDGE + "/api/mapper?gameExe=" + ot_q(OT_GAME_EXE), headers=ot_hook_headers())  # 0.87/T-06 профиль игры; T-05 токен
-            resp = urlopen(req, timeout=5)
+            resp = urlopen(req, timeout=2)
             try:
                 out = _json_mod.loads(resp.read().decode("utf-8"))
             finally:
@@ -747,9 +875,9 @@ init -100 python:
                 _ot_cache.pop(t, None)
                 try:
                     out2 = ot_bridge_call("POST", "/api/game/translate",
-                                          {"text": t, "gameExe": OT_GAME_EXE, "refresh": True}, timeout=10)
+                                          {"text": t, "gameExe": OT_GAME_EXE, "refresh": True}, timeout=3)
                     if isinstance(out2, _B.dict) and out2.get("translated"):
-                        _ot_cache[t] = out2["translated"]
+                        _ot_cache_set(t, out2["translated"])
                         _ot_last_dst[0] = out2["translated"]
                         ot_overlay_push(out2["translated"])
                 except Exception:
@@ -802,7 +930,8 @@ init -100 python:
                 headers=ot_hook_headers({"Content-Type": "application/json"}),
             )
             # Без `with` — см. комментарий в ot_translate (Py2.7).
-            resp = urlopen(req, timeout=5)
+            # 0.87: hello timeout 5 -> 2 с (P-03).
+            resp = urlopen(req, timeout=2)
             try:
                 resp.read()
             finally:
@@ -967,6 +1096,12 @@ init -100 python:
         _tf.start()
     except Exception:
         pass
+    # 0.87: фоновый воркер оверлея стартует сразу (P-02), а не на первой реплике.
+    if _ot_overlay_on:
+        try:
+            _ot_overlay_start()
+        except Exception:
+            pass
     ot_selftest()
 
 

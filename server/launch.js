@@ -35,7 +35,7 @@ function installMvHook(gameExe, otDir) {
   const src = path.join(otDir, 'hooks', 'mv', 'ot_hook.js');
   if (!fs.existsSync(src)) return null;
   fs.copyFileSync(src, path.join(webDir, 'js', 'ot_hook.js'));
-  writeHookConfig(path.join(webDir, 'js'), otDir);
+  writeHookConfig(path.join(webDir, 'js'), otDir, gameExe);
   const idxPath = path.join(webDir, 'index.html');
   let html = fs.readFileSync(idxPath, 'utf8');
   if (!html.includes('ot_hook.js')) {
@@ -102,6 +102,42 @@ function installRgssLauncher(gameExe, otDir) {
   } catch (e) { return false; }
 }
 
+// 0.87-фикс (аудит): mkxp.json игры может содержать комментарии (mkxp-z их
+// допускает) — строгий JSON.parse падал, и настройки игры в mkxp.json терялись
+// при перезаписи. Снимаем // и /* */ вне строк, затем хвостовые запятые;
+// при неудаче — null (вызывающий берёт {}).
+function parseJsonLoose(text) {
+  const src = String(text == null ? '' : text);
+  try { return JSON.parse(src); } catch (e) { /* пробуем мягче */ }
+  let out = '';
+  let i = 0;
+  let inStr = false;
+  while (i < src.length) {
+    const c = src[i];
+    const n = src[i + 1];
+    if (inStr) {
+      out += c;
+      if (c === '\\') {
+        if (i + 1 < src.length) { out += src[i + 1]; i += 2; continue; }
+      } else if (c === '"') { inStr = false; }
+      i++;
+      continue;
+    }
+    if (c === '"') { inStr = true; out += c; i++; continue; }
+    if (c === '/' && n === '/') { while (i < src.length && src[i] !== '\n') i++; continue; }
+    if (c === '/' && n === '*') {
+      i += 2;
+      while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) i++;
+      i += 2;
+      continue;
+    }
+    out += c;
+    i++;
+  }
+  out = out.replace(/,\s*([}\]])/g, '$1');
+  try { return JSON.parse(out); } catch (e2) { return null; }
+}
+
 function installRgssHook(gameExe, otDir) {
   const gameRoot = path.dirname(gameExe);
   const dataDir = path.join(gameRoot, 'Data');
@@ -124,7 +160,7 @@ function installRgssHook(gameExe, otDir) {
   const dir = path.join(gameRoot, '_OtScripts');
   fs.mkdirSync(dir, { recursive: true });
   fs.copyFileSync(src, path.join(dir, 'ot_hook.rb'));
-  writeHookConfig(dir, otDir);
+  writeHookConfig(dir, otDir, gameExe);
   // mkxp-z читает конфиг mkxp.json из cwd (каталога игры) — позиционный
   // аргумент игнорируется. Поэтому мержим наш хук в postloadScript игры
   // (бэкап оригинала — mkxp.json.otbak), а путь отдаём и аргументом.
@@ -134,7 +170,7 @@ function installRgssHook(gameExe, otDir) {
   try { raw = fs.readFileSync(mkxpCfgPath, 'utf8'); } catch (e) { raw = null; }
   let cfgObj = {};
   try {
-    const parsed = JSON.parse(raw || '{}');
+    const parsed = parseJsonLoose(raw || '{}');
     // mkxp.json может содержать не объект (null/массив/строка) — битый
     // конфиг не должен ронять установку хука.
     cfgObj = (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
@@ -234,7 +270,7 @@ function installNwHook(gameExe, otDir) {
   if (!fs.existsSync(src)) return null;
   const dst = path.join(webDir, 'ot_hook.js');
   fs.copyFileSync(src, dst);
-  writeHookConfig(webDir, otDir);
+  writeHookConfig(webDir, otDir, gameExe);
   const idxPath = path.join(webDir, 'index.html');
   let html = fs.readFileSync(idxPath, 'utf8');
   if (!html.includes('ot_hook.js')) {
@@ -297,9 +333,42 @@ function backupSaves(gameExe, otDir) {
 // программы) сам поднимает сервер: node <otDir>/server/index.js --port=… 
 // --no-browser. Пишется рядом с хуком при каждой установке (путь node.exe —
 // текущий процесс). Никогда не бросает.
-function writeHookConfig(dir, otDir) {
+// 0.87-фикс (аудит): параметры моста для прямого запуска игры (ярлык/exe, без
+// программы). Хук читает их из ot_hook_config.json: bridge — адрес сервера
+// (нестандартный порт), hookToken — токен X-OT-Hook этой игры (иначе после
+// того, как сервер уже верифицировал хук при запуске через программу, прямой
+// запуск без заголовка получал 403 и перевод не работал).
+function hookRuntimeInfo(gameExe) {
+  const out = {};
+  try {
+    const root = path.join(__dirname, '..');
+    const dataDir = path.join(root, 'data');
+    try {
+      const cfg = JSON.parse(fs.readFileSync(path.join(dataDir, 'config.json'), 'utf8'));
+      const port = Number(cfg && cfg.port) || 37883;
+      out.bridge = 'http://127.0.0.1:' + port;
+    } catch (e) { /* нет конфига — дефолтный порт 37883 */ }
+    if (gameExe) {
+      try {
+        const sec = String(fs.readFileSync(path.join(dataDir, 'hook-secret'), 'utf8')).trim();
+        if (/^[a-f0-9]{32,}$/.test(sec)) {
+          const norm = String(gameExe).trim().toLowerCase().replace(/\//g, '\\');
+          out.hookToken = require('crypto').createHash('sha256').update(sec + '\n' + norm, 'utf8').digest('hex').slice(0, 32);
+        }
+      } catch (e) { /* секрета ещё нет (сервер не запускался) */ }
+    }
+  } catch (e) { /* noop */ }
+  return out;
+}
+
+function writeHookConfig(dir, otDir, gameExe) {
   try {
     const cfg = { otDir: otDir, nodeExe: process.execPath, v: 1 };
+    try {
+      const rt = hookRuntimeInfo(gameExe);
+      if (rt.bridge) cfg.bridge = rt.bridge;
+      if (rt.hookToken) cfg.hookToken = rt.hookToken;
+    } catch (eRt) { /* без доп-полей */ }
     fs.writeFileSync(path.join(dir, 'ot_hook_config.json'), JSON.stringify(cfg, null, 1), 'utf8');
   } catch (e) { /* папка read-only и т.п. */ }
 }
@@ -317,7 +386,7 @@ function installRenpyHook(gameExe, otDir) {
   const dst = path.join(gameDir, 'game', 'ot_hook.rpy');
   if (!fs.existsSync(src)) return null;
   fs.mkdirSync(path.dirname(dst), { recursive: true });
-  writeHookConfig(path.dirname(dst), otDir);
+  writeHookConfig(path.dirname(dst), otDir, gameExe);
   const cur = fs.existsSync(dst) ? fs.readFileSync(dst, 'utf8') : null;
   const next = fs.readFileSync(src, 'utf8');
   if (cur === next) return dst;
@@ -1090,8 +1159,8 @@ function installUnityHook(gameExe, otDir) {
     fs.copyFileSync(dllSrc, path.join(pluginsDir, 'OtHook.dll'));
   }
   // Конфиг автозапуска моста (хук при прямом запуске поднимет сервер).
-  writeHookConfig(pluginsDir, otDir);
-  writeHookConfig(gameRoot, otDir);
+  writeHookConfig(pluginsDir, otDir, gameExe);
+  writeHookConfig(gameRoot, otDir, gameExe);
   const pluginSrc = path.join(otDir, 'hooks', 'unity', 'Plugin.cs');
   if (fs.existsSync(pluginSrc)) {
     // Копия при каждом запуске (как mv/nw-хуки): файл хука всегда свежий.
@@ -1409,8 +1478,8 @@ function installIl2CppHook(gameExe, otDir) {
     modInstalled = true;
   }
   // Конфиг автозапуска моста (хук при прямом запуске поднимет сервер).
-  writeHookConfig(modsDir, otDir);
-  writeHookConfig(gameRoot, otDir);
+  writeHookConfig(modsDir, otDir, gameExe);
+  writeHookConfig(gameRoot, otDir, gameExe);
   const modsReadmeSrc = path.join(modsSrc, 'README.md');
   const modsReadmeDst = path.join(modsDir, 'README.md');
   if (fs.existsSync(modsReadmeSrc) && !fs.existsSync(modsReadmeDst)) {

@@ -16,6 +16,8 @@
 //                          maps, mapEvents, flags, speed)
 //   actCode(act, args)  -> Ruby-строка одного действия; результат — строка
 //                          (сообщение) либо 'error: ...'
+//   inspectCode(kind, args) -> Ruby-строка ленивой инспекции игры (0.87):
+//                          actor | catalog | map | mapLive; результат — Hash
 //   ACTS                -> список поддерживаемых act (имена контракта)
 //
 // Принципы:
@@ -104,6 +106,19 @@ function msgCode(msg) {
 
 function rbArrOfStr(arr) {
   return '[' + arr.map(rbStr).join(', ') + ']';
+}
+
+// Обёртка для кода, возвращающего Hash (JSON-объект): как rbCode, но
+// ошибка -> { 'ok' => false, 'error' => 'Class: message' } (а не строка).
+// Используется act-действиями 0.87 (skill.*, state.*, equip.set, actor.recover)
+// и inspectCode: клиент получает единый объект с фактическим состоянием.
+function rbHashCode(body) {
+  const ind = String(body == null ? '' : body)
+    .split('\n')
+    .map(l => (l.trim() ? '    ' + l : l))
+    .join('\n');
+  return '(lambda do\n  begin\n' + ind + '\n' +
+    "  rescue Exception => e\n    { 'ok' => false, 'error' => e.class.to_s + ': ' + e.message.to_s }\n  end\nend).call";
 }
 
 // --- snapshot ------------------------------------------------
@@ -1859,8 +1874,26 @@ else
       end
     end
     cond = {}
+    # 0.87-фикс (аудит): MCenter читает полный набор условий страницы
+    # (switch1/2, variable, selfSwitch, item, actor) — раньше отдавался только
+    # switch1Valid, и остальные условия в UI не показывались.
     begin
-      cond['switch1Valid'] = pg.respond_to?(:condition) ? (pg.condition.switch1_valid rescue nil) : nil
+      if pg.respond_to?(:condition) && !pg.condition.nil?
+        _c = pg.condition
+        cond['switch1Valid'] = (_c.respond_to?(:switch1_valid) ? (_c.switch1_valid rescue nil) : nil)
+        cond['switch1Id'] = (_c.respond_to?(:switch1_id) ? (_c.switch1_id rescue nil) : nil)
+        cond['switch2Valid'] = (_c.respond_to?(:switch2_valid) ? (_c.switch2_valid rescue nil) : nil)
+        cond['switch2Id'] = (_c.respond_to?(:switch2_id) ? (_c.switch2_id rescue nil) : nil)
+        cond['variableValid'] = (_c.respond_to?(:variable_valid) ? (_c.variable_valid rescue nil) : nil)
+        cond['variableId'] = (_c.respond_to?(:variable_id) ? (_c.variable_id rescue nil) : nil)
+        cond['variableValue'] = (_c.respond_to?(:variable_value) ? (_c.variable_value rescue nil) : nil)
+        cond['selfSwitchValid'] = (_c.respond_to?(:self_switch_valid) ? (_c.self_switch_valid rescue nil) : nil)
+        cond['selfSwitchCh'] = (_c.respond_to?(:self_switch_ch) ? (_c.self_switch_ch rescue nil) : nil)
+        cond['itemValid'] = (_c.respond_to?(:item_valid) ? (_c.item_valid rescue nil) : nil)
+        cond['itemId'] = (_c.respond_to?(:item_id) ? (_c.item_id rescue nil) : nil)
+        cond['actorValid'] = (_c.respond_to?(:actor_valid) ? (_c.actor_valid rescue nil) : nil)
+        cond['actorId'] = (_c.respond_to?(:actor_id) ? (_c.actor_id rescue nil) : nil)
+      end
     rescue Exception
     end
     pages << { 'trigger' => (pg.respond_to?(:trigger) ? (pg.trigger rescue nil) : nil), 'list' => lst, 'cond' => cond }
@@ -1992,6 +2025,1360 @@ end
 `);
 }
 
+// --- act: skill / state / equip / actor.recover (0.87) -------
+// Действия инспектора: меняют состояние актёра штатными методами игры и
+// возвращают Hash с фактическим состоянием после действия. Аргументы
+// валидируются в Ruby (to_i; id/skillId/stateId > 0, slot/equipId >= 0).
+
+function rbSkillLearn(p) {
+  const id = rbInt(p.id, 0);
+  const sid = rbInt(p.skillId == null ? p.skill_id : p.skillId, 0);
+  return rbHashCode(`
+_id = ${id}
+_sid = ${sid}
+if _id <= 0 || _sid <= 0
+  { 'ok' => false, 'error' => 'некорректные id/skillId' }
+else
+  _a = nil
+  begin
+    _a = $game_actors[_id]
+  rescue Exception
+    _a = nil
+  end
+  if _a.nil?
+    { 'ok' => false, 'error' => 'нет актёра #' + _id.to_s }
+  else
+    _done = false
+    begin
+      if _a.respond_to?(:learn_skill)
+        _a.learn_skill(_sid)
+        _done = true
+      end
+    rescue Exception
+      _done = false
+    end
+    if !_done
+      begin
+        _sk = nil
+        begin
+          _sk = _a.instance_variable_get(:@skills)
+        rescue Exception
+          _sk = nil
+        end
+        if !_sk.is_a?(Array)
+          _sk = _a.respond_to?(:skills) ? _a.skills : nil
+        end
+        if _sk.is_a?(Array)
+          _sk << _sid if !_sk.include?(_sid)
+          _done = true
+        end
+      rescue Exception
+        _done = false
+      end
+    end
+    _ids = []
+    begin
+      if _a.respond_to?(:skills)
+        (_a.skills || []).each do |s|
+          begin
+            if s.is_a?(Numeric)
+              _v = s.to_i
+              _ids << _v if !_ids.include?(_v)
+            elsif s.respond_to?(:id)
+              _v = s.id.to_i
+              _ids << _v if !_ids.include?(_v)
+            end
+          rescue Exception
+          end
+        end
+      end
+    rescue Exception
+    end
+    _has = _ids.include?(_sid)
+    _learned = false
+    if _has
+      _learned = true
+    elsif _done && _ids.empty?
+      _learned = true
+    end
+    if !_done && !_has
+      { 'ok' => false, 'error' => 'не удалось выучить навык', 'id' => _id, 'skillId' => _sid, 'learned' => false, 'skills' => _ids }
+    else
+      { 'ok' => true, 'id' => _id, 'skillId' => _sid, 'learned' => _learned, 'skills' => _ids }
+    end
+  end
+end
+`);
+}
+
+function rbSkillForget(p) {
+  const id = rbInt(p.id, 0);
+  const sid = rbInt(p.skillId == null ? p.skill_id : p.skillId, 0);
+  return rbHashCode(`
+_id = ${id}
+_sid = ${sid}
+if _id <= 0 || _sid <= 0
+  { 'ok' => false, 'error' => 'некорректные id/skillId' }
+else
+  _a = nil
+  begin
+    _a = $game_actors[_id]
+  rescue Exception
+    _a = nil
+  end
+  if _a.nil?
+    { 'ok' => false, 'error' => 'нет актёра #' + _id.to_s }
+  else
+    _done = false
+    begin
+      if _a.respond_to?(:forget_skill)
+        _a.forget_skill(_sid)
+        _done = true
+      end
+    rescue Exception
+      _done = false
+    end
+    if !_done
+      begin
+        _sk = nil
+        begin
+          _sk = _a.instance_variable_get(:@skills)
+        rescue Exception
+          _sk = nil
+        end
+        if !_sk.is_a?(Array)
+          _sk = _a.respond_to?(:skills) ? _a.skills : nil
+        end
+        if _sk.is_a?(Array)
+          _sk.delete(_sid)
+          _sk.reject! { |s| s.respond_to?(:id) && s.id.to_i == _sid }
+          _done = true
+        end
+      rescue Exception
+        _done = false
+      end
+    end
+    _ids = []
+    begin
+      if _a.respond_to?(:skills)
+        (_a.skills || []).each do |s|
+          begin
+            if s.is_a?(Numeric)
+              _v = s.to_i
+              _ids << _v if !_ids.include?(_v)
+            elsif s.respond_to?(:id)
+              _v = s.id.to_i
+              _ids << _v if !_ids.include?(_v)
+            end
+          rescue Exception
+          end
+        end
+      end
+    rescue Exception
+    end
+    if !_done
+      { 'ok' => false, 'error' => 'не удалось забыть навык', 'id' => _id, 'skillId' => _sid, 'skills' => _ids }
+    else
+      { 'ok' => true, 'id' => _id, 'skillId' => _sid, 'learned' => _ids.include?(_sid), 'skills' => _ids }
+    end
+  end
+end
+`);
+}
+
+function rbStateAdd(p) {
+  const id = rbInt(p.id, 0);
+  const stid = rbInt(p.stateId == null ? p.state_id : p.stateId, 0);
+  const hasTurns = p.turns != null && p.turns !== '';
+  const turns = hasTurns ? rbInt(p.turns, 0) : 0;
+  return rbHashCode(`
+_id = ${id}
+_stid = ${stid}
+_turns = ${turns}
+_has_turns = ${hasTurns ? 'true' : 'false'}
+if _id <= 0 || _stid <= 0 || (_has_turns && _turns <= 0)
+  { 'ok' => false, 'error' => 'некорректные id/stateId/turns' }
+else
+  _a = nil
+  begin
+    _a = $game_actors[_id]
+  rescue Exception
+    _a = nil
+  end
+  if _a.nil?
+    { 'ok' => false, 'error' => 'нет актёра #' + _id.to_s }
+  elsif !_a.respond_to?(:add_state)
+    { 'ok' => false, 'error' => 'add_state не поддерживается движком' }
+  else
+    _active = false
+    begin
+      _a.add_state(_stid)
+    rescue Exception
+    end
+    begin
+      if _a.respond_to?(:state?)
+        _active = _a.state?(_stid) ? true : false
+      end
+    rescue Exception
+      _active = false
+    end
+    if !_active
+      begin
+        _a.add_state(_stid, true)
+      rescue Exception
+      end
+      begin
+        if _a.respond_to?(:state?)
+          _active = _a.state?(_stid) ? true : false
+        end
+      rescue Exception
+      end
+    end
+    if !_active
+      begin
+        _sts = _a.instance_variable_get(:@states)
+        _active = (_sts.is_a?(Array) && _sts.include?(_stid)) ? true : false
+      rescue Exception
+        _active = false
+      end
+    end
+    if _active && _has_turns
+      begin
+        _st = _a.instance_variable_get(:@state_turns)
+        _st[_stid] = _turns if _st.is_a?(Hash)
+      rescue Exception
+      end
+      begin
+        _st2 = _a.instance_variable_get(:@states_turn)
+        _st2[_stid] = _turns if _st2.is_a?(Hash)
+      rescue Exception
+      end
+      begin
+        _a.refresh if _a.respond_to?(:refresh)
+      rescue Exception
+      end
+    end
+    { 'ok' => true, 'id' => _id, 'stateId' => _stid, 'active' => _active }
+  end
+end
+`);
+}
+
+function rbStateRemove(p) {
+  const id = rbInt(p.id, 0);
+  const stid = rbInt(p.stateId == null ? p.state_id : p.stateId, 0);
+  return rbHashCode(`
+_id = ${id}
+_stid = ${stid}
+if _id <= 0 || _stid <= 0
+  { 'ok' => false, 'error' => 'некорректные id/stateId' }
+else
+  _a = nil
+  begin
+    _a = $game_actors[_id]
+  rescue Exception
+    _a = nil
+  end
+  if _a.nil?
+    { 'ok' => false, 'error' => 'нет актёра #' + _id.to_s }
+  else
+    _done = false
+    begin
+      if _a.respond_to?(:remove_state)
+        _a.remove_state(_stid)
+        _done = true
+      end
+    rescue Exception
+      _done = false
+    end
+    if !_done
+      begin
+        _sts = _a.instance_variable_get(:@states)
+        if _sts.is_a?(Array)
+          _sts.delete(_stid)
+          _done = true
+        end
+      rescue Exception
+        _done = false
+      end
+    end
+    _active = false
+    begin
+      if _a.respond_to?(:state?)
+        _active = _a.state?(_stid) ? true : false
+      end
+    rescue Exception
+      _active = false
+    end
+    if !_active
+      begin
+        _sts2 = _a.instance_variable_get(:@states)
+        _active = (_sts2.is_a?(Array) && _sts2.include?(_stid)) ? true : false
+      rescue Exception
+      end
+    end
+    if !_done
+      { 'ok' => false, 'error' => 'remove_state не поддерживается движком', 'id' => _id, 'stateId' => _stid, 'active' => _active }
+    else
+      { 'ok' => true, 'id' => _id, 'stateId' => _stid, 'active' => _active }
+    end
+  end
+end
+`);
+}
+
+function rbEquipSet(p) {
+  const id = rbInt(p.id, 0);
+  const slot = rbInt(p.slot, 0);
+  const equipId = rbInt(p.equipId == null ? p.equip_id : p.equipId, 0);
+  const kind = String(p.kind == null ? '' : p.kind).toLowerCase().trim();
+  return rbHashCode(`
+_id = ${id}
+_slot = ${slot}
+_eid = ${equipId}
+_kind = ${rbStr(kind)}
+if _id <= 0 || _slot < 0 || _eid < 0 || (_kind != '' && _kind != 'weapon' && _kind != 'armor')
+  { 'ok' => false, 'error' => 'некорректные id/slot/equipId/kind' }
+else
+  _a = nil
+  begin
+    _a = $game_actors[_id]
+  rescue Exception
+    _a = nil
+  end
+  if _a.nil?
+    { 'ok' => false, 'error' => 'нет актёра #' + _id.to_s }
+  elsif !_a.respond_to?(:change_equip) && !_a.respond_to?(:equip)
+    { 'ok' => false, 'error' => 'change_equip не поддерживается движком' }
+  else
+    _item = nil
+    if _eid > 0
+      _w = nil
+      _ar = nil
+      begin
+        _w = ($data_weapons && $data_weapons[_eid]) ? $data_weapons[_eid] : nil
+      rescue Exception
+        _w = nil
+      end
+      begin
+        _ar = ($data_armors && $data_armors[_eid]) ? $data_armors[_eid] : nil
+      rescue Exception
+        _ar = nil
+      end
+      if _kind == 'weapon'
+        _item = _w
+      elsif _kind == 'armor'
+        _item = _ar
+      else
+        _item = _w ? _w : _ar
+      end
+    end
+    if _eid > 0 && _item.nil?
+      { 'ok' => false, 'error' => 'нет предмета экипировки #' + _eid.to_s }
+    else
+      _ok = false
+      if _a.respond_to?(:change_equip)
+        begin
+          _a.change_equip(_slot, _item)
+          _ok = true
+        rescue Exception
+          _ok = false
+        end
+      elsif _a.respond_to?(:equip)
+        begin
+          _item_id = (_item && _item.respond_to?(:id)) ? _item.id.to_i : 0
+          _a.equip(_slot, _item_id)
+          _ok = true
+        rescue Exception
+          _ok = false
+        end
+      end
+      if !_ok
+        { 'ok' => false, 'error' => 'change_equip: не удалось' }
+      else
+        _name = ''
+        begin
+          _name = _item.name.to_s if _item && _item.respond_to?(:name)
+        rescue Exception
+          _name = ''
+        end
+        _equips = []
+        begin
+          if _a.respond_to?(:equips)
+            (_a.equips || []).each_with_index do |it, si|
+              begin
+                _ek = ''
+                if it
+                  if defined?(RPG::Weapon) && it.is_a?(RPG::Weapon)
+                    _ek = 'weapon'
+                  elsif defined?(RPG::Armor) && it.is_a?(RPG::Armor)
+                    _ek = 'armor'
+                  else
+                    _cs = it.class.to_s
+                    _ek = 'weapon' if _cs == 'RPG::Weapon'
+                    _ek = 'armor' if _cs == 'RPG::Armor'
+                  end
+                end
+                _iid = (it && it.respond_to?(:id)) ? it.id.to_i : 0
+                _inm = (it && it.respond_to?(:name)) ? it.name.to_s : ''
+                _equips << { 'slot' => si, 'kind' => _ek, 'equipId' => _iid, 'name' => _inm }
+              rescue Exception
+                _equips << { 'slot' => si, 'kind' => '', 'equipId' => 0, 'name' => '' }
+              end
+            end
+          elsif _a.respond_to?(:weapon_id)
+            _slot_ids = [_a.weapon_id, _a.armor1_id, _a.armor2_id, _a.armor3_id, _a.armor4_id]
+            _slot_ids.each_with_index do |sid3, si|
+              begin
+                _eid3 = sid3.to_i
+                _ek = si == 0 ? 'weapon' : 'armor'
+                _it3 = nil
+                begin
+                  _it3 = si == 0 ? ($data_weapons ? $data_weapons[_eid3] : nil) : ($data_armors ? $data_armors[_eid3] : nil)
+                rescue Exception
+                  _it3 = nil
+                end
+                _inm = (_it3 && _it3.respond_to?(:name)) ? _it3.name.to_s : ''
+                _equips << { 'slot' => si, 'kind' => _ek, 'equipId' => _eid3, 'name' => _inm }
+              rescue Exception
+                _equips << { 'slot' => si, 'kind' => '', 'equipId' => 0, 'name' => '' }
+              end
+            end
+          end
+        rescue Exception
+          _equips = []
+        end
+        # 0.87 (B2 живого прогона VX Ace): change_equip в VX/VX Ace молча
+        # возвращает без изменения, если предмета нет у отряда (trade_item_with_party).
+        # Проверяем фактический слот: не совпал с запрошенным — это ошибка, не успех.
+        _got = nil
+        _equips.each { |e| _got = e['equipId'] if e['slot'] == _slot }
+        if !_got.nil? && _got != _eid
+          { 'ok' => false, 'error' => 'экипировка не применена (слот #' + _slot.to_s + ': ' + _got.to_s + ' вместо ' + _eid.to_s + '; нет предмета у отряда?)', 'equips' => _equips }
+        else
+          { 'ok' => true, 'id' => _id, 'slot' => _slot, 'equipId' => _eid, 'name' => _name, 'equips' => _equips }
+        end
+      end
+    end
+  end
+end
+`);
+}
+
+function rbActorRecover(p) {
+  const id = rbInt(p.id, 0);
+  return rbHashCode(`
+_id = ${id}
+if _id <= 0
+  { 'ok' => false, 'error' => 'некорректный id актёра' }
+else
+  _a = nil
+  begin
+    _a = $game_actors[_id]
+  rescue Exception
+    _a = nil
+  end
+  if _a.nil?
+    { 'ok' => false, 'error' => 'нет актёра #' + _id.to_s }
+  else
+    _ok = false
+    if _a.respond_to?(:recover_all)
+      begin
+        _a.recover_all
+        _ok = true
+      rescue Exception
+        _ok = false
+      end
+    else
+      begin
+        _hp_max = 0
+        if _a.respond_to?(:maxhp)
+          _hp_max = _a.maxhp.to_i
+        elsif _a.respond_to?(:mhp)
+          _hp_max = _a.mhp.to_i
+        end
+        if _hp_max > 0 && _a.respond_to?(:hp=)
+          _a.hp = _hp_max
+        end
+        _mp_max = 0
+        if _a.respond_to?(:maxsp)
+          _mp_max = _a.maxsp.to_i
+        elsif _a.respond_to?(:maxmp)
+          _mp_max = _a.maxmp.to_i
+        elsif _a.respond_to?(:mmp)
+          _mp_max = _a.mmp.to_i
+        end
+        if _a.respond_to?(:sp=)
+          _a.sp = _mp_max
+        elsif _a.respond_to?(:mp=)
+          _a.mp = _mp_max
+        end
+        begin
+          if _a.respond_to?(:clear_states)
+            _a.clear_states
+          else
+            _a.instance_variable_set(:@states, [])
+            _a.instance_variable_set(:@states_turn, {}) if _a.instance_variable_defined?(:@states_turn)
+            _a.instance_variable_set(:@state_turns, {}) if _a.instance_variable_defined?(:@state_turns)
+          end
+        rescue Exception
+        end
+        _a.refresh if _a.respond_to?(:refresh)
+        _ok = true
+      rescue Exception
+        _ok = false
+      end
+    end
+    if !_ok
+      { 'ok' => false, 'error' => 'recover_all: не удалось' }
+    else
+      _hp = 0
+      _mp = 0
+      begin
+        _hp = _a.hp.to_i if _a.respond_to?(:hp)
+      rescue Exception
+        _hp = 0
+      end
+      begin
+        if _a.respond_to?(:mp)
+          _mp = _a.mp.to_i
+        elsif _a.respond_to?(:sp)
+          _mp = _a.sp.to_i
+        end
+      rescue Exception
+        _mp = 0
+      end
+      { 'ok' => true, 'id' => _id, 'hp' => _hp, 'mp' => _mp }
+    end
+  end
+end
+`);
+}
+
+// --- инспектор RGSS (0.87): ленивая инспекция объектов игры ---
+// inspectCode(kind, args) -> Ruby-строка (lambda do ... end).call; результат —
+// Hash (JSON-объект). Виды: actor | catalog | map | mapLive. Никаких имён из
+// запроса в код не подставляется — только целые числа и rbStr-строки.
+
+function rbInspectActor(p) {
+  const id = rbInt(p.id, 0);
+  return rbHashCode(`
+_id = ${id}
+if _id <= 0
+  { 'ok' => false, 'error' => 'некорректный id актёра' }
+else
+  _a = nil
+  begin
+    _a = $game_actors[_id]
+  rescue Exception
+    _a = nil
+  end
+  _da = nil
+  begin
+    _da = $data_actors ? $data_actors[_id] : nil
+  rescue Exception
+    _da = nil
+  end
+  if _a.nil?
+    { 'ok' => false, 'error' => 'актёр #' + _id.to_s + ' не найден' }
+  else
+    _s = lambda do |o, m|
+      begin
+        if o.nil?
+          ''
+        elsif o.respond_to?(m)
+          o.send(m).to_s
+        else
+          _vv = o.instance_variable_get(('@' + m.to_s).to_sym)
+          _vv.nil? ? '' : _vv.to_s
+        end
+      rescue Exception
+        ''
+      end
+    end
+    _n = lambda do |o, m|
+      begin
+        if o.nil?
+          0
+        elsif o.respond_to?(m)
+          _vv = o.send(m)
+          _vv.nil? ? 0 : _vv.to_i
+        else
+          _vv = o.instance_variable_get(('@' + m.to_s).to_sym)
+          _vv.nil? ? 0 : _vv.to_i
+        end
+      rescue Exception
+        0
+      end
+    end
+    _cls_id = _n.call(_a, :class_id)
+    _cls_id = _n.call(_da, :class_id) if _cls_id <= 0
+    _cls = nil
+    begin
+      _cls = ($data_classes && _cls_id > 0) ? $data_classes[_cls_id] : nil
+    rescue Exception
+      _cls = nil
+    end
+    _nm = _s.call(_a, :name)
+    _nm = _s.call(_da, :name) if _nm.empty?
+    _nick = _s.call(_a, :nickname)
+    _nick = _s.call(_da, :nickname) if _nick.empty?
+    _prof = _s.call(_a, :description)
+    _prof = _s.call(_da, :description) if _prof.empty?
+    _nl = nil
+    begin
+      if _a.respond_to?(:next_level_exp)
+        _nlv = _a.next_level_exp
+        _nl = _nlv.nil? ? nil : _nlv.to_i
+      end
+    rescue Exception
+      _nl = nil
+    end
+    _params = []
+    begin
+      if _a.respond_to?(:param)
+        (0..7).each do |pi|
+          begin
+            _pv = _a.param(pi)
+            _pv = nil if _pv.is_a?(Numeric) && _pv.respond_to?(:finite?) && !_pv.finite?
+            _params << { 'i' => pi, 'value' => _pv }
+          rescue Exception
+            _params << { 'i' => pi, 'value' => nil }
+          end
+        end
+      end
+    rescue Exception
+      _params = []
+    end
+    _skills = []
+    _known = {}
+    begin
+      if _a.respond_to?(:skills)
+        (_a.skills || []).each do |sk|
+          begin
+            _skid = 0
+            _so = nil
+            if sk.is_a?(Numeric)
+              _skid = sk.to_i
+              _so = $data_skills ? $data_skills[_skid] : nil
+            else
+              _skid = sk.respond_to?(:id) ? sk.id.to_i : 0
+              _so = sk
+            end
+            _known[_skid] = true if _skid > 0
+            _mpc = nil
+            begin
+              if _so && _so.respond_to?(:mp_cost)
+                _mpc = _so.mp_cost.to_i
+              elsif _so && _so.respond_to?(:sp_cost)
+                _mpc = _so.sp_cost.to_i
+              end
+            rescue Exception
+              _mpc = nil
+            end
+            _tpc = nil
+            begin
+              _tpc = _so.tp_cost.to_i if _so && _so.respond_to?(:tp_cost)
+            rescue Exception
+              _tpc = nil
+            end
+            _stype = nil
+            begin
+              _stype = _so.stype_id.to_i if _so && _so.respond_to?(:stype_id)
+            rescue Exception
+              _stype = nil
+            end
+            _skills << { 'id' => _skid, 'name' => (_so ? _s.call(_so, :name) : ''), 'mpCost' => _mpc, 'tpCost' => _tpc, 'stypeId' => _stype }
+          rescue Exception
+          end
+        end
+      end
+    rescue Exception
+      _skills = []
+    end
+    _states = []
+    begin
+      if _a.respond_to?(:states)
+        (_a.states || []).each do |st|
+          begin
+            if st.is_a?(Numeric)
+              _stid2 = st.to_i
+              _sto = $data_states ? $data_states[_stid2] : nil
+              _states << { 'id' => _stid2, 'name' => (_sto ? _s.call(_sto, :name) : '') }
+            else
+              _states << { 'id' => _n.call(st, :id), 'name' => _s.call(st, :name) }
+            end
+          rescue Exception
+          end
+        end
+      end
+    rescue Exception
+      _states = []
+    end
+    _equips = []
+    begin
+      if _a.respond_to?(:equips)
+        (_a.equips || []).each_with_index do |it, si|
+          begin
+            _ek = ''
+            if it
+              if defined?(RPG::Weapon) && it.is_a?(RPG::Weapon)
+                _ek = 'weapon'
+              elsif defined?(RPG::Armor) && it.is_a?(RPG::Armor)
+                _ek = 'armor'
+              else
+                _cs = it.class.to_s
+                _ek = 'weapon' if _cs == 'RPG::Weapon'
+                _ek = 'armor' if _cs == 'RPG::Armor'
+              end
+            end
+            _eid2 = (it && it.respond_to?(:id)) ? it.id.to_i : 0
+            _enm = (it && it.respond_to?(:name)) ? it.name.to_s : ''
+            _equips << { 'slot' => si, 'kind' => _ek, 'equipId' => _eid2, 'name' => _enm }
+          rescue Exception
+            _equips << { 'slot' => si, 'kind' => '', 'equipId' => 0, 'name' => '' }
+          end
+        end
+      elsif _a.respond_to?(:weapon_id)
+        # XP (RGSS1): метода equips нет — слоты weapon_id + armor1..4_id.
+        _slot_ids = [_a.weapon_id, _a.armor1_id, _a.armor2_id, _a.armor3_id, _a.armor4_id]
+        _slot_ids.each_with_index do |sid3, si|
+          begin
+            _eid2 = sid3.to_i
+            _ek = si == 0 ? 'weapon' : 'armor'
+            _it2 = nil
+            begin
+              _it2 = si == 0 ? ($data_weapons ? $data_weapons[_eid2] : nil) : ($data_armors ? $data_armors[_eid2] : nil)
+            rescue Exception
+              _it2 = nil
+            end
+            _enm = (_it2 && _it2.respond_to?(:name)) ? _it2.name.to_s : ''
+            _equips << { 'slot' => si, 'kind' => _ek, 'equipId' => _eid2, 'name' => _enm }
+          rescue Exception
+            _equips << { 'slot' => si, 'kind' => '', 'equipId' => 0, 'name' => '' }
+          end
+        end
+      end
+    rescue Exception
+      _equips = []
+    end
+    _learn = []
+    begin
+      if _cls && _cls.respond_to?(:learnings)
+        (_cls.learnings || []).each do |ln|
+          begin
+            _lsid = _n.call(ln, :skill_id)
+            _lvl = _n.call(ln, :level)
+            if _lsid > 0
+              _lso = $data_skills ? $data_skills[_lsid] : nil
+              _learn << { 'skillId' => _lsid, 'level' => _lvl, 'name' => (_lso ? _s.call(_lso, :name) : ''), 'learned' => _known[_lsid] ? true : false }
+            end
+          rescue Exception
+          end
+        end
+      end
+    rescue Exception
+      _learn = []
+    end
+    _in_party = false
+    begin
+      if $game_party && $game_party.respond_to?(:members) && $game_party.members
+        _in_party = $game_party.members.include?(_a) ? true : false
+      end
+      if !_in_party && $game_party && $game_party.respond_to?(:actors) && $game_party.actors
+        _acts = $game_party.actors
+        if _acts.include?(_a)
+          _in_party = true
+        elsif _acts.include?(_id)
+          _in_party = true
+        end
+      end
+      if !_in_party && $game_party && $game_party.respond_to?(:all_members) && $game_party.all_members
+        _in_party = $game_party.all_members.include?(_a) ? true : false
+      end
+    rescue Exception
+      _in_party = false
+    end
+    _hpv = _n.call(_a, :hp)
+    _mhpv = _n.call(_a, :mhp)
+    _mhpv = _n.call(_a, :maxhp) if _mhpv <= 0
+    _mpv = _n.call(_a, :mp)
+    if !_a.respond_to?(:mp) && _a.respond_to?(:sp)
+      _mpv = _n.call(_a, :sp)
+    end
+    _mmpv = _n.call(_a, :mmp)
+    _mmpv = _n.call(_a, :maxmp) if _mmpv <= 0
+    _mmpv = _n.call(_a, :maxsp) if _mmpv <= 0
+    _tp = nil
+    _mtp = nil
+    begin
+      _tp = _n.call(_a, :tp) if _a.respond_to?(:tp)
+    rescue Exception
+      _tp = nil
+    end
+    begin
+      if _a.respond_to?(:max_tp)
+        _mtp = _n.call(_a, :max_tp)
+      elsif _a.respond_to?(:mtp)
+        _mtp = _n.call(_a, :mtp)
+      end
+    rescue Exception
+      _mtp = nil
+    end
+    { 'ok' => true, 'id' => _id, 'name' => _nm, 'nickname' => _nick,
+      'profile' => _prof, 'description' => _prof,
+      'classId' => _cls_id, 'className' => _s.call(_cls, :name),
+      'level' => _n.call(_a, :level), 'exp' => _n.call(_a, :exp),
+      'nextLevelExp' => _nl,
+      'hp' => _hpv, 'mhp' => _mhpv, 'mp' => _mpv, 'mmp' => _mmpv,
+      'tp' => _tp, 'mtp' => _mtp,
+      'params' => _params, 'skills' => _skills, 'states' => _states,
+      'equips' => _equips, 'learnable' => _learn, 'inParty' => _in_party }
+  end
+end
+`);
+}
+
+function rbInspectCatalog() {
+  return rbHashCode(`
+_list = lambda do |data, maxn|
+  _arr = []
+  begin
+    if data.is_a?(Array)
+      data.each_with_index do |it, idx|
+        next if it.nil?
+        break if _arr.size >= maxn
+        begin
+          _iid = it.respond_to?(:id) ? it.id.to_i : idx.to_i
+          if _iid > 0
+            _nm = ''
+            begin
+              _nm = it.name.to_s if it.respond_to?(:name)
+            rescue Exception
+              _nm = ''
+            end
+            _ds = ''
+            begin
+              if it.respond_to?(:description)
+                _ds = it.description.to_s
+                _ds = _ds[0, 200] if _ds.length > 200
+              end
+            rescue Exception
+              _ds = ''
+            end
+            _ic = nil
+            begin
+              _ic = it.icon_index.to_i if it.respond_to?(:icon_index)
+            rescue Exception
+              _ic = nil
+            end
+            _arr << { 'id' => _iid, 'name' => _nm, 'iconIndex' => _ic, 'description' => _ds }
+          end
+        rescue Exception
+        end
+      end
+    end
+  rescue Exception
+  end
+  _arr
+end
+_load = lambda do |names|
+  _d = nil
+  names.each do |nm|
+    begin
+      _d = load_data(nm)
+    rescue Exception
+      _d = nil
+    end
+    break if !_d.nil?
+  end
+  _d
+end
+_maps = []
+begin
+  _mi = _load.call(['Data/MapInfos.rvdata2', 'Data/MapInfos.rvdata', 'Data/MapInfos.rxdata'])
+  if _mi.nil?
+    begin
+      _mi = $data_mapinfos
+    rescue Exception
+      _mi = nil
+    end
+  end
+  if _mi.is_a?(Hash)
+    _keys = []
+    _mi.each_key { |k| _keys << k }
+    _keys.sort! { |a, b| a.to_i <=> b.to_i }
+    _keys.each do |k|
+      _m = _mi[k]
+      next if _m.nil?
+      break if _maps.size >= 5000
+      begin
+        _mn = _m.respond_to?(:name) ? _m.name.to_s : ''
+        _maps << { 'id' => k.to_i, 'name' => _mn }
+      rescue Exception
+      end
+    end
+  elsif _mi.is_a?(Array)
+    _mi.each_with_index do |_m, idx|
+      next if _m.nil?
+      break if _maps.size >= 5000
+      begin
+        _mid = _m.respond_to?(:id) ? _m.id.to_i : idx.to_i
+        _mn = _m.respond_to?(:name) ? _m.name.to_s : ''
+        _maps << { 'id' => _mid, 'name' => _mn }
+      rescue Exception
+      end
+    end
+  end
+rescue Exception
+  _maps = []
+end
+# 0.87-фикс (аудит): каталог RGSS дополнен тем, что уже читает адаптер
+# (server/gameinspector/adapters/rgss.js): learnings классов, общие события
+# (trigger/commandCount), имена переключателей/переменных, terms системы.
+_cls = []
+begin
+  if $data_classes.is_a?(Array)
+    $data_classes.each_with_index do |c, idx|
+      next if c.nil?
+      break if _cls.size >= 5000
+      begin
+        _cid2 = c.respond_to?(:id) ? c.id.to_i : idx.to_i
+        next if _cid2 <= 0
+        _cnm = c.respond_to?(:name) ? c.name.to_s : ''
+        _cic = nil
+        begin
+          _cic = c.icon_index.to_i if c.respond_to?(:icon_index)
+        rescue Exception
+          _cic = nil
+        end
+        _ln = []
+        begin
+          if c.respond_to?(:learnings) && c.learnings.is_a?(Array)
+            c.learnings.each do |l|
+              next if l.nil?
+              begin
+                _lv = l.respond_to?(:level) ? l.level.to_i : 0
+                _sk = l.respond_to?(:skill_id) ? l.skill_id.to_i : 0
+                _ln << { 'level' => _lv, 'skillId' => _sk } if _sk > 0
+              rescue Exception
+              end
+              break if _ln.size >= 1000
+            end
+          end
+        rescue Exception
+          _ln = []
+        end
+        _cls << { 'id' => _cid2, 'name' => _cnm, 'iconIndex' => _cic, 'description' => '', 'learnings' => _ln }
+      rescue Exception
+      end
+    end
+  end
+rescue Exception
+  _cls = []
+end
+_sw = []
+_vs = []
+_sys_js = nil
+begin
+  _sys = nil
+  begin
+    _sys = $data_system
+  rescue Exception
+    _sys = nil
+  end
+  if !_sys.nil?
+    begin
+      if _sys.respond_to?(:switches) && _sys.switches.is_a?(Array)
+        _sys.switches.each_with_index do |nm, idx|
+          next if nm.nil?
+          _s = nm.to_s
+          next if _s.empty?
+          _sw << { 'id' => idx, 'name' => _s }
+          break if _sw.size >= 5000
+        end
+      end
+    rescue Exception
+      _sw = []
+    end
+    begin
+      if _sys.respond_to?(:variables) && _sys.variables.is_a?(Array)
+        _sys.variables.each_with_index do |nm, idx|
+          next if nm.nil?
+          _s = nm.to_s
+          next if _s.empty?
+          _vs << { 'id' => idx, 'name' => _s }
+          break if _vs.size >= 5000
+        end
+      end
+    rescue Exception
+      _vs = []
+    end
+    begin
+      _params = nil
+      _etypes = nil
+      _stypes = nil
+      _terms = _sys.respond_to?(:terms) ? _sys.terms : nil
+      if !_terms.nil?
+        begin
+          _params = _terms.params.to_a.map { |x| x.to_s } if _terms.respond_to?(:params) && _terms.params.respond_to?(:to_a)
+        rescue Exception
+          _params = nil
+        end
+        begin
+          _etypes = _terms.etypes.to_a.map { |x| x.to_s } if _terms.respond_to?(:etypes) && _terms.etypes.respond_to?(:to_a)
+        rescue Exception
+          _etypes = nil
+        end
+        begin
+          _stypes = _terms.skill_types.to_a.map { |x| x.to_s } if _terms.respond_to?(:skill_types) && _terms.skill_types.respond_to?(:to_a)
+        rescue Exception
+          _stypes = nil
+        end
+      end
+      if _stypes.nil?
+        begin
+          _stypes = _sys.skill_types.to_a.map { |x| x.to_s } if _sys.respond_to?(:skill_types) && _sys.skill_types.respond_to?(:to_a)
+        rescue Exception
+          _stypes = nil
+        end
+      end
+      if !_params.nil? || !_etypes.nil? || !_stypes.nil?
+        _sys_js = { 'terms' => { 'params' => _params }, 'skillTypes' => _stypes, 'equipTypes' => _etypes }
+      end
+    rescue Exception
+      _sys_js = nil
+    end
+  end
+rescue Exception
+  _sys_js = nil
+end
+_ce = []
+begin
+  if $data_common_events.is_a?(Array)
+    $data_common_events.each_with_index do |ce, idx|
+      next if ce.nil?
+      break if _ce.size >= 5000
+      begin
+        _ceid = ce.respond_to?(:id) ? ce.id.to_i : idx.to_i
+        next if _ceid <= 0
+        _cen = ce.respond_to?(:name) ? ce.name.to_s : ''
+        _cet = ce.respond_to?(:trigger) ? ce.trigger.to_i : 0
+        _cec = 0
+        begin
+          _cec = ce.list.size if ce.respond_to?(:list) && ce.list.is_a?(Array)
+        rescue Exception
+          _cec = 0
+        end
+        _ce << { 'id' => _ceid, 'name' => _cen, 'trigger' => _cet, 'commandCount' => _cec }
+      rescue Exception
+      end
+    end
+  end
+rescue Exception
+  _ce = []
+end
+{ 'ok' => true,
+  'actors' => _list.call($data_actors, 5000),
+  'classes' => _cls,
+  'skills' => _list.call($data_skills, 5000),
+  'states' => _list.call($data_states, 5000),
+  'items' => _list.call($data_items, 5000),
+  'weapons' => _list.call($data_weapons, 5000),
+  'armors' => _list.call($data_armors, 5000),
+  'maps' => _maps,
+  'commonEvents' => _ce,
+  'switches' => _sw,
+  'variables' => _vs,
+  'system' => _sys_js }
+`);
+}
+
+function rbInspectMap(p) {
+  const id = rbInt(p.id == null ? p.mapId : p.id, 0);
+  return rbHashCode(`
+_id = ${id}
+if _id <= 0
+  { 'ok' => false, 'error' => 'map load failed' }
+else
+  _paths = ['Data/Map%03d.rvdata2' % _id, 'Data/Map%03d.rvdata' % _id, 'Data/Map%03d.rxdata' % _id]
+  _data = nil
+  _paths.each do |pth|
+    begin
+      _data = load_data(pth)
+    rescue Exception
+      _data = nil
+    end
+    break if !_data.nil?
+  end
+  if _data.nil?
+    { 'ok' => false, 'error' => 'map load failed' }
+  else
+    _cut = lambda do |s|
+      _str2 = s.to_s
+      _str2.length > 500 ? _str2[0, 500] : _str2
+    end
+    _js = lambda do |v, d|
+      begin
+        if v.nil? || v == true || v == false
+          v
+        elsif v.is_a?(Integer)
+          v
+        elsif v.is_a?(Float)
+          (v.respond_to?(:finite?) && !v.finite?) ? _cut.call(v.to_s) : v
+        elsif v.is_a?(Symbol)
+          _cut.call(v.to_s)
+        elsif v.is_a?(String)
+          _cut.call(v)
+        elsif v.is_a?(Array)
+          if d <= 0
+            _cut.call(v.to_s)
+          else
+            _res = []
+            _lim = v.size > 200 ? 200 : v.size
+            _xi = 0
+            while _xi < _lim
+              _res << _js.call(v[_xi], d - 1)
+              _xi += 1
+            end
+            _res
+          end
+        elsif v.is_a?(Hash)
+          if d <= 0
+            _cut.call(v.to_s)
+          else
+            _res = {}
+            _hc = 0
+            v.each do |hk, hv|
+              break if _hc >= 100
+              _res[_cut.call(hk.to_s)] = _js.call(hv, d - 1)
+              _hc += 1
+            end
+            _res
+          end
+        else
+          _cut.call(v.to_s)
+        end
+      rescue Exception
+        nil
+      end
+    end
+    _iv = lambda do |o, sym, d|
+      begin
+        if o.nil?
+          d
+        elsif o.respond_to?(:instance_variable_get)
+          _vv = o.instance_variable_get(sym)
+          _vv.nil? ? d : _vv
+        else
+          d
+        end
+      rescue Exception
+        d
+      end
+    end
+    _events = []
+    _evs = _iv.call(_data, :@events, nil)
+    if _evs.nil? && _data.respond_to?(:events)
+      begin
+        _evs = _data.events
+      rescue Exception
+        _evs = nil
+      end
+    end
+    _pairs = []
+    if _evs.is_a?(Hash)
+      _evs.each { |k, e| _pairs << [k, e] }
+    elsif _evs.is_a?(Array)
+      _evs.each_with_index { |e, i| _pairs << [i, e] }
+    end
+    _pairs.sort! { |a, b| a[0].to_i <=> b[0].to_i }
+    _pairs.each do |pr|
+      _k = pr[0].to_i
+      _ev = pr[1]
+      next if _ev.nil?
+      begin
+        _eid = _iv.call(_ev, :@id, _k).to_i
+        _enm = _iv.call(_ev, :@name, '').to_s
+        _ex = _iv.call(_ev, :@x, 0).to_i
+        _ey = _iv.call(_ev, :@y, 0).to_i
+        _pages = []
+        _pl = _iv.call(_ev, :@pages, nil)
+        _pl = [] if !_pl.is_a?(Array)
+        _pl.each do |pg|
+          begin
+            _cond = _iv.call(pg, :@condition, nil)
+            _c = { 'switch1_valid' => (_iv.call(_cond, :@switch1_valid, false) ? true : false),
+                   'switch1_id' => _iv.call(_cond, :@switch1_id, 0).to_i,
+                   'switch2_valid' => (_iv.call(_cond, :@switch2_valid, false) ? true : false),
+                   'switch2_id' => _iv.call(_cond, :@switch2_id, 0).to_i,
+                   'variable_valid' => (_iv.call(_cond, :@variable_valid, false) ? true : false),
+                   'variable_id' => _iv.call(_cond, :@variable_id, 0).to_i,
+                   'variable_value' => _iv.call(_cond, :@variable_value, 0).to_i,
+                   'self_switch_valid' => (_iv.call(_cond, :@self_switch_valid, false) ? true : false),
+                   'self_switch_ch' => _iv.call(_cond, :@self_switch_ch, '').to_s,
+                   'item_valid' => (_iv.call(_cond, :@item_valid, false) ? true : false),
+                   'item_id' => _iv.call(_cond, :@item_id, 0).to_i,
+                   'actor_valid' => (_iv.call(_cond, :@actor_valid, false) ? true : false),
+                   'actor_id' => _iv.call(_cond, :@actor_id, 0).to_i }
+            _gr = _iv.call(pg, :@graphic, nil)
+            _img = { 'character_name' => _iv.call(_gr, :@character_name, '').to_s,
+                     'character_index' => _iv.call(_gr, :@character_index, 0).to_i,
+                     'direction' => _iv.call(_gr, :@direction, nil),
+                     'pattern' => _iv.call(_gr, :@pattern, nil),
+                     'tile_id' => _iv.call(_gr, :@tile_id, nil) }
+            _trig = _iv.call(pg, :@trigger, nil)
+            _mt = _iv.call(pg, :@move_type, nil)
+            _pt = _iv.call(pg, :@priority_type, nil)
+            _trig = _trig.to_i if !_trig.nil?
+            _mt = _mt.to_i if !_mt.nil?
+            _pt = _pt.to_i if !_pt.nil?
+            _lst = []
+            _raw = _iv.call(pg, :@list, nil)
+            if _raw.is_a?(Array)
+              _raw.each do |cm|
+                begin
+                  _cc = _iv.call(cm, :@code, 0)
+                  _ci = _iv.call(cm, :@indent, 0)
+                  _cp = _iv.call(cm, :@parameters, [])
+                  _cp = [] if !_cp.is_a?(Array)
+                  _lst << { 'code' => _cc.to_i, 'indent' => _ci.to_i, 'parameters' => _js.call(_cp, 4) }
+                rescue Exception
+                end
+              end
+            end
+            _pages << { 'conditions' => _c, 'image' => _img, 'trigger' => _trig,
+                        'move_type' => _mt, 'priority_type' => _pt, 'list' => _lst }
+          rescue Exception
+          end
+        end
+        _events << { 'id' => _eid, 'name' => _enm, 'x' => _ex, 'y' => _ey, 'pages' => _pages }
+      rescue Exception
+      end
+    end
+    _wid = _iv.call(_data, :@width, 0).to_i
+    _hei = _iv.call(_data, :@height, 0).to_i
+    _ts = _iv.call(_data, :@tileset_id, nil)
+    _ts = _ts.to_i if !_ts.nil?
+    { 'ok' => true, 'id' => _id, 'width' => _wid, 'height' => _hei, 'tilesetId' => _ts, 'events' => _events }
+  end
+end
+`);
+}
+
+function rbInspectMapLive(p) {
+  const mapId = rbInt(p.mapId == null ? p.id : p.mapId, 0);
+  return rbHashCode(`
+_mid = ${mapId}
+if _mid <= 0
+  { 'ok' => false, 'error' => 'некорректный mapId' }
+else
+  _cur = 0
+  begin
+    _cur = $game_map ? $game_map.map_id.to_i : 0
+  rescue Exception
+    _cur = 0
+  end
+  if _cur != _mid
+    { 'ok' => true, 'isCurrent' => false, 'events' => [] }
+  else
+    _events = []
+    begin
+      _evs = ($game_map && $game_map.respond_to?(:events)) ? $game_map.events : nil
+      _pairs = []
+      if _evs.is_a?(Hash)
+        _evs.each { |k, e| _pairs << [k, e] }
+      elsif _evs.is_a?(Array)
+        _evs.each_with_index { |e, i| _pairs << [i, e] }
+      end
+      _pairs.sort! { |a, b| a[0].to_i <=> b[0].to_i }
+      _pairs.each do |pr|
+        _k = pr[0].to_i
+        _e = pr[1]
+        next if _e.nil?
+        begin
+          _eid = _k
+          begin
+            _eid = _e.id.to_i if _e.respond_to?(:id)
+          rescue Exception
+            _eid = _k
+          end
+          _ex = _e.respond_to?(:x) ? _e.x.to_i : 0
+          _ey = _e.respond_to?(:y) ? _e.y.to_i : 0
+          _dir = nil
+          begin
+            if _e.respond_to?(:direction)
+              _dir = _e.direction
+            else
+              _dir = _e.instance_variable_get(:@direction)
+            end
+            _dir = _dir.to_i if !_dir.nil?
+          rescue Exception
+            _dir = nil
+          end
+          _pi = -1
+          begin
+            _ev0 = _e.instance_variable_get(:@event)
+            _pg0 = _e.instance_variable_get(:@page)
+            if _ev0 && _pg0 && _ev0.respond_to?(:pages) && _ev0.pages
+              _ix = _ev0.pages.index(_pg0)
+              _pi = _ix.nil? ? -1 : _ix.to_i
+            end
+          rescue Exception
+            _pi = -1
+          end
+          _er = false
+          begin
+            _er = _e.instance_variable_get(:@erased) ? true : false
+          rescue Exception
+            _er = false
+          end
+          _ss = {}
+          _chans = ['A', 'B', 'C', 'D']
+          _chans.each do |ch|
+            _sv = false
+            begin
+              _sv = $game_self_switches[[_mid, _eid, ch]] ? true : false
+            rescue Exception
+              _sv = false
+            end
+            _ss[ch] = _sv
+          end
+          _events << { 'id' => _eid, 'x' => _ex, 'y' => _ey, 'direction' => _dir, 'pageIndex' => _pi, 'erased' => _er, 'selfSwitches' => _ss }
+        rescue Exception
+        end
+      end
+    rescue Exception
+    end
+    { 'ok' => true, 'isCurrent' => true, 'currentMapId' => _cur, 'events' => _events }
+  end
+end
+`);
+}
+
+const INSPECTORS = {
+  actor: rbInspectActor,
+  catalog: rbInspectCatalog,
+  map: rbInspectMap,
+  mapLive: rbInspectMapLive
+};
+
+// Код ленивой инспекции объекта игры: (kind, args) -> Ruby-строка.
+// Неизвестный вид не бросает: возвращает Ruby-код с { ok:false, error }.
+function inspectCode(kind, args) {
+  const key = String(kind == null ? '' : kind);
+  const gen = Object.prototype.hasOwnProperty.call(INSPECTORS, key) ? INSPECTORS[key] : null;
+  const p = normalizeArgs(args);
+  if (!gen) {
+    return rbHashCode("{ 'ok' => false, 'error' => " + rbStr('неизвестный вид инспекции: ' + key) + " }");
+  }
+  try {
+    return gen(p);
+  } catch (e) {
+    return rbHashCode("{ 'ok' => false, 'error' => " + rbStr('генератор инспекции ' + key + ': ' + String(e && e.message || e)) + " }");
+  }
+}
+
 const GENERATORS = {
   'switch.set': rbSwitchSet,
   'var.set': rbVarSet,
@@ -2030,7 +3417,14 @@ const GENERATORS = {
   'map.eventStart': rbMapEventStart,
   'map.eventSelfSwitch': rbMapEventSelfSwitch,
   'map.eventErase': rbMapEventErase,
-  'map.eventMove': rbMapEventMove
+  'map.eventMove': rbMapEventMove,
+  // 0.87: действия инспектора (возвращают Hash с фактическим состоянием).
+  'skill.learn': rbSkillLearn,
+  'skill.forget': rbSkillForget,
+  'state.add': rbStateAdd,
+  'state.remove': rbStateRemove,
+  'equip.set': rbEquipSet,
+  'actor.recover': rbActorRecover
 };
 
 const ACTS = Object.keys(GENERATORS);
@@ -2083,7 +3477,7 @@ function snapshotCode() {
 
 function actCode(act, args) {
   const key = String(act == null ? '' : act);
-  const gen = GENERATORS[key];
+  const gen = Object.prototype.hasOwnProperty.call(GENERATORS, key) ? GENERATORS[key] : null;
   const p = normalizeArgs(args);
   if (!gen) return msgCode('not supported: ' + key);
   try {
@@ -2093,4 +3487,4 @@ function actCode(act, args) {
   }
 }
 
-module.exports = { snapshotCode, actCode, ACTS, UNSUPPORTED, unsupportedReason, actStatus };
+module.exports = { snapshotCode, actCode, inspectCode, ACTS, UNSUPPORTED, unsupportedReason, actStatus };

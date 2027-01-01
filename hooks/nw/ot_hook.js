@@ -26,6 +26,26 @@
   // «NW.js-хук токен не умеет» — умеет; пусто (старый запуск) — не шлём.
   var OT_HOOK_TOKEN = '';
   try { OT_HOOK_TOKEN = String(require('process').env.OT_HOOK_TOKEN || ''); } catch (e) { OT_HOOK_TOKEN = ''; }
+  // 0.87-фикс (аудит): прямой запуск без env — адрес моста и токен из
+  // ot_hook_config.json (пишет установщик): иначе при нестандартном порте хук
+  // стучался в 37883, а после верификации хука сервер отвечал 403.
+  (function () {
+    try {
+      var fsC = require('fs'), pathC = require('path');
+      var gdC = GAME_EXE ? pathC.dirname(GAME_EXE) : '';
+      if (!gdC) { try { gdC = require('process').cwd() || ''; } catch (eC) { gdC = ''; } }
+      var candsC = [pathC.join(gdC, 'ot_hook_config.json'), pathC.join(gdC, 'www', 'ot_hook_config.json')];
+      var cfgC = null;
+      for (var iC = 0; iC < candsC.length; iC++) {
+        if (fsC.existsSync(candsC[iC])) { cfgC = JSON.parse(fsC.readFileSync(candsC[iC], 'utf8')); break; }
+      }
+      if (!cfgC) return;
+      var envBC = '';
+      try { envBC = require('process').env.OT_BRIDGE || ''; } catch (eBC) { envBC = ''; }
+      if (!envBC && cfgC.bridge && /^http:\/\/127\.0\.0\.1:\d+$/.test(String(cfgC.bridge))) BRIDGE = String(cfgC.bridge);
+      if (!OT_HOOK_TOKEN && cfgC.hookToken) OT_HOOK_TOKEN = String(cfgC.hookToken);
+    } catch (eCfg) { /* noop */ }
+  })();
   function nwHookHeaders(base) {
     var h = base || {};
     if (OT_HOOK_TOKEN) h['X-OT-Hook'] = OT_HOOK_TOKEN;
@@ -35,7 +55,8 @@
   // ============================================================
   // Автозапуск моста при прямом запуске игры (ярлык/exe, без программы):
   // если 127.0.0.1:37883 не отвечает — поднимаем сервер OpenTranslator
-  // (ot_hook_config.json рядом с хуком: otDir + nodeExe) и ждём до 20 с.
+  // (ot_hook_config.json рядом с хуком: otDir + nodeExe) и ждём до 6 с
+  // (0.87: было 20 с).
   // ============================================================
   (function () {
     var cpM, fsM, pathM;
@@ -44,7 +65,7 @@
     try { envB = require('process').env.OT_BRIDGE || ''; } catch (e2) { envB = ''; }
     if (envB) return; // через программу — сервер уже есть
     var PING = 'const http=require("http");const u=new URL(process.argv[1]);' +
-      'const r=http.get({hostname:u.hostname,port:u.port,path:u.pathname,timeout:2500},res=>{let a="";res.on("data",c=>a+=c);' +
+      'const r=http.get({hostname:u.hostname,port:u.port,path:u.pathname,timeout:1200},res=>{let a="";res.on("data",c=>a+=c);' +
       'res.on("end",()=>{process.stdout.write(/ok/.test(a)?"1":"0")})});r.on("error",()=>process.stdout.write("0"));' +
       'r.on("timeout",()=>{try{r.destroy()}catch(e){}process.stdout.write("0")});';
     var gd = '';
@@ -61,7 +82,7 @@
     var nodeBin = (cfg && cfg.nodeExe) || 'node';
     function pingOnce() {
       try {
-        var out = cpM.execFileSync(nodeBin, ['-e', PING, BRIDGE + '/api/hook/ping'], { encoding: 'utf8', timeout: 4000, windowsHide: true });
+        var out = cpM.execFileSync(nodeBin, ['-e', PING, BRIDGE + '/api/hook/ping'], { encoding: 'utf8', timeout: 1500, windowsHide: true });
         return String(out || '').trim() === '1';
       } catch (e4) { nwDbg('ping err: ' + e4); return false; }
     }
@@ -76,7 +97,7 @@
       ch.unref();
     } catch (e5) { return; }
     var t0 = Date.now();
-    while (Date.now() - t0 < 20000) {
+    while (Date.now() - t0 < 6000) {
       if (pingOnce()) return;
       try { cpM.execFileSync(nodeBin, ['-e', 'setTimeout(function(){},400)'], { timeout: 2000, windowsHide: true }); } catch (e6) { return; }
     }
@@ -297,18 +318,40 @@
     return new Promise(function (resolve) {
       if (cache[text] !== undefined) { resolve(cache[text]); return; }
       if (pending[text]) { pending[text].then(resolve); return; }
-      var p = fetch(BRIDGE + '/api/game/translate', {
+      // 0.87 (N-02): тайм-аут fetch ~15 с через AbortController (feature-detect;
+      // старый Chromium без AbortController — как раньше, без тайм-аута).
+      var ctrl = null;
+      var timer = null;
+      var opts = {
         method: 'POST',
         headers: nwHookHeaders({ 'Content-Type': 'text/plain' }),
         body: JSON.stringify({ text: text, gameExe: GAME_EXE })
-      }).then(function (r) { return r.json(); })
+      };
+      if (typeof AbortController === 'function') {
+        try {
+          ctrl = new AbortController();
+          opts.signal = ctrl.signal;
+          timer = setTimeout(function () {
+            try { ctrl.abort(); } catch (eA) { /* noop */ }
+            delete pending[text];
+          }, 15000);
+        } catch (eAc) { ctrl = null; timer = null; }
+      }
+      var clearTrTimer = function () {
+        if (timer !== null) {
+          try { if (typeof clearTimeout === 'function') clearTimeout(timer); } catch (eT) { /* noop */ }
+          timer = null;
+        }
+      };
+      var p = fetch(BRIDGE + '/api/game/translate', opts).then(function (r) { return r.json(); })
         .then(function (j) {
+          clearTrTimer();
           delete pending[text];
           // : не кэшируем оригинал при сбое/ошибке движка — строка повторится
           if (j && !j.error && j.translated) { cache[text] = j.translated; return j.translated; }
           return text;
         })
-        .catch(function () { delete pending[text]; return text; });
+        .catch(function () { clearTrTimer(); delete pending[text]; return text; });
       pending[text] = p;
       // ВАЖНО: первый вызов должен резолвиться сам — иначе promise виснет
       // вечно (кэш при этом заполнится, и симптом — «непереведённый DOM»).

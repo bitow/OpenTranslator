@@ -7,6 +7,7 @@
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="alternate icon" href="favicon.ico">
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="inspector.css">
 <script>
 // Ранняя установка темы до отрисовки: иначе на доли секунды всплывает тёмная
 // (FOUC). Ключи те же, что в app.js: ot.theme / ot.accent.
@@ -34,6 +35,8 @@ try {
     <div class="side-label">Сессия перевода</div>
     <div class="side-value" id="sideState">остановлена</div>
     <button class="btn" id="sideSession" type="button">Начать перевод</button>
+    <div class="side-label">Автоперевод</div>
+    <div class="side-value" id="autoTrState">—</div>
   </div>
   <select id="langSelect" class="lang-select" title="Язык интерфейса" data-i18n-skip>
     <option value="en">English</option>
@@ -885,6 +888,7 @@ try {
         </div>
         <label class="check"><input type="checkbox" id="setAutoBrowser"> Открывать окно интерфейса при запуске</label>
         <label class="check"><input type="checkbox" id="setConfirmDelete"> Спрашивать подтверждение при удалении игры из библиотеки</label>
+        <label class="check"><input type="checkbox" id="setAutoTrOnLaunch" checked> Автоматически переводить весь текст игры при запуске (незавершённое продолжается)</label>
         <label class="field"><span>Папки поиска игр (drag&amp;drop), по одной на строку</span>
           <textarea id="setLibraryRoots" rows="3" placeholder="D:\\Games&#10;F:\\Games"></textarea></label>
         <p class="hint">Используются, когда .exe перетащили в окно: сначала поиск идёт по этим папкам (глубоко),
@@ -1073,6 +1077,7 @@ try {
 
 <script src="i18n.js"></script>
 <script src="app.js"></script>
+<script src="inspector.js"></script>
 <script src="ui.js"></script>
 </body>
 </html>

@@ -103,6 +103,19 @@ async function main() {
     arch.close();
   }
 
+  // --- 1b. 0.87: multi-block zlib (>64 КБ) — encoded-запись v10/v11 обязана
+  // нести размеры блоков (раньше их не было → запись читалась со сдвигом).
+  for (const version of [10, 11]) {
+    const big = Buffer.alloc(200 * 1024);
+    for (let i = 0; i < big.length; i++) big[i] = (i * 31 + (i >> 8) + (i & 7)) & 0xff;
+    const buf = packPak({ version, entries: [{ path: 'Game/Content/Text/big.bin', data: big, compress: 'zlib' }] });
+    const p = path.join(tmp, 'rt-big-v' + version + '.pak');
+    fs.writeFileSync(p, buf);
+    const arch = ue.readPak(p);
+    assert.ok(arch.readEntry('Game/Content/Text/big.bin').equals(big), 'multi-block zlib round-trip v' + version);
+    arch.close();
+  }
+
   // --- 2. locres-кодек: serialize->parse identity + перевод через trFn ---
   const bytes = serializeLocres(synthLocresDoc());
   const back = parseLocres(bytes);

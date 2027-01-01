@@ -171,6 +171,13 @@ class RenpyVars {
     return out;
   }
 
+  // 0.87-фикс: игра по id выданной команды (хук Ren'Py присылает результат
+  // без gameExe — по контракту {id, ok, value, error}).
+  exeForId(id) {
+    const ref = id ? this.byId.get(String(id)) : null;
+    return ref ? String(ref.gameExe || '') : '';
+  }
+
   // POST /api/renpy/commands/result {id, ok, value?, error?}. На ok
   // обновляем снимок сразу (repr нового значения от хука) — UI видит
   // результат, не дожидаясь следующего снимка (раз в ~3 с).

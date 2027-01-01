@@ -41,6 +41,11 @@ const outside = path.join(tmp, 'outside.txt');
 fs.writeFileSync(outside, 'секрет снаружи', 'utf8');
 let hasSymlink = false;
 try { fs.symlinkSync(outside, path.join(root, 'link.txt')); hasSymlink = true; } catch (e) { /* Windows без прав */ }
+// 0.87: висячая символическая ссылка наружу (цель ещё не существует) —
+// existsSync=false раньше пропускал её, и запись уходила за песочницу.
+const danglingTarget = path.join(tmp, 'created-outside.txt');
+let hasDangling = false;
+try { fs.symlinkSync(danglingTarget, path.join(root, 'dangling.txt')); hasDangling = true; } catch (e) { /* Windows без прав */ }
 
 const exe = path.join(root, 'Game.exe');
 const lib = { list: () => [{ id: 'g1', name: 'Test Game', exe: exe }] };
@@ -120,6 +125,11 @@ const throwsCode = (fn, code, label) => {
   if (hasSymlink) {
     // чтение через симлинк наружу должно быть запрещено (реальный путь вне корня)
     throwsCode(() => fm.readText(R, 'link.txt'), 'traversal', 'symlink-побег');
+  }
+  if (hasDangling) {
+    throwsCode(() => fm.write(R, 'dangling.txt', 'x'), 'traversal', 'висячий symlink: запись наружу');
+    throwsCode(() => fm.readText(R, 'dangling.txt'), 'traversal', 'висячий symlink: чтение наружу');
+    assert.ok(!fs.existsSync(danglingTarget), 'файл вне корня через висячую ссылку не создан');
   }
 }
 

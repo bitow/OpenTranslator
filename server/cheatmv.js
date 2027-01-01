@@ -11,6 +11,8 @@
 //   actCode(act, args)  -> тело функции для new Function: выполняет
 //                          одно действие панели читов и возвращает
 //                          результат (объект/строку, не бросает);
+//   inspectCode(kind, args) -> тело функции для new Function: ленивая
+//                          инспекция одного объекта игры (0.87);
 //   LiveRegistry        -> кто из игр недавно опрашивал очередь (exe->lastSeen);
 //   LockStore           -> data/cheats/<sha1(exe)>.locks.json (Lock-статусы).
 //
@@ -806,6 +808,324 @@ return out`;;
 }
 
 // ============================================================
+// inspectCode(kind, args) — тело функции для new Function: ленивая
+// инспекция одного объекта игры (0.87, инспектор). Тот же приём
+// доступа к глобалам G('имя') через непрямой eval, что в snapshotCode.
+//   kind 'actor'   args {id}     — карточка персонажа (Game_Actor):
+//                                  характеристики, параметры с
+//                                  base/plus/buffRate, навыки (usable),
+//                                  состояния (turns), экипировка,
+//                                  изучаемые навыки класса (learnable);
+//   kind 'mapLive' args {mapId}  — живые события карты (Game_Map):
+//                                  координаты/направление/страница/
+//                                  стирание/self-switch A..D.
+// Неизвестный kind -> null. Ошибки не бросаются наружу (ловятся внутри).
+// ============================================================
+const INSPECT_HELPERS = `var S = function (fn, d) { try { var v = fn(); return v === undefined ? d : v; } catch (e) { return d; } };
+var N = function (v, d) {
+  if (typeof v === 'number' && isFinite(v)) return v;
+  if (v === null || v === undefined || v === '') return (d === undefined ? null : d);
+  var n = Number(v);
+  return isFinite(n) ? n : (d === undefined ? null : d);
+};
+var T = function (v) { return (v === null || v === undefined) ? '' : String(v); };
+`;
+
+function inspectCode(kind, args) {
+  const name = String(kind == null ? '' : kind);
+  const a = (args && typeof args === 'object' && !Array.isArray(args)) ? args : {};
+
+  switch (name) {
+    // --- персонаж: полная карточка живого Game_Actor ------------
+    case 'actor':
+      return wrapAct(a, INSPECT_HELPERS + `
+var aid = Math.floor(Number(A.id) || 0);
+if (aid <= 0) return { ok: false, error: 'actor not found' };
+var mgr = G('$gameActors');
+var actor = null;
+try { if (mgr && typeof mgr.actor === 'function') actor = mgr.actor(aid); } catch (e) { actor = null; }
+if (!actor) return { ok: false, error: 'actor not found' };
+var dataActors = G('$dataActors') || [];
+var da = dataActors[aid] || null;
+var dataClasses = G('$dataClasses') || [];
+var dataSkills = G('$dataSkills') || [];
+var dataStates = G('$dataStates') || [];
+var vName = T(S(function () {
+  if (typeof actor.name === 'function') return actor.name();
+  if (actor._name != null) return actor._name;
+  return da ? da.name : '';
+}, da ? da.name : ''));
+var vNick = T(S(function () {
+  if (typeof actor.nickname === 'function') return actor.nickname();
+  if (actor._nickname != null) return actor._nickname;
+  return da ? da.nickname : '';
+}, da ? da.nickname : ''));
+var vProfile = T(S(function () {
+  if (typeof actor.profile === 'function') return actor.profile();
+  if (actor._profile != null) return actor._profile;
+  return da ? da.profile : '';
+}, da ? da.profile : ''));
+var classId = null;
+try {
+  if (typeof actor.currentClass === 'function') {
+    var cc = actor.currentClass();
+    if (cc && cc.id != null) classId = cc.id;
+  }
+} catch (e) {}
+if (classId == null && actor._classId != null) classId = actor._classId;
+if (classId == null && da && da.classId != null) classId = da.classId;
+classId = N(classId, null);
+var className = '';
+try { if (classId != null && dataClasses[classId]) className = T(dataClasses[classId].name); } catch (e) {}
+var level = S(function () {
+  if (actor._level != null) return actor._level;
+  if (typeof actor.level === 'number') return actor.level;
+  return null;
+}, null);
+var exp = S(function () {
+  if (typeof actor.currentExp === 'function') return actor.currentExp();
+  if (actor._exp) {
+    var cid = (actor._classId != null) ? actor._classId : classId;
+    if (cid != null && actor._exp[cid] != null) return actor._exp[cid];
+  }
+  if (actor.exp != null) return actor.exp;
+  return null;
+}, null);
+var nextExp = S(function () {
+  if (typeof actor.nextLevelExp === 'function') return actor.nextLevelExp();
+  return null;
+}, null);
+var hp = S(function () { return (actor.hp != null) ? actor.hp : ((actor._hp != null) ? actor._hp : null); }, null);
+var mhp = S(function () { return (actor.mhp != null) ? actor.mhp : ((actor._mhp != null) ? actor._mhp : null); }, null);
+var mp = S(function () { return (actor.mp != null) ? actor.mp : ((actor._mp != null) ? actor._mp : null); }, null);
+var mmp = S(function () { return (actor.mmp != null) ? actor.mmp : ((actor._mmp != null) ? actor._mmp : null); }, null);
+var tp = S(function () { return (actor.tp != null) ? actor.tp : ((actor._tp != null) ? actor._tp : null); }, null);
+var mtp = S(function () { return (actor.mtp != null) ? actor.mtp : null; }, null);
+var inParty = false;
+try {
+  var party = G('$gameParty');
+  if (party && party._actors && typeof party._actors.indexOf === 'function') {
+    inParty = party._actors.indexOf(aid) >= 0;
+  }
+  if (!inParty && party && typeof party.members === 'function') {
+    var ms = party.members() || [];
+    for (var mi = 0; mi < ms.length; mi++) {
+      var ma = ms[mi];
+      if (ma && typeof ma.actorId === 'function' && ma.actorId() === aid) { inParty = true; break; }
+    }
+  }
+} catch (e) { inParty = false; }
+var params = [];
+for (var pi = 0; pi < 8; pi++) {
+  var po = { i: pi };
+  if (typeof actor.param === 'function') po.value = N(S(function () { return actor.param(pi); }, null), null);
+  if (typeof actor.paramBase === 'function') po.base = N(S(function () { return actor.paramBase(pi); }, null), null);
+  if (typeof actor.paramPlus === 'function') po.plus = N(S(function () { return actor.paramPlus(pi); }, null), null);
+  if (typeof actor.paramBuffRate === 'function') po.buffRate = N(S(function () { return actor.paramBuffRate(pi); }, null), null);
+  params.push(po);
+}
+var skillsOut = [];
+var pushSkill = function (sid, src) {
+  var sd = null;
+  try { if (sid != null && dataSkills[sid]) sd = dataSkills[sid]; } catch (e) {}
+  var s2 = src || sd || {};
+  var so = {
+    id: N(sid != null ? sid : s2.id, null),
+    name: T(s2.name != null ? s2.name : (sd ? sd.name : '')),
+    mpCost: N(s2.mpCost, null),
+    tpCost: N(s2.tpCost, null),
+    stypeId: N(s2.stypeId, null)
+  };
+  if (typeof actor.canUse === 'function') {
+    so.usable = !!S(function () { return actor.canUse(sd || s2); }, false);
+  }
+  skillsOut.push(so);
+};
+var skillList = S(function () { return (typeof actor.skills === 'function') ? actor.skills() : null; }, null);
+if (skillList && typeof skillList.length === 'number') {
+  for (var si = 0; si < skillList.length; si++) {
+    var raw = skillList[si];
+    if (raw && typeof raw === 'object') pushSkill(raw.id != null ? raw.id : null, raw);
+    else pushSkill(raw, null);
+  }
+} else if (actor._skills && typeof actor._skills.length === 'number') {
+  for (var sj = 0; sj < actor._skills.length; sj++) pushSkill(actor._skills[sj], null);
+}
+var statesOut = [];
+var stIds = (actor._states && typeof actor._states.length === 'number') ? actor._states : [];
+for (var ti = 0; ti < stIds.length; ti++) {
+  var stId = stIds[ti];
+  var stData = null;
+  try { if (stId != null && dataStates[stId]) stData = dataStates[stId]; } catch (e) {}
+  var turns = null;
+  try { if (actor._stateTurns && actor._stateTurns[stId] != null) turns = N(actor._stateTurns[stId], null); } catch (e) {}
+  statesOut.push({ id: N(stId, null), name: stData ? T(stData.name) : '', turns: turns });
+}
+var slotTypes = null;
+try { if (typeof actor.equipSlots === 'function') slotTypes = actor.equipSlots(); } catch (e) { slotTypes = null; }
+var dmgr = null;
+try { dmgr = G('DataManager'); } catch (e) { dmgr = null; }
+var dwList = G('$dataWeapons') || [];
+var daList = G('$dataArmors') || [];
+var kindOfItem = function (it, idx) {
+  if (!it) return '';
+  if (dmgr && (typeof dmgr.isWeapon === 'function' || typeof dmgr.isArmor === 'function')) {
+    var w = false, arm = false;
+    try { if (typeof dmgr.isWeapon === 'function') w = !!dmgr.isWeapon(it); } catch (e) {}
+    try { if (typeof dmgr.isArmor === 'function') arm = !!dmgr.isArmor(it); } catch (e) {}
+    return w ? 'weapon' : (arm ? 'armor' : '');
+  }
+  try {
+    if (it.id != null) {
+      if (dwList[it.id] === it) return 'weapon';
+      if (daList[it.id] === it) return 'armor';
+    }
+  } catch (e) {}
+  if (slotTypes && slotTypes[idx] === 1) return 'weapon';
+  if (slotTypes && typeof slotTypes[idx] === 'number' && slotTypes[idx] > 1) return 'armor';
+  if (it.etypeId === 1) return 'weapon';
+  if (typeof it.etypeId === 'number' && it.etypeId > 1) return 'armor';
+  return '';
+};
+var equipsOut = [];
+var eqList = S(function () { return (typeof actor.equips === 'function') ? actor.equips() : null; }, null);
+if (eqList && typeof eqList.length === 'number') {
+  for (var ei = 0; ei < eqList.length; ei++) {
+    var eitem = eqList[ei];
+    equipsOut.push({
+      slot: ei,
+      kind: kindOfItem(eitem, ei),
+      equipId: (eitem && eitem.id != null) ? N(eitem.id, 0) : 0,
+      name: eitem ? T(eitem.name) : ''
+    });
+  }
+}
+var learnable = [];
+try {
+  var cls = (classId != null && dataClasses[classId]) ? dataClasses[classId] : null;
+  var lr = (cls && cls.learnings && typeof cls.learnings.length === 'number') ? cls.learnings : [];
+  for (var li = 0; li < lr.length; li++) {
+    var l = lr[li] || {};
+    var lsid = Math.floor(Number(l.skillId) || 0);
+    if (lsid <= 0) continue;
+    var learned = false;
+    try {
+      if (typeof actor.isLearnedSkill === 'function') learned = !!actor.isLearnedSkill(lsid);
+      else if (typeof actor.hasSkill === 'function') learned = !!actor.hasSkill(lsid);
+      else if (actor._skills && typeof actor._skills.indexOf === 'function') learned = actor._skills.indexOf(lsid) >= 0;
+    } catch (e2) { learned = false; }
+    learnable.push({ skillId: lsid, level: N(l.level, null), learned: learned });
+  }
+} catch (e) {}
+return {
+  ok: true,
+  id: aid,
+  name: vName,
+  nickname: vNick,
+  profile: vProfile,
+  classId: classId,
+  className: className,
+  level: N(level, null),
+  exp: N(exp, null),
+  nextExp: N(nextExp, null),
+  hp: N(hp, null),
+  mhp: N(mhp, null),
+  mp: N(mp, null),
+  mmp: N(mmp, null),
+  tp: N(tp, null),
+  mtp: N(mtp, null),
+  inParty: !!inParty,
+  params: params,
+  skills: skillsOut,
+  states: statesOut,
+  equips: equipsOut,
+  learnable: learnable
+};`);
+
+    // --- карта: живые события (координаты/страница/self-switch) ---
+    case 'mapLive':
+      return wrapAct(a, INSPECT_HELPERS + `
+var want = N(A.mapId, null);
+var gm = G('$gameMap');
+var cur = null;
+try { cur = gm ? ((typeof gm.mapId === 'function') ? gm.mapId() : gm._mapId) : null; } catch (e) { cur = null; }
+cur = N(cur, null);
+if (want === null || cur === null || Number(want) !== Number(cur)) {
+  return { ok: true, mapId: want, currentMapId: cur, isCurrent: false, events: [] };
+}
+var ssVal = function (mid, eid, ch) {
+  var key = [mid, eid, ch];
+  try {
+    var gss = G('$gameSelfSwitches');
+    if (!gss) return false;
+    if (typeof gss.value === 'function') {
+      try { return !!gss.value(key); } catch (e1) {}
+    }
+    var d = gss._data;
+    if (d) {
+      var k = key.join(',');
+      if (Object.prototype.hasOwnProperty.call(d, k)) return !!d[k];
+      try { if (d[key] !== undefined) return !!d[key]; } catch (e2) {}
+    }
+  } catch (e) {}
+  return false;
+};
+var eventsOut = [];
+var list = (gm && gm._events) || [];
+if (list && typeof list.length === 'number') {
+  for (var i = 0; i < list.length; i++) {
+    var ev = list[i];
+    if (!ev) continue;
+    var eid = null;
+    try {
+      if (typeof ev.eventId === 'function') eid = ev.eventId();
+      else if (ev._eventId != null) eid = ev._eventId;
+      else if (ev.id != null) eid = ev.id;
+      else eid = i;
+    } catch (e) { eid = i; }
+    eid = N(eid, i);
+    if (eid === null) eid = i;
+    var ex = S(function () {
+      if (typeof ev._x === 'number') return Math.round(ev._x);
+      if (typeof ev.x === 'number') return Math.round(ev.x);
+      return null;
+    }, null);
+    var ey = S(function () {
+      if (typeof ev._y === 'number') return Math.round(ev._y);
+      if (typeof ev.y === 'number') return Math.round(ev.y);
+      return null;
+    }, null);
+    var dir = S(function () {
+      if (typeof ev.direction === 'function') return ev.direction();
+      return ev._direction;
+    }, null);
+    var pageIndex = S(function () { return ev._pageIndex; }, null);
+    var erased = false;
+    try { erased = !!ev._erased; } catch (e) { erased = false; }
+    eventsOut.push({
+      id: eid,
+      x: N(ex, null),
+      y: N(ey, null),
+      direction: N(dir, null),
+      pageIndex: N(pageIndex, null),
+      erased: erased,
+      selfSwitches: {
+        A: ssVal(cur, eid, 'A'),
+        B: ssVal(cur, eid, 'B'),
+        C: ssVal(cur, eid, 'C'),
+        D: ssVal(cur, eid, 'D')
+      }
+    });
+  }
+}
+return { ok: true, mapId: want, currentMapId: cur, isCurrent: true, events: eventsOut };`);
+
+    default:
+      return null;
+  }
+}
+
+// ============================================================
 // actCode(act, args) — тело функции для new Function: одно действие.
 // Все ветки возвращают результат (объект/строку), ошибки не бросают
 // наружу (ловятся внутри). Неизвестный act — исключение (ошибка
@@ -935,7 +1255,8 @@ function actCode(act, args) {
 var gs = G('$gameSwitches');
 if (!gs || typeof gs.setValue !== 'function') return { ok: false, error: '$gameSwitches недоступен' };
 var id = Math.floor(Number(A.id) || 0);
-var v = !!A.v;
+// 0.87-фикс: OT_B — строка 'false'/'0' это false (раньше !!A.v включал переключатель)
+var v = OT_B(A.v);
 if (id <= 0) return { ok: false, error: 'неверный id: ' + A.id };
 gs.setValue(id, v);
 return { ok: true, id: id, v: v };`);
@@ -1082,6 +1403,241 @@ if (inTeam) {
   }
 }
 return { ok: true, id: id, inTeam: inTeam };`);
+
+    // --- навыки / состояния / экипировка (0.87, инспектор) ---
+    case 'skill.learn':
+      return wrapAct(a, `
+var id = Math.floor(Number(A.id) || 0);
+if (id <= 0) return { ok: false, error: 'неверный id: ' + A.id };
+var skillId = Math.floor(Number(A.skillId) || 0);
+if (skillId <= 0) return { ok: false, error: 'неверный skillId: ' + A.skillId };
+var mgr = G('$gameActors');
+var actor = null;
+try { if (mgr && typeof mgr.actor === 'function') actor = mgr.actor(id); } catch (e) { actor = null; }
+if (!actor) return { ok: false, error: 'актёр #' + id + ' не найден' };
+var ds = G('$dataSkills') || [];
+if (!ds[skillId]) return { ok: false, error: 'нет навыка #' + skillId };
+if (typeof actor.learnSkill === 'function') actor.learnSkill(skillId);
+else {
+  if (!actor._skills) actor._skills = [];
+  if (actor._skills.indexOf(skillId) < 0) actor._skills.push(skillId);
+}
+var learned = false;
+try {
+  if (typeof actor.isLearnedSkill === 'function') learned = !!actor.isLearnedSkill(skillId);
+  else if (actor._skills && typeof actor._skills.indexOf === 'function') learned = actor._skills.indexOf(skillId) >= 0;
+} catch (e) { learned = false; }
+var list = [];
+try {
+  if (typeof actor.skills === 'function') {
+    var sk = actor.skills() || [];
+    for (var i = 0; i < sk.length; i++) {
+      var s = sk[i];
+      if (s && s.id != null) list.push(Number(s.id));
+      else if (typeof s === 'number') list.push(s);
+    }
+  } else if (actor._skills && typeof actor._skills.length === 'number') {
+    for (var j = 0; j < actor._skills.length; j++) list.push(Number(actor._skills[j]));
+  }
+} catch (e) {}
+return { ok: true, skillId: skillId, learned: learned, skills: list };`);
+
+    case 'skill.forget':
+      return wrapAct(a, `
+var id = Math.floor(Number(A.id) || 0);
+if (id <= 0) return { ok: false, error: 'неверный id: ' + A.id };
+var skillId = Math.floor(Number(A.skillId) || 0);
+if (skillId <= 0) return { ok: false, error: 'неверный skillId: ' + A.skillId };
+var mgr = G('$gameActors');
+var actor = null;
+try { if (mgr && typeof mgr.actor === 'function') actor = mgr.actor(id); } catch (e) { actor = null; }
+if (!actor) return { ok: false, error: 'актёр #' + id + ' не найден' };
+var ds = G('$dataSkills') || [];
+if (!ds[skillId]) return { ok: false, error: 'нет навыка #' + skillId };
+if (typeof actor.forgetSkill === 'function') actor.forgetSkill(skillId);
+else if (actor._skills && typeof actor._skills.filter === 'function') {
+  actor._skills = actor._skills.filter(function (x) { return Number(x) !== skillId; });
+}
+var learned = false;
+try {
+  if (typeof actor.isLearnedSkill === 'function') learned = !!actor.isLearnedSkill(skillId);
+  else if (actor._skills && typeof actor._skills.indexOf === 'function') learned = actor._skills.indexOf(skillId) >= 0;
+} catch (e) { learned = false; }
+var list = [];
+try {
+  if (typeof actor.skills === 'function') {
+    var sk = actor.skills() || [];
+    for (var i = 0; i < sk.length; i++) {
+      var s = sk[i];
+      if (s && s.id != null) list.push(Number(s.id));
+      else if (typeof s === 'number') list.push(s);
+    }
+  } else if (actor._skills && typeof actor._skills.length === 'number') {
+    for (var j = 0; j < actor._skills.length; j++) list.push(Number(actor._skills[j]));
+  }
+} catch (e) {}
+return { ok: true, skillId: skillId, learned: learned, skills: list };`);
+
+    case 'state.add':
+      return wrapAct(a, `
+var id = Math.floor(Number(A.id) || 0);
+if (id <= 0) return { ok: false, error: 'неверный id: ' + A.id };
+var stateId = Math.floor(Number(A.stateId) || 0);
+if (stateId <= 0) return { ok: false, error: 'неверный stateId: ' + A.stateId };
+var turns = null;
+if (A.turns !== undefined && A.turns !== null && A.turns !== '') {
+  var tn = Number(A.turns);
+  if (!isFinite(tn) || Math.floor(tn) !== tn || tn < 0) return { ok: false, error: 'turns: нужно целое ≥ 0' };
+  turns = tn;
+}
+var mgr = G('$gameActors');
+var actor = null;
+try { if (mgr && typeof mgr.actor === 'function') actor = mgr.actor(id); } catch (e) { actor = null; }
+if (!actor) return { ok: false, error: 'актёр #' + id + ' не найден' };
+var ds = G('$dataStates') || [];
+if (!ds[stateId]) return { ok: false, error: 'нет состояния #' + stateId };
+if (typeof actor.addState === 'function') actor.addState(stateId);
+else {
+  if (!actor._states) actor._states = [];
+  if (actor._states.indexOf(stateId) < 0) actor._states.push(stateId);
+}
+if (turns != null && turns > 0) {
+  try { if (actor._stateTurns && typeof actor._stateTurns === 'object') actor._stateTurns[stateId] = turns; } catch (e) {}
+}
+var active = false;
+try { active = !!(actor._states && actor._states.indexOf(stateId) >= 0); } catch (e) { active = false; }
+return { ok: true, stateId: stateId, active: active };`);
+
+    case 'state.remove':
+      return wrapAct(a, `
+var id = Math.floor(Number(A.id) || 0);
+if (id <= 0) return { ok: false, error: 'неверный id: ' + A.id };
+var stateId = Math.floor(Number(A.stateId) || 0);
+if (stateId <= 0) return { ok: false, error: 'неверный stateId: ' + A.stateId };
+var mgr = G('$gameActors');
+var actor = null;
+try { if (mgr && typeof mgr.actor === 'function') actor = mgr.actor(id); } catch (e) { actor = null; }
+if (!actor) return { ok: false, error: 'актёр #' + id + ' не найден' };
+var ds = G('$dataStates') || [];
+if (!ds[stateId]) return { ok: false, error: 'нет состояния #' + stateId };
+if (typeof actor.removeState === 'function') actor.removeState(stateId);
+else if (actor._states && typeof actor._states.indexOf === 'function') {
+  var ix = actor._states.indexOf(stateId);
+  if (ix >= 0) actor._states.splice(ix, 1);
+  try { if (actor._stateTurns) delete actor._stateTurns[stateId]; } catch (e) {}
+}
+var active = false;
+try { active = !!(actor._states && actor._states.indexOf(stateId) >= 0); } catch (e) { active = false; }
+return { ok: true, stateId: stateId, active: active };`);
+
+    case 'equip.set':
+      return wrapAct(a, `
+${INSPECT_HELPERS}
+var id = Math.floor(Number(A.id) || 0);
+if (id <= 0) return { ok: false, error: 'неверный id: ' + A.id };
+if (A.slot === undefined || A.slot === null || A.slot === '' || typeof A.slot === 'boolean') return { ok: false, error: 'неверный слот: ' + A.slot };
+var slot = Number(A.slot);
+if (!isFinite(slot) || Math.floor(slot) !== slot || slot < 0) return { ok: false, error: 'неверный слот: ' + A.slot };
+if (A.equipId === undefined || A.equipId === null || A.equipId === '' || typeof A.equipId === 'boolean') return { ok: false, error: 'неверный equipId: ' + A.equipId };
+var equipId = Number(A.equipId);
+if (!isFinite(equipId) || Math.floor(equipId) !== equipId || equipId < 0) return { ok: false, error: 'неверный equipId: ' + A.equipId };
+var kind = String(A.kind == null ? '' : A.kind).toLowerCase();
+if (kind !== '' && kind !== 'weapon' && kind !== 'armor') return { ok: false, error: 'kind должен быть weapon, armor или пустым' };
+var mgr = G('$gameActors');
+var actor = null;
+try { if (mgr && typeof mgr.actor === 'function') actor = mgr.actor(id); } catch (e) { actor = null; }
+if (!actor) return { ok: false, error: 'актёр #' + id + ' не найден' };
+if (typeof actor.equips !== 'function' || typeof actor.changeEquip !== 'function') return { ok: false, error: 'смена экипировки недоступна (changeEquip)' };
+var eqBefore = [];
+try { eqBefore = actor.equips() || []; } catch (e) { eqBefore = []; }
+if (slot >= eqBefore.length) return { ok: false, error: 'слот #' + slot + ' вне диапазона' };
+var dw = G('$dataWeapons') || [];
+var darm = G('$dataArmors') || [];
+var slotTypes = null;
+try { if (typeof actor.equipSlots === 'function') slotTypes = actor.equipSlots(); } catch (e) { slotTypes = null; }
+var item = null;
+if (equipId > 0) {
+  if (!kind) {
+    var st = (slotTypes && slotTypes[slot] != null) ? Number(slotTypes[slot]) : 0;
+    if (st === 1 && dw[equipId]) kind = 'weapon';
+    else if (st >= 2 && darm[equipId]) kind = 'armor';
+    else if (dw[equipId]) kind = 'weapon';
+    else if (darm[equipId]) kind = 'armor';
+  }
+  if (kind === 'weapon') item = dw[equipId] || null;
+  else if (kind === 'armor') item = darm[equipId] || null;
+  if (!item) return { ok: false, error: 'нет записи ' + (kind || 'equip') + ' #' + equipId };
+}
+if (item && typeof actor.canEquip === 'function') {
+  var can = false;
+  try { can = !!actor.canEquip(item); } catch (e) { can = false; }
+  if (!can) return { ok: false, error: 'актёр #' + id + ' не может экипировать ' + (item.name != null ? String(item.name) : ('#' + equipId)) };
+}
+try { actor.changeEquip(slot, item); } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
+var after = [];
+try { after = actor.equips() || []; } catch (e) { after = []; }
+var curItem = (slot < after.length) ? after[slot] : undefined;
+var applied = false;
+if (equipId === 0) applied = (curItem === null || curItem === undefined);
+else applied = !!(curItem && (curItem === item || (curItem.id != null && Number(curItem.id) === equipId)));
+if (!applied) return { ok: false, error: 'changeEquip не применён (слот #' + slot + ')' };
+var dm = null;
+try { dm = G('DataManager'); } catch (e) { dm = null; }
+var kindOfItem = function (it, idx) {
+  if (!it) return '';
+  if (dm && (typeof dm.isWeapon === 'function' || typeof dm.isArmor === 'function')) {
+    var w = false, arm = false;
+    try { if (typeof dm.isWeapon === 'function') w = !!dm.isWeapon(it); } catch (e) {}
+    try { if (typeof dm.isArmor === 'function') arm = !!dm.isArmor(it); } catch (e) {}
+    return w ? 'weapon' : (arm ? 'armor' : '');
+  }
+  if (it.id != null) {
+    if (dw[it.id] === it) return 'weapon';
+    if (darm[it.id] === it) return 'armor';
+  }
+  if (slotTypes && slotTypes[idx] === 1) return 'weapon';
+  if (slotTypes && typeof slotTypes[idx] === 'number' && slotTypes[idx] > 1) return 'armor';
+  if (it.etypeId === 1) return 'weapon';
+  if (typeof it.etypeId === 'number' && it.etypeId > 1) return 'armor';
+  return '';
+};
+var eqOut = [];
+for (var ei = 0; ei < after.length; ei++) {
+  var eitem = after[ei];
+  eqOut.push({
+    slot: ei,
+    kind: kindOfItem(eitem, ei),
+    equipId: (eitem && eitem.id != null) ? Number(eitem.id) : 0,
+    name: eitem ? T(eitem.name) : ''
+  });
+}
+return { ok: true, slot: slot, equipId: equipId, name: item ? T(item.name) : '', equips: eqOut };`);
+
+    case 'actor.recover':
+      return wrapAct(a, `
+${INSPECT_HELPERS}
+var id = Math.floor(Number(A.id) || 0);
+if (id <= 0) return { ok: false, error: 'неверный id: ' + A.id };
+var mgr = G('$gameActors');
+var actor = null;
+try { if (mgr && typeof mgr.actor === 'function') actor = mgr.actor(id); } catch (e) { actor = null; }
+if (!actor) return { ok: false, error: 'актёр #' + id + ' не найден' };
+if (typeof actor.recoverAll === 'function') actor.recoverAll();
+else {
+  var did = false;
+  try { if (typeof actor.setHp === 'function') { actor.setHp(actor.mhp); did = true; } } catch (e) {}
+  try { if (typeof actor.setMp === 'function') { actor.setMp(actor.mmp); did = true; } } catch (e) {}
+  try { if (typeof actor.clearStates === 'function') { actor.clearStates(); did = true; } } catch (e) {}
+  if (!did) return { ok: false, error: 'recoverAll недоступен' };
+}
+var hp = S(function () { return (actor.hp != null) ? actor.hp : ((actor._hp != null) ? actor._hp : null); }, null);
+var mp = S(function () { return (actor.mp != null) ? actor.mp : ((actor._mp != null) ? actor._mp : null); }, null);
+var states = [];
+try {
+  var st = actor._states || [];
+  for (var i = 0; i < st.length; i++) states.push(Number(st[i]));
+} catch (e) {}
+return { ok: true, hp: N(hp, null), mp: N(mp, null), states: states };`);
 
     // --- золото ---------------------------------------------
     case 'gold.set':
@@ -1291,7 +1847,7 @@ var gm = G('$gameMap');
 var gss = G('$gameSelfSwitches');
 if (!gss || typeof gss.setValue !== 'function') return { ok: false, error: '$gameSelfSwitches недоступен' };
 var mapId = 0; try { mapId = gm.mapId(); } catch (e) {}
-var v = !!A.v;
+var v = OT_B(A.v); // 0.87-фикс: 'false'/'0' — false
 gss.setValue([mapId, id, ch], v);
 try { if (gm && typeof gm.requestRefresh === 'function') gm.requestRefresh(); } catch (e) {}
 return { ok: true, id: id, ch: ch, v: v };`);
@@ -1302,7 +1858,7 @@ var id = Math.floor(Number(A.id) || 0);
 var gm = G('$gameMap');
 var ev = (gm && typeof gm.event === 'function') ? gm.event(id) : null;
 if (!ev) return { ok: false, error: 'событие #' + id + ' не найдено' };
-var er = (A.erased === undefined) ? true : !!A.erased;
+var er = (A.erased === undefined) ? true : OT_B(A.erased); // 0.87-фикс: 'false' не стирает
 if (er) {
   if (typeof ev.erase === 'function') ev.erase(); else ev._erased = true;
 } else {
@@ -2155,6 +2711,12 @@ const ACTS = [
   'item.gain',
   'actor.set',
   'actor.party',
+  'actor.recover',
+  'skill.learn',
+  'skill.forget',
+  'state.add',
+  'state.remove',
+  'equip.set',
   'gold.set',
   'gold.gain',
   'map.tp',
@@ -2200,4 +2762,4 @@ function actStatus(act) {
   return { status: 'ok' };
 }
 
-module.exports = { LiveRegistry, LockStore, snapshotCode, actCode, actStatus, ACTS, normExe, keyFor };
+module.exports = { LiveRegistry, LockStore, snapshotCode, inspectCode, actCode, actStatus, ACTS, normExe, keyFor };

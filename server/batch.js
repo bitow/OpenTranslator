@@ -318,7 +318,10 @@ class BatchRunner {
   enqueue(games, opts) {
     // Опции — на этот запуск: дефолты + переданные (раньше накапливались).
     this.opts = Object.assign({}, DEFAULT_OPTS);
-    this.stopRequested = false;
+    // 0.87-фикс (аудит): если очередь уже крутится, stopRequested не сбрасываем —
+    // иначе «Стоп», нажатый перед enqueue, переставал действовать для идущего
+    // цикла (новый запуск после останова — когда running уже false — сбрасывает).
+    if (!this.running) this.stopRequested = false;
     if (opts) {
       for (const k of Object.keys(opts)) {
         // '__proto__'/constructor из JSON-тела не должны менять прототип opts.
@@ -356,7 +359,9 @@ class BatchRunner {
       self.running = false;
       // Гонка: пока очередь draining'илась, новый enqueue мог добавить
       // игры — перезапускаем цикл, пока есть queued.
-      if (self.items.some(i => i.status === 'queued')) self.kick();
+      // 0.87-фикс: после «Стоп» не перезапускаемся (иначе loop→return→finish
+      // зацикливался бы на stopRequested при наличии queued).
+      if (!self.stopRequested && self.items.some(i => i.status === 'queued')) self.kick();
     };
     Promise.resolve().then(() => self.loop()).catch(() => { }).then(finish);
   }
@@ -419,7 +424,9 @@ class BatchRunner {
       let translated = 0, cached = 0, errors = 0, done = 0, idx0 = 0;
       const tickB = (n) => { done += n; if (onProgress) { try { onProgress({ done: done, total: total }); } catch (e) { } } };
       const workerB = async () => {
-        while (idx0 < total) {
+        // 0.87: кооперативная отмена — POST /api/batch/stop прерывает прогрев
+        // между чанками (раньше ждали весь warmStrings до конца).
+        while (idx0 < total && !this.stopRequested) {
           const start = idx0; idx0 += CH;
           const chunk = strings.slice(start, start + CH);
           if (!chunk.length) return;
@@ -440,7 +447,7 @@ class BatchRunner {
     let translated = 0, cached = 0, errors = 0, done = 0, idx = 0;
     const tick = () => { done++; if (onProgress) { try { onProgress({ done: done, total: total }); } catch (e) { /* noop */ } } };
     const worker = async () => {
-      while (idx < total) {
+      while (idx < total && !this.stopRequested) {
         const s = strings[idx++];
         try {
           const r = await this.deps.translateForGame(s, from, to, exe, null);
@@ -449,7 +456,8 @@ class BatchRunner {
         tick();
       }
     };
-    await Promise.all(Array.from({ length: Math.min(conc, Math.max(1, total)) }, worker));
+    // 0.87: не больше 8 параллельных запросов на не-google движок (лимиты/429).
+    await Promise.all(Array.from({ length: Math.min(conc, 8, Math.max(1, total)) }, worker));
     // Движок лёг целиком (ни одного перевода/кэша) — сообщаем loudly.
     if (!translated && !cached && errors) throw new Error('движок недоступен: ' + errors + ' ошибок');
     return { strings: total, translated: translated, cached: cached, errors: errors };

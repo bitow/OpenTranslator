@@ -33,7 +33,9 @@ const DEFAULTS = {
   maxResultLen: 2000000, // 0.87/T-07: максимум символов JSON-результата (снимок MCenter большой игры: 4000 перем. ≈ 275 КБ, 20000 ≈ 0,9 МБ; прежние 400000 рвали снимок игры на 5000 перем.+перекл.)
   maxErrorLen: 2000,   // максимум символов текста ошибки
   maxPoll: 20,         // максимум команд за один опрос хука
-  ttlMs: 60000         // : неотданная команда старше TTL выбрасывается
+  ttlMs: 60000,        // : неотданная команда старше TTL выбрасывается
+  // 0.87: общий бюджет памяти под результаты (JSON-длина), см. setResult.
+  maxResultsBytes: 16000000
 };
 
 function clampResult(v, maxLen) {
@@ -58,10 +60,14 @@ class EvalMvQueue {
     this.maxErrorLen = o.maxErrorLen > 0 ? o.maxErrorLen : DEFAULTS.maxErrorLen;
     this.maxPoll = o.maxPoll > 0 ? o.maxPoll : DEFAULTS.maxPoll;
     this.ttlMs = o.ttlMs > 0 ? o.ttlMs : DEFAULTS.ttlMs;
+    // 0.87: общий бюджет памяти под результаты (200 записей × 2 МБ = до 400 МБ
+    // при прежнем коде). При превышении вытесняются самые старые записи.
+    this.maxResultsBytes = o.maxResultsBytes > 0 ? o.maxResultsBytes : DEFAULTS.maxResultsBytes;
     this.seq = 0;
     this.queues = new Map();  // key -> [{id, code, t}]
     this.sent = new Map();    // id -> {gameExe, t} (отдано хуку, ждём результат)
-    this.results = new Map(); // id -> {id, gameExe, ok, result|error, t}
+    this.results = new Map(); // id -> {id, gameExe, ok, result|error, t, _bytes}
+    this.resultsBytes = 0;
   }
 
   // Поставить команду в очередь. Бросает Error со свойством status (400/429).
@@ -127,22 +133,45 @@ class EvalMvQueue {
   }
 
   // Результат выполнения от хука. ok=false -> error, ok=true -> result.
+  // 0.87: результат принимается ТОЛЬКО для id, реально выданного хуку
+  // (poll → sent). Раньше можно было записать/подменить результат любого
+  // id без токена (подделка результата + бесконечное заполнение памяти).
   setResult(msg) {
     const m = msg || {};
     const id = String(m.id || '');
     if (!id) { const e = new Error('нужен id'); e.status = 400; throw e; }
     const prev = this.sent.get(id);
+    if (!prev) {
+      const e = new Error('результат для неизвестного id (команда не выдавалась хуку): ' + id);
+      e.status = 404;
+      throw e;
+    }
+    const prevExe = normExe(prev.gameExe);
+    if (m.gameExe && prevExe && normExe(m.gameExe) !== prevExe) {
+      const e = new Error('id результата принадлежит другой игре');
+      e.status = 409;
+      throw e;
+    }
     const ok = !!m.ok;
-    const rec = { id: id, gameExe: (prev && prev.gameExe) || m.gameExe || '', ok: ok, t: Date.now() };
+    const rec = { id: id, gameExe: prev.gameExe || m.gameExe || '', ok: ok, t: Date.now() };
     if (ok) rec.result = clampResult(m.result, this.maxResultLen);
     else rec.error = String(m.error == null ? 'ошибка выполнения' : m.error).slice(0, this.maxErrorLen);
+    try { rec._bytes = JSON.stringify(rec.result !== undefined ? rec.result : rec.error || '').length + 64; } catch (e2) { rec._bytes = 64; }
     this.sent.delete(id);
-    if (this.results.has(id)) this.results.delete(id); // переставляем в конец
+    if (this.results.has(id)) {
+      const old = this.results.get(id);
+      this.resultsBytes -= (old && old._bytes) || 0;
+      this.results.delete(id); // переставляем в конец
+    }
     this.results.set(id, rec);
-    while (this.results.size > this.maxResults) {
+    this.resultsBytes += rec._bytes || 0;
+    while (this.results.size > this.maxResults || (this.resultsBytes > this.maxResultsBytes && this.results.size > 1)) {
       const first = this.results.keys().next().value;
+      const old2 = this.results.get(first);
+      this.resultsBytes -= (old2 && old2._bytes) || 0;
       this.results.delete(first);
     }
+    if (this.resultsBytes < 0) this.resultsBytes = 0;
     return rec;
   }
 

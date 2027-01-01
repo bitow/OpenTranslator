@@ -49,6 +49,17 @@ const RESTORE_HARD_LIMIT = 20000; // абсолютный потолок пла�
 const MAX_STATE_VARS = 4000;
 const MAX_STATE_SWITCHES = 4000;
 const MAX_STATE_ITEMS = 2000;   // на каждый вид: items/weapons/armors
+// 0.87/F-03: лимиты значений и бюджета снимка.
+// Строковое значение переменной длиннее MAX_STATE_STR НЕ сохраняется
+// (отбрасывается, снимок помечается truncated:1) — восстановление не должно
+// ставить в игру обрезанную строку.
+const MAX_STATE_STR = 4000;
+// Суммарный бюджет состояния одного снимка (≈1.5 МБ): лишние записи
+// отбрасываются, снимок помечается truncated:1.
+const MAX_STATE_BYTES = Math.floor(1.5 * 1024 * 1024);
+const BAD_STATE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+// Допустимые источники снимка (saveSnap opts.source).
+const SNAP_SOURCES = ['user', 'pre-restore', 'inspector', 'auto', 'import'];
 
 // Действия, которые ничего не меняют (в историю не пишем).
 const READ_ONLY_ACTS = new Set(['doc.get', 'map.event', 'scan.search', 'lock.scanRelease']);
@@ -82,56 +93,171 @@ function sanitizeArgs(args) {
   return out;
 }
 
-// Вытащить восстанавливаемое состояние из снимка игры.
-// full:1 — сохраняются все значения (включая 0/false/пустые строки),
-// чтобы восстановление возвращало состояние целиком. Объекты/массивы
-// не сохраняются (не восстанавливаются штатными var.set).
-function extractState(snap) {
-  const s = (snap && typeof snap === 'object') ? snap : {};
+function isPlainMap(v) {
+  return !!v && typeof v === 'object' && !Array.isArray(v);
+}
+
+// Приблизительный размер записи состояния в JSON (ключ + значение + разделители).
+function stateEntryBytes(id, val) {
+  let s = '';
+  try { s = JSON.stringify(val); } catch (e) { s = ''; }
+  return String(id).length + 8 + String(s === undefined ? 0 : s).length;
+}
+
+// Метаданные target снимка (только примитивы, без прототипных ключей).
+function sanitizeSnapTarget(t) {
+  if (t === undefined || t === null) return null;
+  if (typeof t === 'string') return t.slice(0, 200);
+  if (typeof t === 'number') return isFinite(t) ? t : null;
+  if (typeof t === 'boolean') return t;
+  if (typeof t !== 'object' || Array.isArray(t)) return null;
+  const out = {};
+  let n = 0;
+  for (const k of Object.keys(t)) {
+    if (BAD_STATE_KEYS.has(k)) continue;
+    if (n >= 16) break;
+    const v = t[k];
+    if (typeof v === 'string') out[k] = v.slice(0, 120);
+    else if (typeof v === 'number' && isFinite(v)) out[k] = v;
+    else if (typeof v === 'boolean') out[k] = v;
+    else continue;
+    n++;
+  }
+  return n ? out : null;
+}
+
+// Ограничить число снимков: первыми вытесняются авто/инспектор-снимки
+// (auto:1), ручные — в последнюю очередь (старые первыми).
+function trimSnaps(doc, max) {
+  const limit = (Number.isFinite(Number(max)) && Number(max) > 0) ? Math.floor(Number(max)) : MAX_SNAPS;
+  while (doc.snaps.length > limit) {
+    let idx = doc.snaps.findIndex(s => s && s.auto);
+    if (idx < 0) idx = 0;
+    doc.snaps.splice(idx, 1);
+  }
+  return doc.snaps;
+}
+
+// Нормализация состояния снимка из ЛЮБОГО из двух форматов:
+//   map:   variables:{ "1": 5 }, switches:{ "1": 1 }, items:{ "3": 2 }
+//          (формат exportSnaps/saveSnap, результат extractState);
+//   array: variables:[{ id:1, v:5 }], switches:[{ id:1, v:true }],
+//          items:[{ id:3, count:2 }] (формат живого снимка игры).
+// Объекты/массивы в значениях переменных не сохраняются; строки длиннее
+// MAX_STATE_STR отбрасываются (не режутся), при превышении лимитов/бюджета
+// ставится truncated:1. full:1 — сохраняются все значения (включая 0/false).
+function normalizeStateInput(snap) {
+  const s = (snap && typeof snap === 'object' && !Array.isArray(snap)) ? snap : {};
   const st = {
     engine: String(s.engine || ''),
     full: 1,
     variables: {}, switches: {}, gold: null,
     items: {}, weapons: {}, armors: {}
   };
-  let truncated = false;
+  let truncated = !!s.truncated;
   if (typeof s.gold === 'number' && isFinite(s.gold)) st.gold = s.gold;
+  let bytes = 128;
+  const fits = (extra) => {
+    if (bytes + extra > MAX_STATE_BYTES) { truncated = true; return false; }
+    bytes += extra;
+    return true;
+  };
   const prim = (v) => (v === null || v === undefined) ? false
     : (typeof v === 'number' && isFinite(v)) || typeof v === 'string' || typeof v === 'boolean';
+
+  // variables
   let nv = 0;
-  for (const v of (Array.isArray(s.variables) ? s.variables : [])) {
-    if (!v || v.id == null) continue;
-    if (!prim(v.v)) continue;
-    const id = Number(v.id);
-    // : только целые id (иначе снимок с id:1.5 восстанавливался в переменную 1)
-    if (!Number.isFinite(id) || id <= 0 || !Number.isInteger(id)) continue;
-    if (nv >= MAX_STATE_VARS) { truncated = true; break; }
-    st.variables[String(id)] = v.v;
-    nv++;
+  const vars = s.variables;
+  if (Array.isArray(vars)) {
+    for (const v of vars) {
+      if (!v || v.id == null) continue;
+      if (!prim(v.v)) continue;
+      const id = Number(v.id);
+      // только целые id (иначе снимок с id:1.5 восстанавливался в переменную 1)
+      if (!Number.isFinite(id) || id <= 0 || !Number.isInteger(id)) continue;
+      if (nv >= MAX_STATE_VARS) { truncated = true; break; }
+      if (typeof v.v === 'string' && v.v.length > MAX_STATE_STR) { truncated = true; continue; }
+      if (!fits(stateEntryBytes(id, v.v))) break;
+      st.variables[String(id)] = v.v;
+      nv++;
+    }
+  } else if (isPlainMap(vars)) {
+    for (const key of Object.keys(vars)) {
+      if (BAD_STATE_KEYS.has(key)) continue;
+      const id = Number(key);
+      if (!Number.isFinite(id) || id <= 0 || !Number.isInteger(id)) continue;
+      const val = vars[key];
+      if (!prim(val)) continue;
+      if (nv >= MAX_STATE_VARS) { truncated = true; break; }
+      if (typeof val === 'string' && val.length > MAX_STATE_STR) { truncated = true; continue; }
+      if (!fits(stateEntryBytes(id, val))) break;
+      st.variables[String(id)] = val;
+      nv++;
+    }
   }
+
+  // switches
   let ns = 0;
-  for (const sw of (Array.isArray(s.switches) ? s.switches : [])) {
-    if (!sw || sw.id == null) continue;
-    const id = Number(sw.id);
-    if (!Number.isFinite(id) || id <= 0 || !Number.isInteger(id)) continue;
-    if (ns >= MAX_STATE_SWITCHES) { truncated = true; break; }
-    st.switches[String(id)] = sw.v ? 1 : 0;
-    ns++;
+  const sws = s.switches;
+  if (Array.isArray(sws)) {
+    for (const sw of sws) {
+      if (!sw || sw.id == null) continue;
+      const id = Number(sw.id);
+      if (!Number.isFinite(id) || id <= 0 || !Number.isInteger(id)) continue;
+      if (ns >= MAX_STATE_SWITCHES) { truncated = true; break; }
+      const val = sw.v ? 1 : 0;
+      if (!fits(stateEntryBytes(id, val))) break;
+      st.switches[String(id)] = val;
+      ns++;
+    }
+  } else if (isPlainMap(sws)) {
+    for (const key of Object.keys(sws)) {
+      if (BAD_STATE_KEYS.has(key)) continue;
+      const id = Number(key);
+      if (!Number.isFinite(id) || id <= 0 || !Number.isInteger(id)) continue;
+      if (ns >= MAX_STATE_SWITCHES) { truncated = true; break; }
+      const val = sws[key] ? 1 : 0;
+      if (!fits(stateEntryBytes(id, val))) break;
+      st.switches[String(id)] = val;
+      ns++;
+    }
   }
+
+  // items / weapons / armors
   for (const [key, arr] of [['items', s.items], ['weapons', s.weapons], ['armors', s.armors]]) {
     let n = 0;
-    for (const it of (Array.isArray(arr) ? arr : [])) {
-      if (!it || it.id == null) continue;
-      const id = Number(it.id);
-      if (!Number.isFinite(id) || id <= 0) continue;
-      if (n >= MAX_STATE_ITEMS) { truncated = true; break; }
-      const cnt = Math.max(0, Math.floor(Number(it.count) || 0));
-      st[key][String(id)] = cnt;
-      n++;
+    if (Array.isArray(arr)) {
+      for (const it of arr) {
+        if (!it || it.id == null) continue;
+        const id = Number(it.id);
+        if (!Number.isFinite(id) || id <= 0) continue;
+        if (n >= MAX_STATE_ITEMS) { truncated = true; break; }
+        const cnt = Math.max(0, Math.floor(Number(it.count) || 0));
+        if (!fits(stateEntryBytes(id, cnt))) break;
+        st[key][String(id)] = cnt;
+        n++;
+      }
+    } else if (isPlainMap(arr)) {
+      for (const kk of Object.keys(arr)) {
+        if (BAD_STATE_KEYS.has(kk)) continue;
+        const id = Number(kk);
+        if (!Number.isFinite(id) || id <= 0) continue;
+        if (n >= MAX_STATE_ITEMS) { truncated = true; break; }
+        const cnt = Math.max(0, Math.floor(Number(arr[kk]) || 0));
+        if (!fits(stateEntryBytes(id, cnt))) break;
+        st[key][String(id)] = cnt;
+        n++;
+      }
     }
   }
   if (truncated) st.truncated = 1;
   return st;
+}
+
+// Вытащить восстанавливаемое состояние из снимка игры (или из уже
+// сохранённого состояния в map-формате).
+function extractState(snap) {
+  return normalizeStateInput(snap);
 }
 
 // Сравнение двух состояний (снимок ↔ снимок или снимок ↔ текущее
@@ -239,7 +365,6 @@ function restorePlanInfo(state, opts) {
 function sanitizeState(st) {
   const s = (st && typeof st === 'object' && !Array.isArray(st)) ? st : {};
   const out = extractState(s);
-  if (String(s.engine || '').length > 16) out.engine = String(s.engine).slice(0, 16);
   out.engine = String(s.engine || '').slice(0, 16).toLowerCase();
   out.full = 1;
   return out;
@@ -314,6 +439,13 @@ class CheatHistoryStore {
       entries: doc.entries.slice().reverse(), // свежие первыми
       snaps: doc.snaps.map(s => ({
         id: s.id, name: s.name, t: s.t,
+        source: s.source || 'user',
+        auto: s.auto ? 1 : 0,
+        engine: (s.state && s.state.engine) || '',
+        truncated: !!(s.state && s.state.truncated),
+        full: (s.state && s.state.full) ? 1 : 0,
+        stateId: s.stateId || '',
+        target: s.target === undefined ? null : s.target,
         counts: {
           variables: Object.keys((s.state && s.state.variables) || {}).length,
           switches: Object.keys((s.state && s.state.switches) || {}).length,
@@ -337,17 +469,28 @@ class CheatHistoryStore {
     return n;
   }
 
-  saveSnap(exe, name, state) {
+  saveSnap(exe, name, state, opts) {
     const doc = this.read(exe);
+    const o = (opts && typeof opts === 'object' && !Array.isArray(opts)) ? opts : {};
     const cleanName = String(name == null ? '' : name).trim().slice(0, 80) || ('Снимок ' + new Date().toLocaleString());
+    const srcRaw = String(o.source || '');
+    const source = SNAP_SOURCES.indexOf(srcRaw) >= 0 ? srcRaw : 'user';
+    let auto;
+    if (o.auto === 1 || o.auto === true) auto = 1;
+    else if (o.auto === 0 || o.auto === false) auto = 0;
+    else auto = (source === 'auto' || source === 'pre-restore' || source === 'inspector') ? 1 : 0;
     const snap = {
       id: 'sn-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 7),
       name: cleanName,
       t: Date.now(),
-      state: state && typeof state === 'object' ? state : {}
+      state: sanitizeState(state),
+      source: source,
+      auto: auto,
+      stateId: o.stateId != null ? String(o.stateId).slice(0, 64) : '',
+      target: sanitizeSnapTarget(o.target)
     };
     doc.snaps.push(snap);
-    if (doc.snaps.length > MAX_SNAPS) doc.snaps = doc.snaps.slice(-MAX_SNAPS);
+    trimSnaps(doc);
     this.write(exe, doc);
     return snap;
   }
@@ -369,7 +512,7 @@ class CheatHistoryStore {
 
   exportSnaps(exe) {
     const doc = this.read(exe);
-    return { version: 1, game: String(exe || ''), snaps: doc.snaps };
+    return { version: 1, format: 'map', game: String(exe || ''), snaps: doc.snaps };
   }
 
   importSnaps(exe, data) {
@@ -384,27 +527,32 @@ class CheatHistoryStore {
       if (!st) continue;
       // Снимок без привязки к движку не применяем к чужому движку:
       // проверка движка — на стороне восстановления (engineState).
-      // 0.86: импорт — недоверенные данные: чистим состояние (типы, пределы,
-      // только примитивы; объекты/массивы/прототипные ключи отбрасываются).
+      // 0.86/0.87: импорт — недоверенные данные: чистим состояние (типы,
+      // пределы, только примитивы; объекты/массивы/прототипные ключи
+      // отбрасываются). Понимает и map-формат ({id:val}), и массивы [{id,v}].
       const clean = {
         id: 'sn-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 7),
         name: String(s.name || 'Импорт').slice(0, 80),
         t: Number(s.t) || Date.now(),
-        state: sanitizeState(st)
+        state: sanitizeState(st),
+        source: 'import',
+        auto: (s.auto === 1 || s.auto === true) ? 1 : 0,
+        stateId: s.stateId != null ? String(s.stateId).slice(0, 64) : '',
+        target: sanitizeSnapTarget(s.target)
       };
       doc.snaps.push(clean);
       imported++;
     }
-    if (doc.snaps.length > MAX_SNAPS) doc.snaps = doc.snaps.slice(-MAX_SNAPS);
+    trimSnaps(doc);
     if (imported) this.write(exe, doc);
     return imported ? { ok: true, imported: imported } : { ok: false, error: 'нет корректных снимков' };
   }
 }
 
 module.exports = {
-  CheatHistoryStore, isMutatingAct, sanitizeArgs, extractState, restorePlan, restorePlanInfo,
+  CheatHistoryStore, isMutatingAct, sanitizeArgs, extractState, normalizeStateInput, restorePlan, restorePlanInfo,
   sanitizeState, stateDiff,
-  MAX_ENTRIES, MAX_SNAPS, MAX_RESTORE, RESTORE_CHUNK, RESTORE_HARD_LIMIT, maxStateCaps: () => ({
+  MAX_ENTRIES, MAX_SNAPS, MAX_RESTORE, RESTORE_CHUNK, RESTORE_HARD_LIMIT, MAX_STATE_STR, MAX_STATE_BYTES, maxStateCaps: () => ({
     vars: MAX_STATE_VARS, switches: MAX_STATE_SWITCHES, items: MAX_STATE_ITEMS
   }), normExe, keyFor
 };

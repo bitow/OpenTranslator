@@ -16,6 +16,9 @@ flowchart LR
 | `server/cheatmv.js`, `cheatrgss.js`, `cheathist.js` | live cheats, change history and state snapshots (full state + diff) |
 | `server/cheatpresets.js` | user cheat presets (data/cheats/presets.json) |
 | `server/varloc.js` | localization of variable/item names for the UI (data/varloc/) |
+| `server/gameinspector/` | game object inspector: entity model, conditions, relations, preview, engine adapters (`adapters/`) |
+| `server/autotr.js` | background translation of all game text on launch (state in `data/autotr/`) |
+| `public/inspector.js` | MCenter "Inspector" tab module (`window.OTInspector`) |
 | `public/` | UI without a build step (`ui.js` is the shell) |
 | `hooks/` | in-game hooks per engine |
 | `tests/` | standalone tests, no framework |
