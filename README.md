@@ -37,7 +37,7 @@ Version **0.89** — see [CHANGELOG.md](CHANGELOG.md).
 ## Quick start
 
 1. Install [Node.js](https://nodejs.org) 18 or newer (22.15+ recommended: zstd from Node 22.15 is needed for compiled Godot scripts and zstd-compressed Unreal packages). Edge or Chrome is used for the app window.
-2. Download the full package from **Releases** (it contains the third-party runtimes, see [docs/RUNTIME.md](docs/RUNTIME.md)).
+2. Download `OpenTranslator-<version>.zip` from **Releases** (it contains the third-party runtimes, see [docs/RUNTIME.md](docs/RUNTIME.md)).
 3. Run `Start OpenTranslator.bat`.
 4. Add a game in **Library**, press **Run**, then **Start translating**.
 

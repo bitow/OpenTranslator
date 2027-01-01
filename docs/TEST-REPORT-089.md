@@ -162,7 +162,7 @@ guard'ы `refreshSession`, ключи i18n, `GET //` → 400 на живом `cr
 
 ## 8. Релизный пакет 0.89
 
-- Сборка скриптом релиза → `OpenTranslator-0.89-full.zip`
+- Сборка скриптом релиза → `OpenTranslator-0.89.zip` (ранее архив назывался `-full.zip`; с выпуска 0.89 формат имени — `OpenTranslator-<версия>.zip` без суффиксов)
   (1445 файлов, 42.3 МиБ; `data/`, `.git`, `.otbak`, `.log` не входят; включён
   новый файл `tests/fixes-089.test.js`).
 - `node tools/check-release.js <zip> --ver=0.89` → «ИТОГ: пакет полный».
@@ -177,7 +177,7 @@ guard'ы `refreshSession`, ключи i18n, `GET //` → 400 на живом `cr
     stopped»;
   - история: «Snapshot saved» → restore → «Cancel restore» → «Restore cancelled»,
     строка истории — cancelled; JS-ошибок 0.
-- SHA-256 итогового архива — в файле `OpenTranslator-0.89-full.zip.sha256`
+- SHA-256 итогового архива — в файле `OpenTranslator-0.89.zip.sha256`
   (рядом с архивом).
 - Публикация 0.89 не выполнялась (по указанию пользователя).
 
@@ -385,3 +385,13 @@ OpenAI-совместимый мок.
 - Новый `tests/i18n-cmd-089.test.js` (шаблоны, `I18N.cmd` на 4 языках,
   `decodeCommand`, `setBridgePort`/`writeHookConfig`, `rgssRtpPaths`, фильтр Ren'Py).
 - `node tests/run-all.js` — **98 passed, 0 failed**; из распакованного zip — 98 passed.
+
+## 12. Имя релизного пакета
+
+- Начиная с версии 0.89 релизный архив называется по формату
+  **`OpenTranslator-<версия>.zip`** (для 0.89 — `OpenTranslator-0.89.zip`),
+  рядом кладётся `OpenTranslator-0.89.zip.sha256`. Суффикс `-full` больше
+  не используется; содержимое архива по-прежнему полное (со сторонними
+  рантаймами, см. `docs/RUNTIME.md`).
+- Итоговый пакет 0.89: 1448 файлов, `tools/check-release.js --ver=0.89` —
+  «ИТОГ: пакет полный», тесты из распакованного архива — 98 passed, 0 failed.

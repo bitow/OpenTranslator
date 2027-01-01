@@ -22,6 +22,7 @@
 - Hooks (RGSS/VX Ace, Ren'Py, NW.js, direct launch) now receive the actual running server port in their bridge config (previously config.json's port was used, so a server started with --port=N left hooks pointing at the wrong port), and installed RPG Maker RTP (Common Files\Enterbrain\RGSS*) is passed to mkxp-z instead of being cleared — VX Ace games that need the RTP no longer crash when entering a map.
 - Ren'Py: internal hook variables (OT_BRIDGE, OT_HOOK_TOKEN, _ot_fs, …) are hidden from the live variables list and cannot be edited from the UI.
 - Live checks on all engines: MZ (all tabs, static map preview, EN commands), VX Ace/mkxp-z (snapshot, tabs, map events), Ren'Py (live variables + edit round-trip), NW.js (hook hello/font bridge).
+- Release archive naming: `OpenTranslator-<version>.zip` (the `-full` suffix is no longer used; the archive still includes the third-party runtimes).
 
 ## 0.88
 
