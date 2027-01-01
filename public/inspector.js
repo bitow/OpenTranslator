@@ -1267,7 +1267,9 @@
       for (const c of cmds.slice(0, 300)) {
         if (!c || typeof c !== 'object') continue;
         const ind = clamp(int(c.indent, 0), 0, 20);
-        const txt = c.text !== null && c.text !== undefined ? String(c.text) : ('#' + int(c.code, 0));
+        const raw = c.text !== null && c.text !== undefined ? String(c.text) : ('#' + int(c.code, 0));
+        // 0.89 QA-раунд 4: описания команд — через шаблонный перевод I18N.cmd.
+        const txt = (window.I18N && typeof window.I18N.cmd === 'function') ? window.I18N.cmd(raw) : tr(raw);
         h += '<div class="oti-cmd" style="padding-left:' + (ind * 10) + 'px">' + esc(txt) + '</div>';
       }
       if (cmds.length > 300) h += '<p class="hint">… +' + esc(cmds.length - 300) + '</p>';
@@ -1277,7 +1279,7 @@
     }
     h += '<div class="oti-preview-row"><span class="oti-badge acc">' + esc(tr('Предпросмотр — не изменяет игру')) + '</span>';
     const note = (S.preview && S.preview.note) ? String(S.preview.note) : '';
-    if (note) h += '<span class="hint">' + esc(note) + '</span>';
+    if (note) h += '<span class="hint">' + esc(tr(note)) + '</span>';
     h += '</div>';
     h += '<div class="oti-form-row">';
     const runDis = (curMap && capEdit) ? '' : (' disabled title="' + esc(curMap ? capsTitle() : tr('Только для текущей карты')) + '"');

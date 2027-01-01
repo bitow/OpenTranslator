@@ -4810,6 +4810,8 @@ function main() {
 
   app.server.listen(port, '127.0.0.1', () => {
     console.log('OpenTranslator: http://127.0.0.1:' + port);
+    // 0.89 QA-раунд 4: хуки получают фактический порт сервера (даже при --port=N).
+    try { launchLib.setBridgePort(port); } catch (e) { /* noop */ }
     // Свежие хуки — во все игры библиотеки, где они уже стоят (запуск напрямую
     // из проводника тоже должен видеть новые переводы меню/выборов).
     try { const n = refreshInstalledHooks(app); if (n) console.log('Обновлены хуки в папках игр: ' + n); } catch (e) { /* noop */ }

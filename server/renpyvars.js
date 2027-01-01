@@ -26,6 +26,14 @@ const CMD_TTL_MS = 60000;     // неразобранная команда пр�
 const REDELIVER_MS = 10000;   // доставлена, ответа нет — отдать ещё раз
 const MAX_QUEUE = 100;        // потолок очереди на игру
 const MAX_RESULTS = 50;       // сколько последних результатов храним
+// 0.89 QA-раунд 4: служебные переменные, которые хук кладёт в store для себя
+// (мост, токен, путь к читам). В UI переменных их показывать нельзя и менять
+// тоже — иначе пользователь случайно сломает хук.
+const INTERNAL_VARS = new Set(['OT_BRIDGE', 'OT_CHEAT_FILE', 'OT_GAME_EXE', 'OT_HOOK_TOKEN', 'OT_MAPPER', 'OT_TOKEN', 'OT_DIR', 'OT_NODE', '_ot_fs', '_ot_overlay_on', '_OT_CACHE_MAX', '_OT_FAIL_COOLDOWN']);
+function isInternalVar(name) {
+  const n = String(name || '');
+  return INTERNAL_VARS.has(n) || /^_?OT_/.test(n);
+}
 
 // Валидация имени: пустые/дундеры/не-идентификаторы отсекаются.
 // Возвращает '' (ок) или текст ошибки.
@@ -124,6 +132,7 @@ class RenpyVars {
   // (число: >0 — inc, <0 — dec, 0 — inc 0). Ровно одно из двух.
   set(gameExe, name, payload) {
     if (!gameExe) return { ok: false, error: 'нужен gameExe' };
+    if (isInternalVar(name)) return { ok: false, error: 'служебная переменная хука OpenTranslator — менять нельзя' };
     const bad = validateName(name);
     if (bad) return { ok: false, error: bad };
     const p = payload || {};
@@ -150,6 +159,7 @@ class RenpyVars {
   // POST /api/renpy/vars/get: прочитать переменную (repr вернёт хук).
   get(gameExe, name) {
     if (!gameExe) return { ok: false, error: 'нужен gameExe' };
+    if (isInternalVar(name)) return { ok: false, error: 'служебная переменная хука OpenTranslator' };
     const bad = validateName(name);
     if (bad) return { ok: false, error: bad };
     return this._enqueue(gameExe, { op: 'get', name: name });
@@ -233,6 +243,7 @@ class RenpyVars {
     let total = 0;
     for (const name of names) {
       if (validateName(name)) continue;
+      if (isInternalVar(name)) continue;
       const val = sanitizeValue(src[name]);
       if (val === null) continue;
       total++;
@@ -271,4 +282,4 @@ class RenpyVars {
   }
 }
 
-module.exports = { RenpyVars, validateName, sanitizeValue, NAME_RE, MAX_VARS, MAX_VALUE_LEN };
+module.exports = { RenpyVars, validateName, sanitizeValue, NAME_RE, MAX_VARS, MAX_VALUE_LEN, INTERNAL_VARS, isInternalVar };

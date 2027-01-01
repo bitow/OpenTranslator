@@ -20,6 +20,11 @@
 - Dropdowns and opened page sections no longer collapse on live refresh: open `<details>` stay open across snapshot re-renders, and the Inspector card is not rebuilt while a select/input is focused.
 - i18n: new UI strings for the above translated for en/ja/zh/hi.
 
+- QA pass 4: command descriptions in the event preview (and condition phrases) are now translated through placeholder templates for en/ja/zh/hi — all 7371 distinct command texts decoded from a real RPG Maker MV game translate with no leftover Russian; the static preview no longer duplicates the command name.
+- Hooks (RGSS/VX Ace, Ren'Py, NW.js, direct launch) now receive the actual running server port in their bridge config (previously config.json's port was used, so a server started with --port=N left hooks pointing at the wrong port), and installed RPG Maker RTP (Common Files\Enterbrain\RGSS*) is passed to mkxp-z instead of being cleared — VX Ace games that need the RTP no longer crash when entering a map.
+- Ren'Py: internal hook variables (OT_BRIDGE, OT_HOOK_TOKEN, _ot_fs, …) are hidden from the live variables list and cannot be edited from the UI.
+- Live checks on all engines: MZ (all tabs, static map preview, EN commands), VX Ace/mkxp-z (snapshot, tabs, map events), Ren'Py (live variables + edit round-trip), NW.js (hook hello/font bridge).
+
 ## 0.88
 
 - Local LLM `<think>…</think>` reasoning no longer leaks into translations or the cache.

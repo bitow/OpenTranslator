@@ -6079,6 +6079,12 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     604: 'Конец боя', 302: 'Магазин', 303: 'Ввод имени', 351: 'Меню', 352: 'Сохранение', 353: 'Game Over',
     355: 'Скрипт', 655: 'Скрипт (строка)', 356: 'Команда плагина', 357: 'Команда плагина'
   };
+  // 0.89 QA-раунд 4: описания команд событий (серверные шаблоны и сводка)
+  // переводятся шаблонным I18N.cmd на язык интерфейса.
+  function ccCmdTxt(s) {
+    try { if (window.I18N && typeof I18N.cmd === 'function') return I18N.cmd(String(s)); } catch (e) { /* noop */ }
+    return tr(String(s));
+  }
   function ccCmdSummary(code, p) {
     p = Array.isArray(p) ? p : [];
     const s0 = (v) => (v == null ? '' : String(v));
@@ -6240,8 +6246,11 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
       }
       for (const c of list) {
         const nm = CC_CMD[c.c] != null ? CC_CMD[c.c] : ('cmd ' + c.c);
-        const desc = (c.text !== undefined && c.text !== null) ? String(c.text) : ccCmdSummary(c.c, c.p || []);
-        h += '<div class="cc-ev-cmd" style="margin-left:' + (Math.max(0, Math.min(12, Number(c.i) || 0)) * 12) + 'px">' + esc(tr(nm)) + (desc ? ': ' + esc(tr(desc)) : '') + '</div>';
+        // Статический предпросмотр: c.text — уже полное описание команды (не дублируем имя).
+        const fullText = (c.text !== undefined && c.text !== null) ? String(c.text) : null;
+        const desc = fullText !== null ? '' : ccCmdSummary(c.c, c.p || []);
+        const line = fullText !== null ? ccCmdTxt(fullText) : (tr(nm) + (desc ? ': ' + ccCmdTxt(desc) : ''));
+        h += '<div class="cc-ev-cmd" style="margin-left:' + (Math.max(0, Math.min(12, Number(c.i) || 0)) * 12) + 'px">' + esc(line) + '</div>';
       }
       h += '</details>';
     }
@@ -6367,10 +6376,11 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     if (mapBusy) h += '<p class="hint">' + esc(tr('Загрузка карты…')) + '</p>';
     if (mapErr) h += '<p class="hint cc-bad">' + esc(tr('Карта не прочитана') + ': ' + mapErr) + '</p>';
     h += '<div class="cc-canvas-wrap" id="ccCanvasWrap"><canvas id="ccMapCanvas"></canvas></div>';
-    h += '<p class="hint">Карта ' + esc(W) + '×' + esc(H) + ' клеток' +
-      ((view && view.live && Array.isArray(view.pass) && view.pass.length) ? ', проходимость из снимка' : ', проходимость недоступна') +
-      (view && view.live === false ? ' · статически (не текущая карта)' : '') +
-      '. Кликните по событию на карте — увидите его действия.</p>';
+    {
+      const passTxt = (view && view.live && Array.isArray(view.pass) && view.pass.length) ? tr('проходимость из снимка') : tr('проходимость недоступна');
+      const staticTxt = (view && view.live === false) ? (' · ' + tr('статически (не текущая карта)')) : '';
+      h += '<p class="hint">' + esc(tr('Карта') + ' ' + W + '×' + H + ' ' + tr('клеток') + ', ' + passTxt + staticTxt + '. ' + tr('Кликните по событию на карте — увидите его действия.')) + '</p>';
+    }
     const cp = S.cellPick;
     if (cp && Number(cp.mapId) === Number(cur) && Array.isArray(cp.ids) && cp.ids.length > 1) {
       h += '<div class="inline-form" id="ccCellPick"><span class="hint">' + esc(tr('Клетка') + ' ' + cp.x + ',' + cp.y + ' — ' + tr('события') + ':') + '</span>';

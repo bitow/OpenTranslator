@@ -140,6 +140,31 @@ function parseJsonLoose(text) {
   try { return JSON.parse(out); } catch (e2) { return null; }
 }
 
+// Пути RTP для mkxp-z: валидные из конфига игры + установленный на Windows
+// RTP (Common Files\Enterbrain\RGSS*). Несуществующие и мобильные пути отбрасываются.
+function rgssRtpPaths(rgssVer, origCfg) {
+  const out = [];
+  const add = (p) => {
+    const str = String(p == null ? '' : p).trim();
+    if (!str) return;
+    if (/^\/(storage|data)\//.test(str)) return; // Android-пути MTool
+    let ok = false;
+    try { ok = fs.existsSync(str) && fs.statSync(str).isDirectory(); } catch (e) { ok = false; }
+    if (!ok) return;
+    const norm = str.replace(/\\/g, '/').replace(/\/+$/, '');
+    if (!out.includes(norm)) out.push(norm);
+  };
+  const origRtp = (origCfg && Array.isArray(origCfg.RTP)) ? origCfg.RTP : [];
+  for (const p of origRtp) add(p);
+  const roots = [];
+  for (const env of ['ProgramFiles(x86)', 'ProgramFiles']) {
+    try { if (process.env[env]) roots.push(path.join(process.env[env], 'Common Files', 'Enterbrain')); } catch (e) { /* noop */ }
+  }
+  const SUB = { 1: ['RGSS', 'Standard'], 2: ['RGSS2', 'RPGVX'], 3: ['RGSS3', 'RPGVXAce'] };
+  const sub = SUB[rgssVer] || SUB[3];
+  for (const r of roots) add(path.join(r, sub[0], sub[1]));
+  return out;
+}
 function installRgssHook(gameExe, otDir) {
   const gameRoot = path.dirname(gameExe);
   const dataDir = path.join(gameRoot, 'Data');
@@ -182,11 +207,26 @@ function installRgssHook(gameExe, otDir) {
   // rgssVersion: 0 (авто-определение) у mkxp-z иногда ошибается (RGSS3-игра
   // под RGSS1-биндингами виснет, скрипты не исполняются). rvdata2 = VX Ace = 3.
   cfgObj.rgssVersion = rgssVer;   // 1 = XP, 2 = VX, 3 = VX Ace (см. данные выше)
-  // RTP из мобильного mkxp.json указывает на /storage/emulated/0/... —
-  // mkxp-z не монтирует его и роняет RGSS-поток. Чистим список:
-  // игры VX Ace несут своё в Graphics/Audio, RTP не критичен.
-  cfgObj.RTP = [];
-  cfgObj.midiSoundFont = '';
+  // 0.89 QA-раунд 4: RTP. Мобильный mkxp.json указывает на /storage/emulated/0/…
+  // (на Windows такого пути нет), но игры, которым нужен установленный RTP
+  // (VX Ace: Graphics/Tilesets/World_A1 и т.п.), без него падают в Scene_Map.
+  // Оставляем существующие валидные пути и добавляем RTP из Common Files\Enterbrain.
+  {
+    let origCfg = cfgObj;
+    try {
+      const bakP = mkxpCfgPath + '.otbak';
+      if (fs.existsSync(bakP)) {
+        const pj = parseJsonLoose(fs.readFileSync(bakP, 'utf8'));
+        if (pj && typeof pj === 'object' && !Array.isArray(pj)) origCfg = pj;
+      }
+    } catch (e) { /* используем текущий конфиг */ }
+    cfgObj.RTP = rgssRtpPaths(rgssVer, origCfg);
+    cfgObj.midiSoundFont = '';
+    try {
+      const origFont = String((origCfg && origCfg.midiSoundFont) || '');
+      if (origFont && !/^\/storage\//.test(origFont) && fs.existsSync(origFont)) cfgObj.midiSoundFont = origFont;
+    } catch (e) { /* noop */ }
+  }
   // Хук в preload: поток-ожидалка патчит Game_Message, когда он появится.
   // Наследованный preload-список оригинала (win32ext-*-wrap.rb и пр.)
   // рассчитан на мобильный mkxp и роняет игру (libtktk_bitmap.so) —
@@ -343,16 +383,25 @@ function backupSaves(gameExe, otDir) {
 // (нестандартный порт), hookToken — токен X-OT-Hook этой игры (иначе после
 // того, как сервер уже верифицировал хук при запуске через программу, прямой
 // запуск без заголовка получал 403 и перевод не работал).
+// 0.89 QA-раунд 4: фактический порт работающего сервера (важно при запуске с
+// --port=N: config.json может хранить другой порт, и хуки RGSS/Ren'Py/NW писали
+// себе неверный bridge и не находили сервер).
+let runtimeBridgePort = 0;
+function setBridgePort(p) {
+  const n = Number(p) || 0;
+  if (n > 0) runtimeBridgePort = n;
+}
 function hookRuntimeInfo(gameExe) {
   const out = {};
   try {
     const root = path.join(__dirname, '..');
     const dataDir = path.join(root, 'data');
+    let port = runtimeBridgePort || 37883;
     try {
       const cfg = JSON.parse(fs.readFileSync(path.join(dataDir, 'config.json'), 'utf8'));
-      const port = Number(cfg && cfg.port) || 37883;
-      out.bridge = 'http://127.0.0.1:' + port;
+      if (!runtimeBridgePort) port = Number(cfg && cfg.port) || 37883;
     } catch (e) { /* нет конфига — дефолтный порт 37883 */ }
+    out.bridge = 'http://127.0.0.1:' + port;
     if (gameExe) {
       try {
         const sec = String(fs.readFileSync(path.join(dataDir, 'hook-secret'), 'utf8')).trim();
@@ -1550,4 +1599,4 @@ function installIl2CppHook(gameExe, otDir) {
   }, info);
 }
 
-module.exports = { writeHookConfig, uninstallTool, generateBat, launchGame, parseArgs, postLaunch, portOpen, installRenpyHook, installMvHook, installNwHook, installRgssHook, installUnityHook, installIl2CppHook, installWolfHook: wolfLib.installWolfHook, installKrkrHook, installAllHooks, resolveLaunchTarget, godotMainPackArgs, godotInplaceSeam, mainPackSupported, uePatchArgs, ue4ssArgs, ue4ssEnv, findMkxp, backupSaves, importTrsDocForGame };
+module.exports = { writeHookConfig, setBridgePort, rgssRtpPaths, uninstallTool, generateBat, launchGame, parseArgs, postLaunch, portOpen, installRenpyHook, installMvHook, installNwHook, installRgssHook, installUnityHook, installIl2CppHook, installWolfHook: wolfLib.installWolfHook, installKrkrHook, installAllHooks, resolveLaunchTarget, godotMainPackArgs, godotInplaceSeam, mainPackSupported, uePatchArgs, ue4ssArgs, ue4ssEnv, findMkxp, backupSaves, importTrsDocForGame };
