@@ -2,7 +2,7 @@
 
 Local, open-source game translator for Windows. It launches a game with a small hook, translates dialogue and menus on the fly, and caches the result per game.
 
-Version **0.88** — see [CHANGELOG.md](CHANGELOG.md).
+Version **0.89** — see [CHANGELOG.md](CHANGELOG.md).
 
 [Русская версия](README.ru.md)
 

@@ -29,6 +29,20 @@ assert.ok(/\/api\/ui\/hello/.test(appjs) && /\/api\/ui\/ping/.test(appjs) && /\/
 assert.ok(/sendBeacon\('\/api\/ui\/bye'/.test(appjs), 'app.js: bye не отправляется через sendBeacon');
 assert.ok(/\/api\/ui\/hello/.test(overlay) && /\/api\/ui\/ping/.test(overlay),
   'overlay.html: оверлей не шлёт heartbeat окна');
+// Перезапуск на другом порту: окно не должно оставаться на старом адресе.
+assert.ok(/mode:\s*'no-cors'/.test(appjs), 'app.js: нет пробы нового порта после перезапуска');
+assert.ok(/Сервер перезапущен на порту/.test(appjs) && /location\.href\s*=\s*uiOriginForPort/.test(appjs),
+  'app.js: нет перехода на новый порт после перезапуска');
+assert.ok(/Сервер не отвечает \(порт/.test(appjs), 'app.js: нет понятного сообщения, когда сервер не отвечает');
+assert.ok(/visibilitychange/.test(appjs) && /visibilitychange/.test(overlay),
+  'app.js/overlay.html: нет ping при возврате фонового окна');
+// Порог «пропал heartbeat» должен переживать троттлинг таймеров скрытого окна
+// (Chromium будит их не чаще раза в минуту).
+{
+  const srv = fs.readFileSync(path.join(__dirname, '..', 'server', 'index.js'), 'utf8');
+  const mm = srv.match(/uiIdleMs\s*=\s*Number\.isFinite\(o\.uiIdleMs\)\s*\?\s*Math\.max\(50,\s*o\.uiIdleMs\)\s*:\s*(\d+)/);
+  assert.ok(mm && Number(mm[1]) >= 90000, 'server/index.js: uiIdleMs по умолчанию меньше 90 с (умрёт на троттлинге)');
+}
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mto-life-'));
 const state = { restarts: 0, closed: 0 };

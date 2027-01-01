@@ -724,7 +724,12 @@ function createApp(opts) {
   // успевает заново поздороваться), вызываем o.onAllUiClosed: main()
   // останавливает сервер. Без колбэка (тесты, curl) сервер живёт как раньше:
   // «защёлка» срабатывает только после первого hello от UI.
-  const uiIdleMs = Number.isFinite(o.uiIdleMs) ? Math.max(50, o.uiIdleMs) : 7000;
+  // Таймаут «пропал heartbeat»: запас на троттлинг таймеров фонового окна.
+  // Chromium (Edge/Chrome) в скрытом окне старше 5 минут будит таймеры не чаще
+  // раза в минуту; с прежним порогом 7 с heartbeat «замолкал» и сервер выходил,
+  // пока окно свёрнуто или закрыто полноэкранной игрой. Явное закрытие окна
+  // ловится по bye (sendBeacon) и гасит сервер за grace-паузу.
+  const uiIdleMs = Number.isFinite(o.uiIdleMs) ? Math.max(50, o.uiIdleMs) : 120000;
   const uiCloseGraceMs = Number.isFinite(o.uiCloseGraceMs) ? Math.max(0, o.uiCloseGraceMs) : 3000;
   const uiClients = new Map(); // id окна -> метка последнего heartbeat
   let uiSeen = false;

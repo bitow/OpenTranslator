@@ -224,6 +224,9 @@ if (window.visualViewport && window.visualViewport.addEventListener) {
   }
   beat('/api/ui/hello');
   setInterval(function () { beat('/api/ui/ping'); }, 2000);
+  // Фоновое окно будит таймеры редко — при возврате окна шлём ping сразу.
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) beat('/api/ui/ping'); });
+  window.addEventListener('focus', function () { beat('/api/ui/ping'); });
   window.addEventListener('pagehide', bye);
   window.addEventListener('beforeunload', bye);
 })();

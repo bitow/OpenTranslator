@@ -783,36 +783,70 @@ $('#btnSave').addEventListener('click', async () => {
   } catch (e) { $('#saveMsg').textContent = 'Ошибка сохранения: ' + ((e && e.message) || e); }
 });
 
-// Перезапуск сервера из UI: сервер отвечает и поднимает новый процесс;
-// страница опрашивает /api/config, пока он не поднимется, и заново
-// регистрируется как окно программы (heartbeat присутствия).
+// Перезапуск сервера из UI: сервер отвечает и поднимает новый процесс.
+// Порт после перезапуска может смениться (настройка «Порт моста» / --port),
+// поэтому страница опрашивает и текущий адрес, и порт из настроек, а при
+// переезде переходит на новый адрес — иначе окно осталось бы на «мёртвом»
+// порту: «Сервер не ответил после перезапуска», а следующий клик по кнопке —
+// «Ошибка: Failed to fetch».
+function uiOriginForPort(port) {
+  return location.protocol + '//' + (location.hostname || '127.0.0.1') + ':' + port;
+}
+// Есть ли кто-то на порту: запрос no-cors (обычный fetch на чужой localhost-порт
+// упрётся в CORS-гвардию сервера) — важно, что TCP-соединение установилось.
+function uiPortAlive(port, timeoutMs) {
+  const ctl = (typeof AbortController === 'function') ? new AbortController() : null;
+  const timer = setTimeout(() => { if (ctl) ctl.abort(); }, timeoutMs || 1500);
+  return fetch(uiOriginForPort(port) + '/api/config?probe=' + Date.now(),
+    { mode: 'no-cors', cache: 'no-store', signal: ctl ? ctl.signal : undefined })
+    .then(() => true, () => false)
+    .then(v => { clearTimeout(timer); return v; });
+}
 $('#btnRestartServer').addEventListener('click', async () => {
   const msg = $('#restartMsg');
+  const btn = $('#btnRestartServer');
+  const portNow = Number(location.port) || 80;
+  const portCfg = Number(CFG && CFG.port) || portNow;
+  if (btn) btn.disabled = true;
+  const say = (text, clearMs) => {
+    msg.textContent = text;
+    if (btn) btn.disabled = false;
+    if (clearMs) setTimeout(() => { msg.textContent = ''; }, clearMs);
+  };
+  const aliveNow = () => fetch('/api/config?probe=' + Date.now(), { cache: 'no-store' })
+    .then(r => r.ok, () => false);
+  const goPort = (port) => {
+    msg.textContent = tr('Сервер перезапущен на порту') + ' ' + port + ' — ' + tr('открываю…');
+    location.href = uiOriginForPort(port) + (location.pathname || '/') + (location.search || '') + (location.hash || '');
+  };
   msg.textContent = 'Перезапускаю сервер…';
+  let postOk = false;
   try {
     const r = await api('/api/server/restart', { method: 'POST' });
-    if (r && r.restarting === false) { msg.textContent = 'Сервер не поддерживает перезапуск.'; return; }
-  } catch (e) {
-    msg.textContent = 'Ошибка: ' + e.message;
+    if (r && r.restarting === false) { say('Сервер не поддерживает перезапуск.'); return; }
+    postOk = true;
+  } catch (e) { postOk = false; }
+  if (!postOk) {
+    // Этот адрес уже не отвечает: окно осталось на старом порту после смены
+    // настройки или сервер не запущен. Пробуем порт из настроек.
+    if (await aliveNow()) { say(tr('Сервер уже работает.'), 5000); try { startUiPresence(); } catch (e) { /* noop */ } return; }
+    if (portCfg !== portNow && await uiPortAlive(portCfg, 1500)) { goPort(portCfg); return; }
+    say(tr('Сервер не отвечает (порт') + ' ' + portNow + '). ' + tr('Запустите OpenTranslator заново.'), 10000);
     return;
   }
-  let up = false;
+  await new Promise(res => setTimeout(res, 700)); // старый процесс успевает выйти
+  let up = false, target = portNow;
   for (let i = 0; i < 40; i++) {
     await new Promise(res => setTimeout(res, 500));
-    try {
-      const res = await fetch('/api/config', { cache: 'no-store' });
-      if (res.ok) { up = true; break; }
-    } catch (e) { /* сервер ещё поднимается */ }
+    if (await aliveNow()) { up = true; target = portNow; break; }
+    if (portCfg !== portNow && await uiPortAlive(portCfg, 1200)) { up = true; target = portCfg; break; }
   }
-  if (up) {
-    msg.textContent = 'Сервер перезапущен.';
-    toast('Сервер перезапущен.');
-    try { startUiPresence(); } catch (e) { /* noop */ }
-    try { await loadConfig(); } catch (e) { /* noop */ }
-  } else {
-    msg.textContent = 'Сервер не ответил после перезапуска.';
-  }
-  setTimeout(() => { msg.textContent = ''; }, 5000);
+  if (!up) { say('Сервер не ответил после перезапуска.', 8000); return; }
+  if (target !== portNow) { goPort(target); return; }
+  say('Сервер перезапущен.', 5000);
+  toast('Сервер перезапущен.');
+  try { startUiPresence(); } catch (e) { /* noop */ }
+  try { await loadConfig(); } catch (e) { /* noop */ }
 });
 
 // ---------- присутствие окна программы ----------
@@ -846,6 +880,10 @@ function sendUiPresenceBye() {
 }
 window.addEventListener('pagehide', sendUiPresenceBye);
 window.addEventListener('beforeunload', sendUiPresenceBye);
+// Скрытое окно браузер будит редко (таймеры — не чаще раза в минуту), поэтому
+// при возврате окна шлём ping сразу, не дожидаясь setInterval.
+document.addEventListener('visibilitychange', () => { if (!document.hidden) uiPresencePost('/api/ui/ping'); });
+window.addEventListener('focus', () => { uiPresencePost('/api/ui/ping'); });
 startUiPresence();
 
 $('#btnTestEngine').addEventListener('click', async () => {

@@ -2,6 +2,12 @@
 
 [Русская версия](CHANGELOG.ru.md)
 
+## 0.89
+
+- Restarting the server from the UI after changing the bridge port now moves the app window to the new port instead of leaving it on the dead one ("the server did not respond", then "Failed to fetch" on the next click).
+- Restart button: disabled while restarting; a page left on a port with no server probes the port from settings (reopens the UI there when it answers), otherwise shows "Server is not responding (port N). Start OpenTranslator again."
+- A hidden window (minimized or behind a fullscreen game) no longer stops the server: the heartbeat idle timeout tolerates browser timer throttling, and the UI sends a heartbeat as soon as the window becomes visible again.
+
 ## 0.88
 
 - Local LLM `<think>…</think>` reasoning no longer leaks into translations or the cache.
