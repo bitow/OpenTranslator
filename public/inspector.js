@@ -68,7 +68,7 @@
     caps: null, capsFor: '', capsEngine: '', capsErr: '', capsLoading: false, capsBusy: '',
     type: 'actor', q: '',
     list: [], listTotal: 0, listLoading: false, listErr: '', listSeq: 0, listTimer: null,
-    sel: null, entity: null, entityErr: '', entityLoading: false, history: [],
+    sel: null, entity: null, entityErr: '', entityLoading: false, silentBusy: false, history: [],
     historyLoading: false, histSeq: 0,
     relations: null, relErr: '', preview: null, previewErr: '',
     entSeq: 0, liveTimer: null,
@@ -272,7 +272,7 @@
 
   // ---------- статус карточки ----------
   function statusBlockHtml() {
-    const busy = S.busy || S.entityLoading;
+    const busy = S.busy || (S.entityLoading && !S.silentBusy);
     const txt = S.status || (busy ? tr('Загрузка…') : '');
     if (!busy && !txt) return '';
     const cls = S.statusType === 'bad' ? ' bad' : (S.statusType === 'ok' ? ' ok' : '');
@@ -404,6 +404,9 @@
         '</button>';
     }
     el.innerHTML = h;
+    // 0.89 QA: иконки строк (IconSet/персонажи) — та же подстановка background-image,
+    // что и в карточке: раньше для списка не вызывалась, иконки не загружались.
+    applyCardAssets(el);
   }
 
   function applyListSel() {
@@ -867,7 +870,10 @@
   async function loadCheatHistory(key) {
     if (!S.exe || !S.ctx || !S.sel) return;
     const seq = ++S.histSeq;
-    S.historyLoading = true;
+    // 0.89 QA: при фоновом обновлении той же сущности не показывать «Загрузка…»
+    // (иначе html карточки чередовался «Загрузка…»/«Записей нет.» каждую секунду
+    // и карточка перестраивалась/мигала).
+    if (S.renderedKey !== key) S.historyLoading = true;
     let r = null;
     try {
       // Путь истории собираем из частей: модуль инспектора не должен
@@ -1401,9 +1407,16 @@
     const key = selKeyOf(S.sel);
     captureCardState(key);
     S.renderedKey = key;
-    card.innerHTML = buildCardHtml(key);
-    restoreCardState(key);
-    applyCardAssets(card);
+    const html = buildCardHtml(key);
+    // 0.89 QA: живое обновление раз в ~1 с перерисовывало карточку целиком
+    // (сброс раскрытых секций, мигание, сдвиг строк). Перестраиваем DOM только
+    // когда разметка реально изменилась.
+    if (card.__otiHtml !== html) {
+      card.innerHTML = html;
+      card.__otiHtml = html;
+      restoreCardState(key);
+      applyCardAssets(card);
+    }
   }
 
   // ---------- загрузка: возможности движка ----------
@@ -1495,13 +1508,17 @@
 
   // ---------- загрузка: сущность + связи + предпросмотр ----------
   async function loadEntity(opts) {
+    const silent = !!(opts && opts.silent);
     const sel = S.sel;
     if (!sel || !S.exe || !S.ctx) { renderCard(); return; }
     const key = selKeyOf(sel);
     const seq = ++S.entSeq;
     S.entityLoading = true;
+    S.silentBusy = silent;
     S.entityErr = '';
-    renderCard();
+    // 0.89 QA: фоновое (silent) обновление по снимку не показывает «Загрузка…» —
+    // иначе строка статуса мигала и сдвигала карточку вниз/вверх каждую секунду.
+    if (!silent) renderCard();
     const qs = entityQs(sel);
     const base = 'gameExe=' + encodeURIComponent(S.exe);
     let er = null, rr = null, pr = null;
@@ -1525,6 +1542,7 @@
     }
     if (seq !== S.entSeq || !S.mounted || key !== selKeyOf(S.sel)) return;
     S.entityLoading = false;
+    S.silentBusy = false;
     if (er && er.ok !== false && er.entity && typeof er.entity === 'object') {
       S.entity = er.entity;
       S.entityErr = '';
@@ -2171,6 +2189,7 @@
     S.bind = null;
     S.mounted = false;
     S.entityLoading = false;
+    S.silentBusy = false;
     S.listLoading = false;
     S.historyLoading = false;
     S.busy = false;

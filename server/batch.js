@@ -85,6 +85,31 @@ function detectEngine(gameExe) {
   return 'other';
 }
 
+// 0.89 QA: строки из JS-плагинов и скриптов (журналы квестов, книги предметов,
+// встроенные сообщения плагинов). Раньше экстрактор читал только data/*.json,
+// поэтому plugins.js и js/plugins/*.js в автоперевод не попадали.
+function collectJsStrings(text, out, seen, cap, enMode) {
+  const src = String(text || '');
+  const re = /'(?:[^'\\\r\n]|\\.)*'|"(?:[^"\\\r\n]|\\.)*"|`(?:[^`\\]|\\.)*`/g;
+  let m;
+  while ((m = re.exec(src)) !== null) {
+    if (out.length >= cap) return;
+    let v = m[0].slice(1, -1);
+    if (v.indexOf('\\') >= 0) {
+      v = v.replace(/\\n/g, ' ').replace(/\\t/g, ' ').replace(/\\'/g, "'").replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+    }
+    const t = v.trim();
+    if (t.length < 2 || t.length > 600) continue;
+    if (enMode) {
+      if (t.length < 4 || CJK.test(t) || CYR.test(t) || seen.has(t)) continue;
+      if (!/[A-Za-z]{2,}/.test(t) || !/\s/.test(t) || /^[a-z0-9_\/.\\-]+$/i.test(t)) continue;
+      if (/[{}();=<>\[\];]/.test(t)) continue; // код, а не текст интерфейса
+    } else if (!CJK.test(t) || CYR.test(t) || seen.has(t)) continue;
+    seen.add(t);
+    out.push(t);
+  }
+}
+
 // Собирает CJK-строки из data-JSON MV/MZ (www/data/*.json; MZ — data/*.json).
 // «Сценарий» MV лежит в JSON-данных (реплики событий, тексты команд);
 // уже-переведённые (кириллица) и короткие строки пропускаем, дедупим,
@@ -120,6 +145,31 @@ function extractMvStrings(gameDir, cap, enMode) {
       })(doc);
     }
     if (out.length) break; // www/data приоритетнее (MZ-раскладка — запасной путь)
+  }
+  // 0.89 QA: JS-плагины и скрипты (plugins.js, js/plugins/*.js, js/*.js).
+  {
+    const jsDirs = [path.join(gameDir, 'www', 'js'), path.join(gameDir, 'js')];
+    for (const jd of jsDirs) {
+      if (out.length >= cap) break;
+      let ents = [];
+      try { ents = fs.readdirSync(jd, { withFileTypes: true }); } catch (e) { continue; }
+      const pj = path.join(jd, 'plugins.js');
+      if (fs.existsSync(pj)) {
+        try { collectJsStrings(fs.readFileSync(pj, 'utf8'), out, seen, cap, enMode); } catch (e) { /* noop */ }
+      }
+      const files = [];
+      for (const e of ents) {
+        if (e.isFile() && /\.js$/i.test(e.name) && e.name !== 'plugins.js' && !/^ot_hook/i.test(e.name)) files.push(path.join(jd, e.name));
+      }
+      try {
+        for (const f of fs.readdirSync(path.join(jd, 'plugins'))) if (/\.js$/i.test(f)) files.push(path.join(jd, 'plugins', f));
+      } catch (e) { /* нет каталога plugins */ }
+      for (const f of files) {
+        if (out.length >= cap) break;
+        try { collectJsStrings(fs.readFileSync(f, 'utf8'), out, seen, cap, enMode); } catch (e) { /* noop */ }
+      }
+      if (out.length) break;
+    }
   }
   if (!enMode && out.length < 5) {
     // EN-фолбэк только для англоязычных игр: EN-строк должно быть на порядок больше.

@@ -8,6 +8,10 @@
 - Restart button: disabled while restarting; a page left on a port with no server probes the port from settings (reopens the UI there when it answers), otherwise shows "Server is not responding (port N). Start OpenTranslator again."
 - A hidden window (minimized or behind a fullscreen game) no longer stops the server: the heartbeat idle timeout tolerates browser timer throttling, and the UI sends a heartbeat as soon as the window becomes visible again.
 - QA pass on the live UI with real games (RPG Maker MV/MZ/VX Ace, Ren'Py, NW.js): Cancel button for a background snapshot restore (the cancel endpoint existed but was not wired to the UI); manual Start/Stop buttons for background auto-translation in the sidebar; Delete button for uploaded background images; `GET //` now returns 400 instead of 500; missing English strings and icon button names added; tab list gets `role=tab`/`aria-selected` and arrow-key navigation; duplicate dialog no longer stacks listeners; dead `alwaysSpeedUp` handler removed; null-guards in session refresh.
+- QA pass 2 (user-reported): the game pickers in the File manager, code eval, Audio and Game font groups are refreshed whenever the library changes (previously they were filled once at page load and stayed empty after adding a game without a reload).
+- Inspector: list icons (IconSet / character sprites) are now loaded; a live snapshot refresh no longer rebuilds the entity card, flashes "Loading…" or shifts rows (silent reload, history placeholder only for a newly opened entity, DOM updated only when the markup really changed).
+- Translation coverage: MV/MZ full-text extraction now also scans `js/plugins.js`, `js/plugins/*.js` and `js/*.js` (quest journals, item/enemy books, plugin messages); the MV/MZ hook translates text drawn via `Window_Base.drawTextEx` (custom windows, quest logs, popups).
+- i18n: about 190 more UI strings (inspector categories, capability badges, event command names, messages, inspector engine notes) translated for en/ja/zh/hi; leftover fragments such as backup/trash counters, "Search everywhere", "in stock", "Quantity", "Set quantity".
 
 ## 0.88
 

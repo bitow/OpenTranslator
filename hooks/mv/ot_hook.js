@@ -1683,6 +1683,43 @@
     return true;
   }
 
+  // 0.89 QA: произвольные окна (журналы квестов, книги предметов/врагов,
+  // всплывающие уведомления плагинов) рисуют текст через Window_Base.drawTextEx
+  // целиком, а не через Game_Message.add — переводим строку синхронно из кэша
+  // (или запросом к мосту), как это уже сделано для Bitmap.drawText.
+  var drawTextExWrapped = false;
+  function wrapDrawTextEx() {
+    var WB = window.Window_Base;
+    if (drawTextExWrapped || !WB || !WB.prototype || typeof WB.prototype.drawTextEx !== 'function') return drawTextExWrapped;
+    var origEx = WB.prototype.drawTextEx;
+    var ESC = String.fromCharCode(27);
+    function trLine(ln) {
+      if (!ln) return ln;
+      if (cache[ln] !== undefined) return cache[ln] === ln ? ln : cache[ln];
+      var sd = syncTranslate(ln);
+      return (sd && sd !== ln) ? sd : ln;
+    }
+    WB.prototype.drawTextEx = function (text, x, y, maxWidth) {
+      try {
+        if (mapperOn && typeof text === 'string' && text) {
+          // строки с управляющими кодами (\C[..], \n и т.п.) не трогаем — разметку
+          // разбирает движок; переводим только «чистый» текст (и построчно).
+          if (text.indexOf(ESC) === -1) {
+            if (text.indexOf('\n') >= 0) {
+              text = text.split('\n').map(trLine).join('\n');
+            } else {
+              text = trLine(text);
+            }
+          }
+        }
+      } catch (e) { /* noop */ }
+      return origEx.call(this, text, x, y, maxWidth);
+    };
+    drawTextExWrapped = true;
+    bootLog('wrap: Window_Base.drawTextEx — перевод произвольных окон (журналы/книги/попапы)');
+    return true;
+  }
+
   // ============================================================
   // Обход окон текущей сцены (титульное меню и любые уже созданные окна):
   // окна могли построить список команд ДО установки обёрток (скрипты MZ
@@ -1759,6 +1796,7 @@
   wrapWhenReady();
   wrapCommandText();
   wrapDrawText();
+  wrapDrawTextEx();
   sweepWindows();
   setInterval(sweepWindows, 1200);
   // : опрос очереди eval-моста (старт + каждые 0.4 с). На boot
@@ -1772,6 +1810,7 @@
   var iv = setInterval(function () {
     var okCmd = wrapCommandText();
     wrapDrawText();
-    if ((wrapFontScale() && wrapLineHeight() && wrapWhenReady() && okCmd && drawTextWrapped) || ++tries > 1200) clearInterval(iv);
+    wrapDrawTextEx();
+    if ((wrapFontScale() && wrapLineHeight() && wrapWhenReady() && okCmd && drawTextWrapped && drawTextExWrapped) || ++tries > 1200) clearInterval(iv);
   }, 100);
 })();

@@ -941,6 +941,16 @@ let libAllGames = null;   // полный список из /api/library (пои
 let libLoadSeq = 0;       // номер последнего запроса списка — старые ответы не перетирают свежие
 let libUrlGameUsed = false; // ?game=<id> применяем один раз при первом рендере (дальше — выбор пользователя)
 
+// 0.89 QA: выпадающие списки игр (#fmGame, #mvEvalGame, #bgmGame, #toolFontGame) раньше
+// заполнялись только один раз при загрузке страницы: добавил игру в Библиотеке без
+// перезагрузки — в «Файлах игры» и других вкладках список игр оставался пустым.
+function refreshGamePickers() {
+  try { if (typeof toolFontFillGames === 'function') toolFontFillGames(); } catch (e) { /* noop */ }
+  try { if (typeof fillBgmGames === 'function') fillBgmGames(); } catch (e) { /* noop */ }
+  try { if (typeof fmLoadGames === 'function') fmLoadGames(); } catch (e) { /* noop */ }
+  try { if (typeof mvEvalLoadGames === 'function') mvEvalLoadGames(); } catch (e) { /* noop */ }
+}
+
 async function loadLibrary() {
   const seq = ++libLoadSeq;
   libSkeleton(true);
@@ -957,7 +967,7 @@ async function loadLibrary() {
   if (seq !== libLoadSeq) return; // устаревший ответ — список уже перезапрошен
   libSkeleton(false);
   libAllGames = games;
-  if (typeof toolFontFillGames === 'function') toolFontFillGames();
+  refreshGamePickers();
   renderLibraryList();
 }
 
@@ -1564,22 +1574,28 @@ bgmAudioEl.addEventListener('play', () => { $('#bgmPlay').textContent = '⏸'; }
 bgmAudioEl.addEventListener('pause', () => { $('#bgmPlay').textContent = '▶'; });
 
 // Наполнить селект игр и показать плейлист выбранной игры при загрузке.
-api('/api/library').then(games => {
-  libGames = games; // клик по строке Библиотеки ищет игру в этом кэше
-  const sel = $('#bgmGame');
-  if (!sel) return;
-  sel.innerHTML = '';
-  for (const g of games) {
-    const o = document.createElement('option');
-    o.value = g.id; o.textContent = g.name;
-    sel.appendChild(o);
-  }
-  let savedId = null;
-  try { savedId = localStorage.getItem('ot.selectedGame'); } catch (e) { /* нет localStorage */ }
-  const g = (savedId && games.find(x => x.id === savedId)) || games[0] || null;
-  if (g) { sel.value = g.id; bgmLoadList(g.exe).catch(() => { /* сервер не отвечает */ }); }
-  else $('#bgmList').innerHTML = '<p class="hint">Добавьте игру в Библиотеке — плейлист соберётся из её папки.</p>';
-}).catch(() => { /* сервер не отвечает */ });
+// 0.89 QA: вынесено в функцию — вызывается и при обновлении библиотеки.
+function fillBgmGames() {
+  return api('/api/library').then(games => {
+    libGames = games; // клик по строке Библиотеки ищет игру в этом кэше
+    const sel = $('#bgmGame');
+    if (!sel) return;
+    const prev = sel.value;
+    sel.innerHTML = '';
+    for (const g of games) {
+      const o = document.createElement('option');
+      o.value = g.id; o.textContent = g.name;
+      sel.appendChild(o);
+    }
+    let savedId = null;
+    try { savedId = localStorage.getItem('ot.selectedGame'); } catch (e) { /* нет localStorage */ }
+    const wantId = (prev && games.some(x => x.id === prev)) ? prev : savedId;
+    const g = (wantId && games.find(x => x.id === wantId)) || games[0] || null;
+    if (g) { sel.value = g.id; if (sel.value !== prev) bgmLoadList(g.exe).catch(() => { /* сервер не отвечает */ }); }
+    else $('#bgmList').innerHTML = '<p class="hint">Добавьте игру в Библиотеке — плейлист соберётся из её папки.</p>';
+  }).catch(() => { /* сервер не отвечает */ });
+}
+fillBgmGames();
 
 $('#addForm').addEventListener('submit', async ev => {
   ev.preventDefault();
