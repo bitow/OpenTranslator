@@ -16,6 +16,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const http = require('http');
+const crypto = require('crypto');
 const varloc = require('../server/varloc');
 const { CheatPresetStore } = require('../server/cheatpresets');
 const { Fm } = require('../server/fm');
@@ -246,8 +247,14 @@ function req(port, method, p, body, headers) {
     r = await req(port, 'POST', '/api/hook/hello', { exe: 'relative/Game.exe', info: {} });
     assert.strictEqual(r.code, 200);
     assert.ok(!fs.existsSync(path.join(ROOT, 'relative')), 'относительный путь не создаёт файлов');
+    // 0.93 (SEC-01): Origin: null без токена больше не принимается; с валидным
+    // токеном хука — принимается (так шлют хуки 0.90+).
     r = await req(port, 'POST', '/api/hook/hello', { exe: gameExe, info: { engine: 'mv', probe: 'Привет' } }, { Origin: 'null' });
-    assert.strictEqual(r.code, 200, 'bridge Origin null разрешён');
+    assert.strictEqual(r.code, 403, 'bridge Origin null без токена → 403');
+    const sec0 = fs.readFileSync(path.join(tmp, 'hook-secret'), 'utf8').trim();
+    const tok0 = crypto.createHash('sha256').update(sec0 + '\n' + gameExe.trim().toLowerCase().replace(/\//g, '\\'), 'utf8').digest('hex').slice(0, 32);
+    r = await req(port, 'POST', '/api/hook/hello', { exe: gameExe, info: { engine: 'mv', probe: 'Привет' } }, { Origin: 'null', 'X-OT-Hook': tok0 });
+    assert.strictEqual(r.code, 200, 'bridge Origin null с токеном → 200: ' + (r.raw || JSON.stringify(r.json)));
     const marker = path.join(gameDir, 'ot_hook_ok.json');
     assert.ok(fs.existsSync(marker), 'маркер рядом с существующим .exe создан');
     const ji = JSON.parse(fs.readFileSync(marker, 'utf8'));

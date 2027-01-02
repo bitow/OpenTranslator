@@ -112,7 +112,7 @@
   // Beacons: fire-and-forget async fetch — диагностика без node-интеграции.
   function beacon(obj) {
     try {
-      if (obj && obj.info && typeof obj.info === 'object' && !obj.info.version) obj.info.version = '0.92';
+      if (obj && obj.info && typeof obj.info === 'object' && !obj.info.version) obj.info.version = '0.93';
       fetch(BRIDGE + '/api/hook/hello', {
         method: 'POST',
         headers: hookHeaders({ 'Content-Type': 'text/plain' }),
@@ -887,8 +887,8 @@
       var scn = '';
       try { scn = (SceneManager._scene.constructor && SceneManager._scene.constructor.name) || ''; } catch (eSc) { /* noop */ }
       bridgePostAsync('/api/hook/ready', {
-        exe: GAME_EXE, version: '0.92', engine: eng,
-        info: { stage: 'scene', scene: scn, engine: eng, version: '0.92', via: 'mv-hook' }
+        exe: GAME_EXE, version: '0.93', engine: eng,
+        info: { stage: 'scene', scene: scn, engine: eng, version: '0.93', via: 'mv-hook' }
       }, true);
       try { bootLog('ready: scene ' + scn + ' engine ' + eng); } catch (eBg) { /* noop */ }
     } catch (e) { /* noop */ }
@@ -1710,7 +1710,7 @@
     // Пробный перевод сквозь тот же канал — доказательство, что мост из
     // страницы игры работает end-to-end (0.90: без sync XHR).
     var probeResult = translate('こんにちは');
-    var info = { title: document.title, node: hasNode, href: location.href, probe: probeResult, locale: window.__otLocale || '', version: '0.92' };
+    var info = { title: document.title, node: hasNode, href: location.href, probe: probeResult, locale: window.__otLocale || '', version: '0.93' };
     // : отметка фона в hello-маркере (live-доказательство слоёв).
     if (bgActive()) info.bg = (window.__otBg && window.__otBg.layers) ? 'layers:' + window.__otBg.layers : 'on';
     bridgePostAsync('/api/hook/hello', { exe: GAME_EXE, info: info }, true, function () { helloBusy = false; });

@@ -127,8 +127,8 @@
   }
 
   function container() { return S.el || document.getElementById('saveEditorPanel'); }
-  function render() {
-    var el = container();
+  function render(el) {
+    el = el || container();
     if (!el) return;
     el.innerHTML = outerHtml();
     bind(el);
@@ -237,13 +237,15 @@
   }
 
   function init() {
-    if (S.inited) return;
     var el = document.getElementById('saveEditorPanel');
     if (!el) return;
-    S.inited = true;
+    // 0.93 (FE-04): возвращаем контейнер вкладки «Инструменты» — после mount()
+    // из центра читов синглтон S.el оставался на его (уже удалённой) карточке.
     S.el = el;
+    if (S.inited) { render(el); return; }
+    S.inited = true;
     S.exe = selectedExe();
-    render();
+    render(el);
   }
   function refresh() {
     init();
@@ -261,7 +263,7 @@
     if (!el) return;
     S.el = el; S.exe = String((ctx && (ctx.exe || ctx.gameExe)) || selectedExe());
     S.saves = []; S.selId = ''; S.doc = null; S.backups = []; S.err = ''; S.msg = '';
-    render();
+    render(el);
     if (S.exe) loadList();
   }
   global.OTSaveEditor = { init: init, refresh: refresh, loadList: loadList, mount: mount, state: function () { return S; } };

@@ -96,7 +96,7 @@ app.server.on('listening', async () => {
     r = await req(port, 'POST', '/api/game/translate', { Origin: 'chrome-extension://abcdef' }, { text: 'x', gameExe: exe });
     assert.ok(r.code !== 403, 'bridge /api/game/translate открыт для chrome-extension Origin (code=' + r.code + ')');
     r = await req(port, 'GET', '/api/game/commands?gameExe=' + encodeURIComponent(exe), { Origin: 'null' });
-    assert.ok(r.code !== 403, 'bridge /api/game/commands открыт для file:// (Origin null)');
+    assert.strictEqual(r.code, 403, '0.93/SEC-01: Origin null без токена → 403');
     r = await req(port, 'GET', '/api/mv/result?id=nope', { Origin: 'https://evil.example' });
     assert.strictEqual(r.code, 403, 'не-bridge эндпоинт /api/mv/result чужому Origin -> 403');
 

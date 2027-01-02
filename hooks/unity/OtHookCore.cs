@@ -81,7 +81,7 @@ namespace OpenTranslator
         // 0.90: кэп кэша (FIFO), фоновая очередь перевода и негативный TTL.
         // Всё под _cacheLock (Monitor, без lock — legacy Mono 2.0).
         private const int CacheMax = 5000;
-        private const string HookVersion = "0.90";
+        private const string HookVersion = "0.93";
         private const int TrTimeoutMs = 2000;
         private const double FailTtlSec = 5.0;
         private static readonly List<string> _cacheOrder = new List<string>();

@@ -9,10 +9,15 @@
 // как пропуск без очереди.
 // ============================================================
 class Scheduler {
-  constructor() {
+  constructor(opts) {
+    const o = opts || {};
     this.q = [];
     this.active = new Map(); // key -> count
     this.seq = 0;
+    // 0.93 (TR-19/QA-06): потолок очереди — иначе при недоступном движке
+    // очередь росла без ограничения; переполнение = быстрый отказ 429.
+    this.maxQueue = (Number.isFinite(Number(o.maxQueue)) && Number(o.maxQueue) > 0) ? Math.floor(Number(o.maxQueue)) : 2000;
+    this.rejected = 0;
   }
 
   _can(job) {
@@ -29,19 +34,33 @@ class Scheduler {
     return e;
   }
 
-  // limits: [{key, max}], fn: () => Promise, opts: { signal, prio }
+  // limits: [{key, max}], fn: () => Promise, opts: { signal, prio, dedupeKey }
   run(limits, fn, opts) {
     const o = opts || {};
     const signal = o.signal || null;
-    return new Promise((resolve, reject) => {
+    // 0.93 (TR-19): дедупликация одинаковых ожидающих задач по ключу.
+    if (o.dedupeKey) {
+      const ex = this.q.find(j => j.dedupeKey === o.dedupeKey && !j.settled && !j.running);
+      if (ex) return ex.shared;
+    }
+    if (this.q.length >= this.maxQueue) {
+      this.rejected++;
+      const e = new Error('очередь переводов переполнена (' + this.maxQueue + ')');
+      e.status = 429; e.code = 'EQUEUE';
+      return Promise.reject(e);
+    }
+    const job = {
+      limits: Array.isArray(limits) ? limits.filter(l => l && l.key && l.max > 0) : [],
+      fn: fn, resolve: null, reject: null,
+      prio: Number.isFinite(Number(o.prio)) ? Number(o.prio) : 0,
+      seq: ++this.seq, signal: signal, onAbort: null,
+      running: false, settled: false, aborted: false,
+      dedupeKey: o.dedupeKey ? String(o.dedupeKey) : null, shared: null
+    };
+    const p = new Promise((resolve, reject) => {
+      job.resolve = resolve;
+      job.reject = reject;
       if (signal && signal.aborted) { reject(this._abortErr()); return; }
-      const job = {
-        limits: Array.isArray(limits) ? limits.filter(l => l && l.key && l.max > 0) : [],
-        fn: fn, resolve: resolve, reject: reject,
-        prio: Number.isFinite(Number(o.prio)) ? Number(o.prio) : 0,
-        seq: ++this.seq, signal: signal, onAbort: null,
-        running: false, settled: false, aborted: false
-      };
       if (signal) {
         job.onAbort = () => {
           job.aborted = true;
@@ -64,6 +83,8 @@ class Scheduler {
       this.q.push(job);
       this._drain();
     });
+    job.shared = p;
+    return p;
   }
 
   _detach(job) {

@@ -68,6 +68,41 @@ const MAX_STATE_BYTES = Math.floor(1.5 * 1024 * 1024);
 // Предел JSON-значения — как у var.json (65536 байт), плюс общий бюджет.
 const MAX_STATE_OBJ = varjson.DEFAULT_LIMITS.maxBytes;
 const BAD_STATE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+// 0.93 (MC-05/MC-06/MC-09): строгие границы игровых ID и чисел. Раньше
+// 1e21/999999999 попадали в план, дробные ID округлялись Math.floor, а
+// NaN/Infinity/null/true превращались в 0/1 и удаляли предметы.
+const MAX_GAME_ID = 1000000;
+function safeGameId(v) {
+  if (typeof v === 'number') {
+    return (Number.isSafeInteger(v) && v > 0 && v <= MAX_GAME_ID) ? v : null;
+  }
+  if (typeof v === 'string') {
+    if (!/^[1-9]\d{0,6}$/.test(v)) return null;
+    const n = Number(v);
+    return (Number.isSafeInteger(n) && n > 0 && n <= MAX_GAME_ID) ? n : null;
+  }
+  return null;
+}
+function strictCount(v) {
+  if (typeof v === 'number') {
+    if (!Number.isFinite(v) || v < 0) return null;
+    const n = Math.floor(v);
+    return n <= 99999999 ? n : null;
+  }
+  if (typeof v === 'string' && /^\d{1,8}$/.test(v)) return Number(v);
+  return null;
+}
+function boolVal(v) {
+  if (v === true || v === 1) return 1;
+  if (v === false || v === 0 || v === null || v === undefined) return 0;
+  if (typeof v === 'string') {
+    const s = v.trim().toLowerCase();
+    if (s === 'true' || s === '1' || s === 'on' || s === 'yes') return 1;
+    if (s === 'false' || s === '0' || s === 'off' || s === 'no' || s === '') return 0;
+  }
+  if (typeof v === 'number' && Number.isFinite(v)) return v ? 1 : 0;
+  return null;
+}
 // Допустимые источники снимка (saveSnap opts.source).
 const SNAP_SOURCES = ['user', 'pre-restore', 'inspector', 'auto', 'import'];
 
@@ -83,7 +118,7 @@ function isMutatingAct(act) {
 function sanitizeArgs(args) {
   const out = {};
   if (!args || typeof args !== 'object' || Array.isArray(args)) return out;
-  for (const k of ['id', 'kind', 'field', 'name', 'which', 'mode', 'v', 'n', 'x', 'y', 'on', 'inTeam', 'value', 'erased', 'ch']) {
+  for (const k of ['id', 'kind', 'field', 'name', 'which', 'mode', 'v', 'n', 'x', 'y', 'on', 'inTeam', 'value', 'erased', 'ch', 'target', 'applied', 'failed', 'snapshotId', 'planId', 'page', 'status', 'source']) {
     if (args[k] === undefined) continue;
     let v = args[k];
     if (typeof v === 'string' && v.length > 120) v = v.slice(0, 120) + '…';
@@ -184,24 +219,30 @@ function cleanStateObjectValue(val) {
 // full:1 — сохраняются все значения (включая 0/false).
 function normalizeStateInput(snap) {
   const s = (snap && typeof snap === 'object' && !Array.isArray(snap)) ? snap : {};
+  const engRaw = String(s.engine || '').trim().toLowerCase().slice(0, 32);
+  const engAlias = { rpgmv: 'mv', rpgmmv: 'mv', rpgmz: 'mz', rpgmmz: 'mz', rgss1: 'rgss', rgss2: 'rgss', rgss3: 'rgss', vxace: 'rgss', nwjs: 'nw' };
   const st = {
-    engine: String(s.engine || ''),
+    engine: engAlias[engRaw] || engRaw,
     full: 1,
     variables: {}, switches: {}, gold: null,
     items: {}, weapons: {}, armors: {}
   };
   let truncated = !!s.truncated;
-  if (typeof s.gold === 'number' && isFinite(s.gold)) st.gold = s.gold;
+  const omitted = { variables: 0, switches: 0, items: 0, weapons: 0, armors: 0, selfSwitches: 0, strings: 0 };
+  const mark = (k) => { omitted[k] = (omitted[k] || 0) + 1; truncated = true; };
+  if (typeof s.gold === 'number' && Number.isFinite(s.gold) && s.gold >= 0 && s.gold <= 999999999) {
+    st.gold = Math.floor(s.gold);
+  } else if (s.gold !== undefined && s.gold !== null) {
+    mark('strings');
+  }
   let bytes = 128;
   const fits = (extra) => {
     if (bytes + extra > MAX_STATE_BYTES) { truncated = true; return false; }
     bytes += extra;
     return true;
   };
-  const prim = (v) => (v === null || v === undefined) ? false
-    : (typeof v === 'number' && isFinite(v)) || typeof v === 'string' || typeof v === 'boolean';
-  // Одно значение переменной: примитив как раньше, объект/массив — через
-  // var.json-совместимую проверку. Возвращает { kind:'prim'|'obj'|'skip', value }.
+  const prim = (v) => (v === null) ? true
+    : ((typeof v === 'number' && Number.isFinite(v)) || typeof v === 'string' || typeof v === 'boolean');
   const varEntry = (raw) => {
     if (raw !== null && typeof raw === 'object') {
       const c = cleanStateObjectValue(raw);
@@ -213,105 +254,155 @@ function normalizeStateInput(snap) {
     return { kind: 'prim', value: raw };
   };
 
-  // variables
+  // variables: только положительные целые ID <= MAX_GAME_ID; null сохраняется
+  // (0.93/MC-07), дробные/отрицательные/NaN/1e21 отбрасываются с truncated.
   let nv = 0;
   const vars = s.variables;
   if (Array.isArray(vars)) {
     for (const v of vars) {
       if (!v || v.id == null) continue;
-      const id = Number(v.id);
-      // только целые id (иначе снимок с id:1.5 восстанавливался в переменную 1)
-      if (!Number.isFinite(id) || id <= 0 || !Number.isInteger(id)) continue;
-      if (nv >= MAX_STATE_VARS) { truncated = true; break; }
+      const id = safeGameId(v.id);
+      if (id === null) { mark('variables'); continue; }
+      if (nv >= MAX_STATE_VARS) { truncated = true; omitted.variables++; break; }
       const ent = varEntry(v.v);
-      if (ent.kind === 'tooBig') { truncated = true; continue; }
-      if (ent.kind === 'skip') continue;
-      if (!fits(stateEntryBytes(id, ent.value))) break;
+      if (ent.kind === 'tooBig') { mark('strings'); continue; }
+      if (ent.kind === 'skip') { mark('variables'); continue; }
+      if (!fits(stateEntryBytes(id, ent.value))) { omitted.variables++; break; }
       st.variables[String(id)] = ent.value;
       nv++;
     }
   } else if (isPlainMap(vars)) {
     for (const key of Object.keys(vars)) {
-      if (BAD_STATE_KEYS.has(key)) continue;
-      const id = Number(key);
-      if (!Number.isFinite(id) || id <= 0 || !Number.isInteger(id)) continue;
-      if (nv >= MAX_STATE_VARS) { truncated = true; break; }
+      if (BAD_STATE_KEYS.has(key)) { mark('variables'); continue; }
+      const id = safeGameId(key);
+      if (id === null) { mark('variables'); continue; }
+      if (nv >= MAX_STATE_VARS) { truncated = true; omitted.variables++; break; }
       const ent = varEntry(vars[key]);
-      if (ent.kind === 'tooBig') { truncated = true; continue; }
-      if (ent.kind === 'skip') continue;
-      if (!fits(stateEntryBytes(id, ent.value))) break;
+      if (ent.kind === 'tooBig') { mark('strings'); continue; }
+      if (ent.kind === 'skip') { mark('variables'); continue; }
+      if (!fits(stateEntryBytes(id, ent.value))) { omitted.variables++; break; }
       st.variables[String(id)] = ent.value;
       nv++;
     }
   }
 
-  // switches
+  // switches: строки "false"/"0" — выключено, а не true (MC-08).
   let ns = 0;
   const sws = s.switches;
   if (Array.isArray(sws)) {
     for (const sw of sws) {
       if (!sw || sw.id == null) continue;
-      const id = Number(sw.id);
-      if (!Number.isFinite(id) || id <= 0 || !Number.isInteger(id)) continue;
-      if (ns >= MAX_STATE_SWITCHES) { truncated = true; break; }
-      const val = sw.v ? 1 : 0;
-      if (!fits(stateEntryBytes(id, val))) break;
+      const id = safeGameId(sw.id);
+      if (id === null) { mark('switches'); continue; }
+      if (ns >= MAX_STATE_SWITCHES) { truncated = true; omitted.switches++; break; }
+      const val = boolVal(sw.v);
+      if (val === null) { mark('switches'); continue; }
+      if (!fits(stateEntryBytes(id, val))) { omitted.switches++; break; }
       st.switches[String(id)] = val;
       ns++;
     }
   } else if (isPlainMap(sws)) {
     for (const key of Object.keys(sws)) {
-      if (BAD_STATE_KEYS.has(key)) continue;
-      const id = Number(key);
-      if (!Number.isFinite(id) || id <= 0 || !Number.isInteger(id)) continue;
-      if (ns >= MAX_STATE_SWITCHES) { truncated = true; break; }
-      const val = sws[key] ? 1 : 0;
-      if (!fits(stateEntryBytes(id, val))) break;
+      if (BAD_STATE_KEYS.has(key)) { mark('switches'); continue; }
+      const id = safeGameId(key);
+      if (id === null) { mark('switches'); continue; }
+      if (ns >= MAX_STATE_SWITCHES) { truncated = true; omitted.switches++; break; }
+      const val = boolVal(sws[key]);
+      if (val === null) { mark('switches'); continue; }
+      if (!fits(stateEntryBytes(id, val))) { omitted.switches++; break; }
       st.switches[String(id)] = val;
       ns++;
     }
   }
 
-  // items / weapons / armors
+  // items / weapons / armors: целые ID и строгие количества (MC-05/MC-06).
   for (const [key, arr] of [['items', s.items], ['weapons', s.weapons], ['armors', s.armors]]) {
     let n = 0;
     if (Array.isArray(arr)) {
       for (const it of arr) {
         if (!it || it.id == null) continue;
-        const id = Number(it.id);
-        if (!Number.isFinite(id) || id <= 0) continue;
-        if (n >= MAX_STATE_ITEMS) { truncated = true; break; }
-        const cnt = Math.max(0, Math.floor(Number(it.count) || 0));
-        if (!fits(stateEntryBytes(id, cnt))) break;
+        const id = safeGameId(it.id);
+        if (id === null) { mark(key); continue; }
+        if (n >= MAX_STATE_ITEMS) { truncated = true; omitted[key]++; break; }
+        const cnt = strictCount(it.count);
+        if (cnt === null) { mark(key); continue; }
+        if (!fits(stateEntryBytes(id, cnt))) { omitted[key]++; break; }
         st[key][String(id)] = cnt;
         n++;
       }
     } else if (isPlainMap(arr)) {
       for (const kk of Object.keys(arr)) {
-        if (BAD_STATE_KEYS.has(kk)) continue;
-        const id = Number(kk);
-        if (!Number.isFinite(id) || id <= 0) continue;
-        if (n >= MAX_STATE_ITEMS) { truncated = true; break; }
-        const cnt = Math.max(0, Math.floor(Number(arr[kk]) || 0));
-        if (!fits(stateEntryBytes(id, cnt))) break;
+        if (BAD_STATE_KEYS.has(kk)) { mark(key); continue; }
+        const id = safeGameId(kk);
+        if (id === null) { mark(key); continue; }
+        if (n >= MAX_STATE_ITEMS) { truncated = true; omitted[key]++; break; }
+        const cnt = strictCount(arr[kk]);
+        if (cnt === null) { mark(key); continue; }
+        if (!fits(stateEntryBytes(id, cnt))) { omitted[key]++; break; }
         st[key][String(id)] = cnt;
         n++;
       }
     }
   }
-  // self switch: массив ключей (живой снимок) или карта (сохранённый).
-  // Поля нет — старый снимок: при восстановлении self switch не трогаем.
-  // Неполный список не сохраняем: восстановление выключило бы лишнее.
+
+  // self switch (MC-02): форма "1": {A:true} или мусорные ключи не должны
+  // превращаться в пустой объект (он выключал бы ВСЕ self-switch в игре).
+  // Поле отсутствует — не трогаем; пустой массив/пустая карта — явное «нет
+  // включённых» (restorePlan выключит все); нераспознанная форма — truncated
+  // без поля selfSwitches.
   const ss = s.selfSwitches;
-  if (Array.isArray(ss) || isPlainMap(ss)) {
-    const keys = (Array.isArray(ss) ? ss : Object.keys(ss).filter(k => ss[k])).map(String).filter(k => SELF_KEY_RE.test(k));
-    const map = {};
-    let size = 0;
-    for (const k of keys) { map[k] = 1; size += k.length + 6; }
-    if (keys.length <= MAX_STATE_SELF && fits(size)) st.selfSwitches = map;
-    else truncated = true;
+  if (Array.isArray(ss)) {
+    if (ss.length === 0) {
+      st.selfSwitches = {};
+    } else {
+      const keys = [];
+      let bad = 0;
+      for (const k of ss) {
+        const ks = String(k);
+        if (SELF_KEY_RE.test(ks)) keys.push(ks); else bad++;
+      }
+      if (bad) { mark('selfSwitches'); truncated = true; }
+      if (keys.length) {
+        const map = {};
+        let size = 0;
+        for (const k of keys) { map[k] = 1; size += k.length + 6; }
+        if (keys.length <= MAX_STATE_SELF && fits(size)) st.selfSwitches = map;
+        else { truncated = true; omitted.selfSwitches += keys.length; }
+      }
+    }
+  } else if (isPlainMap(ss)) {
+    const all = Object.keys(ss);
+    if (all.length === 0) {
+      st.selfSwitches = {};
+    } else {
+      const keys = [];
+      let valid = 0, bad = 0;
+      for (const k of all) {
+        if (BAD_STATE_KEYS.has(k)) { bad++; continue; }
+        const b = boolVal(ss[k]);
+        if (SELF_KEY_RE.test(k) && b !== null) {
+          valid++;
+          if (b) keys.push(k);
+        } else {
+          bad++;
+        }
+      }
+      if (bad) { mark('selfSwitches'); truncated = true; }
+      if (valid > 0) {
+        const map = {};
+        let size = 0;
+        for (const k of keys) { map[k] = 1; size += k.length + 6; }
+        if (keys.length <= MAX_STATE_SELF && fits(size)) st.selfSwitches = map;
+        else { truncated = true; omitted.selfSwitches += keys.length; }
+      }
+    }
   }
-  if (truncated) st.truncated = 1;
+  if (truncated) {
+    st.truncated = 1;
+    const o2 = {};
+    for (const k of Object.keys(omitted)) if (omitted[k] > 0) o2[k] = omitted[k];
+    if (Object.keys(o2).length) st.omitted = o2;
+  }
   return st;
 }
 
@@ -379,9 +470,11 @@ function stateDiff(a, b) {
   }
   diffMap('weapons', 'weapons', 0, num, 'weapons');
   diffMap('armors', 'armors', 0, num, 'armors');
-  const ga = (typeof A.gold === 'number' && isFinite(A.gold)) ? A.gold : 0;
-  const gb = (typeof B.gold === 'number' && isFinite(B.gold)) ? B.gold : 0;
-  if (ga !== gb) out.gold = { a: ga, b: gb };
+  // 0.93 (MC-17): если в снимке нет золота (gold:null) — не сравниваем его
+  // с 0, иначе восстановление без золота давало фантомное расхождение.
+  const hasGa = typeof A.gold === 'number' && isFinite(A.gold);
+  const hasGb = typeof B.gold === 'number' && isFinite(B.gold);
+  if (hasGa && hasGb && A.gold !== B.gold) out.gold = { a: A.gold, b: B.gold };
   out.total = out.variables.length + out.switches.length + out.selfSwitches.length + out.items.length +
     out.weapons.length + out.armors.length + (out.gold ? 1 : 0);
   return out;
@@ -400,16 +493,20 @@ function restorePlan(state, opts) {
   if (!state || typeof state !== 'object') return plan;
   const sw = state.switches && typeof state.switches === 'object' ? state.switches : {};
   for (const id of Object.keys(sw)) {
-    const n = Math.floor(Number(id));
-    if (n > 0) plan.push({ act: 'switch.set', args: { id: n, v: !!sw[id] } });
+    const n = safeGameId(id);
+    if (n !== null) plan.push({ act: 'switch.set', args: { id: n, v: !!sw[id] } });
   }
-  if (state.selfSwitches && typeof state.selfSwitches === 'object') {
-    plan.push({ act: 'selfswitch.restore', args: { keys: Object.keys(state.selfSwitches).filter(k => state.selfSwitches[k]) } });
+  if (state.selfSwitches && typeof state.selfSwitches === 'object' && !Array.isArray(state.selfSwitches)) {
+    const keys = Object.keys(state.selfSwitches).filter(k => state.selfSwitches[k] && SELF_KEY_RE.test(k));
+    // 0.93 (MC-02): selfswitch.restore с пустым списком выключает ВСЕ
+    // self-switch в игре; генерируем его только для явного объекта (в т.ч.
+    // пустого — явное «нет включённых»), но не для мусорной формы.
+    plan.push({ act: 'selfswitch.restore', args: { keys: keys } });
   }
   const vv = state.variables && typeof state.variables === 'object' ? state.variables : {};
   for (const id of Object.keys(vv)) {
-    const n = Math.floor(Number(id));
-    if (!(n > 0)) continue;
+    const n = safeGameId(id);
+    if (n === null) continue;
     if (!Object.prototype.hasOwnProperty.call(vv, id)) continue;
     const val = vv[id];
     // Примитивы — штатным var.set (как раньше).
@@ -432,9 +529,11 @@ function restorePlan(state, opts) {
   for (const [kind, key] of [['item', 'items'], ['weapon', 'weapons'], ['armor', 'armors']]) {
     const map = state[key] && typeof state[key] === 'object' ? state[key] : {};
     for (const id of Object.keys(map)) {
-      const n = Math.floor(Number(id));
-      const cnt = Math.max(0, Math.floor(Number(map[id]) || 0));
-      if (n > 0) plan.push({ act: 'item.set', args: { kind: kind, id: n, n: cnt } });
+      const n = safeGameId(id);
+      if (n === null) continue;
+      const cnt = strictCount(map[id]);
+      if (cnt === null) continue;
+      plan.push({ act: 'item.set', args: { kind: kind, id: n, n: cnt } });
     }
   }
   if (plan.length > max) return plan.slice(0, max);
@@ -465,7 +564,10 @@ function restorePlanInfo(state, opts) {
     fullTotal: total,
     capped: total > max,
     kinds: kinds,
-    batches: Math.ceil(Math.min(total, max) / RESTORE_CHUNK)
+    batches: Math.ceil(Math.min(total, max) / RESTORE_CHUNK),
+    // 0.93 (MC-01): API/UI должны видеть, что снимок неполный.
+    truncated: !!state.truncated,
+    omitted: (state.omitted && typeof state.omitted === 'object') ? state.omitted : null
   };
 }
 
@@ -475,7 +577,9 @@ function restorePlanInfo(state, opts) {
 function sanitizeState(st) {
   const s = (st && typeof st === 'object' && !Array.isArray(st)) ? st : {};
   const out = extractState(s);
-  out.engine = String(s.engine || '').slice(0, 16).toLowerCase();
+  // 0.93 (MC-13): нормализуем движок как normalizeStateInput ("  mv  ",
+  // "rpgmv" → "mv"), пустой движок остаётся пустым.
+  out.engine = String(out.engine || '').trim().toLowerCase().slice(0, 32);
   out.full = 1;
   return out;
 }

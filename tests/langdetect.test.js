@@ -57,7 +57,10 @@ app.server.on('listening', async () => {
     });
     assert.ok(r.translated, 'перевод вернулся');
     const rec = app.library.get(g.id);
-    assert.strictEqual(rec.fromLang, 'ja', 'override fromLang=ja поставлен');
+    // 0.93 (TR-03): одна реплика больше не сохраняет язык игры навсегда —
+    // язык применён к переводу, но запись библиотеки не меняется.
+    assert.strictEqual(rec.fromLang, undefined, 'одна строка не меняет fromLang игры');
+    assert.ok(r.translated && r.translated !== 'こんにちは', 'строка переведена (детект ja на строку)');
     console.log('langdetect.test.js: ok');
     app.server.close();
   } catch (e) {

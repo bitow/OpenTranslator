@@ -25,9 +25,14 @@ function langName(code) {
 // в fetch; при отмене ошибка помечается name='AbortError' (не ретраится).
 function withTimeout(promiseFactory, timeoutMs, outerSignal) {
   // promiseFactory(signal) -> Promise; бросает TimeoutError по таймауту.
+  // 0.93 (TR-01): таймаут отличается от внешней отмены — иначе
+  // translateWithFallback/autotr принимали AbortError за stop() и не делали
+  // retry/fallback. Таймер поднимает timedOut и реджектит TimeoutError
+  // (retryable=true), внешний сигнал — по-прежнему AbortError без retry.
   const ctrl = new AbortController();
   let outerAborted = false;
-  const timer = setTimeout(() => { try { ctrl.abort(); } catch (e) { /* noop */ } }, timeoutMs || 20000);
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; try { ctrl.abort(); } catch (e) { /* noop */ } }, timeoutMs || 20000);
   const onOuter = () => { outerAborted = true; try { ctrl.abort(); } catch (e) { /* noop */ } };
   if (outerSignal) {
     if (outerSignal.aborted) {
@@ -51,6 +56,15 @@ function withTimeout(promiseFactory, timeoutMs, outerSignal) {
       ea.name = 'AbortError';
       ea.cause = e;
       throw ea;
+    }
+    if (timedOut) {
+      const et = new Error('тайм-аут запроса (' + Math.round((timeoutMs || 20000) / 1000) + ' с)');
+      et.name = 'TimeoutError';
+      et.code = 'ETIMEDOUT';
+      et.retryable = true;
+      et.timeout = true;
+      et.cause = e;
+      throw et;
     }
     throw e;
   }).finally(() => {
@@ -137,9 +151,15 @@ async function translateGoogleBatch(texts, from, to, opts) {
   const base = cfgUrl
     ? cfgUrl.replace(/\/translate_a\/single$/i, '/translate_a/t')
     : 'https://translate.googleapis.com/translate_a/t';
+  // 0.93 (TR-05): не обрезаем строки молча и проверяем длину ответа. Раньше
+  // slice(0,4000) портил длинные строки, а короткий/сдвинутый ответ Google
+  // записывался в кэш как перевод другой реплики.
+  for (const t of texts) {
+    if (String(t).length > 4000) throw new Error('google batch: строка длиннее 4000 символов');
+  }
   let url = base + '?client=dict-chrome-ex' +
     '&sl=' + encodeURIComponent(from || 'auto') + '&tl=' + encodeURIComponent(to);
-  for (const t of texts) url += '&q=' + encodeURIComponent(String(t).slice(0, 4000));
+  for (const t of texts) url += '&q=' + encodeURIComponent(String(t));
   return withTimeout(signal => fetchImpl(url, {
     signal,
     headers: { 'User-Agent': 'Mozilla/5.0 (OpenTranslator)' }
@@ -147,6 +167,7 @@ async function translateGoogleBatch(texts, from, to, opts) {
     if (!res.ok) throw httpError('google batch: HTTP ', res);
     const data = await res.json();
     if (!Array.isArray(data)) throw new Error('google batch: неожиданный ответ');
+    if (data.length !== texts.length) throw new Error('google batch: длина ответа ' + data.length + ' ≠ ' + texts.length);
     return data.map(x => (Array.isArray(x) ? String(x[0] || '') : String(x || '')));
   }), o.timeoutMs || 30000, o.signal);
 }

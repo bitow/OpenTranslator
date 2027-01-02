@@ -510,10 +510,18 @@ class Fm {
 
   _writeAtomic(abs, buf) {
     const tmp = abs + '.ottmp.' + process.pid + '.' + (++this._tmpSeq);
+    let fd = null;
     try {
-      fs.writeFileSync(tmp, buf);
+      // 0.93 (SEC-08): fsync данных перед rename — иначе после сбоя питания
+      // на диске мог остаться пустой/нулевой файл вместо старого содержимого.
+      fd = fs.openSync(tmp, 'w');
+      let off = 0;
+      while (off < buf.length) off += fs.writeSync(fd, buf, off, buf.length - off);
+      try { fs.fsyncSync(fd); } catch (e) { /* noop */ }
+      fs.closeSync(fd); fd = null;
       fs.renameSync(tmp, abs);
     } catch (e) {
+      try { if (fd !== null) fs.closeSync(fd); } catch (e2) { /* noop */ }
       try { fs.unlinkSync(tmp); } catch (e2) { /* noop */ }
       throw e;
     }

@@ -718,18 +718,27 @@ function createInspector(deps) {
       const built = buildPlan(fr.conditions, ids);
       const plan = built.plan;
       const skipped = built.skipped;
-      // 0.90: транзакционная защита. С planId сверяем sha256 плана и
-      // свежесть from-значений (пересчёт по свежему снимку); план
-      // одноразовый, расхождение → stale_plan без изменений и снимка.
-      // Без planId — прежнее поведение 0.87 (пересчёт + перепроверка).
+      // 0.93 (SEC-03): planId обязателен для применения. Привязки плана
+      // (существование/срок/exe/цель/состав) проверяем сразу, если planId дан;
+      // отказы «нет действий»/«нет живого снимка» без planId сохраняют статусы.
+      let rec = null;
       if (planId) {
-        const rec = planStore.get(planId);
+        rec = planStore.get(planId);
         if (!rec) return stalePlan('план не найден, истёк или уже использован');
         planStore.delete(planId); // одноразовый: повторная попытка → stale_plan
         if (!(rec.expiresAt > nowMs())) return stalePlan('срок действия плана истёк (TTL 60 с)');
         if (String(rec.exe) !== String(exe)) return stalePlan('план выдан для другой игры');
         if (String(rec.target) !== targetSig(nt.target)) return stalePlan('план выдан для другой цели');
         if (JSON.stringify(rec.ids) !== JSON.stringify(ids)) return stalePlan('состав условий не совпадает с планом');
+      }
+      if (!plan.length) {
+        return { ok: false, error: 'нет условий для активации', plan: plan, skipped: skipped };
+      }
+      if (!ctx.snap) {
+        return noLiveResult(ctx, plan, skipped, planId ? { planId: planId } : null);
+      }
+      if (!planId) return stalePlan('нужен planId (получите свежий план)');
+      if (rec) {
         const freshHash = planDigest(exe, nt.target, ids, plan, skipped);
         if (freshHash !== planId) {
           let why = 'план устарел: состояние игры или условия изменились';
@@ -752,15 +761,6 @@ function createInspector(deps) {
           }
           return stalePlan(why);
         }
-      }
-      if (!plan.length) {
-        return { ok: false, error: 'нет условий для активации', plan: plan, skipped: skipped };
-      }
-      // 0.90: без живого снимка — отказ до снимка/действий (пустой снимок
-      // не создаётся). Для неподключённой игры сохраняется status
-      // game_not_connected (совместимость inspector-security-087).
-      if (!ctx.snap) {
-        return noLiveResult(ctx, plan, skipped, planId ? { planId: planId } : null);
       }
       // Снимок состояния ДО изменений (если не отключён явно snapshot:false).
       let saved = null;

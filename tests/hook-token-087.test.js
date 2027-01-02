@@ -73,7 +73,9 @@ function tokenFor(tmp, exe) {
 
     // --- 1. Без токена (старый хук) — можно.
     let r = await req(port, 'GET', '/api/game/commands?gameExe=' + enc, null, { Origin: 'null' });
-    assert.strictEqual(r.code, 200, 'старый хук без токена: GET commands 200: ' + JSON.stringify(r.json));
+    assert.strictEqual(r.code, 403, '0.93: Origin null без токена → 403: ' + JSON.stringify(r.json));
+    r = await req(port, 'GET', '/api/game/commands?gameExe=' + enc, null);
+    assert.strictEqual(r.code, 200, 'нативный хук без Origin (legacy) → 200');
     // --- 2. Чужой токен — 403 сразу.
     r = await req(port, 'GET', '/api/game/commands?gameExe=' + enc, null, { 'X-OT-Hook': 'deadbeefdeadbeefdeadbeefdeadbeef' });
     assert.strictEqual(r.code, 403, 'неверный токен → 403');
@@ -85,8 +87,8 @@ function tokenFor(tmp, exe) {
     r = await req(port, 'GET', '/api/game/commands?gameExe=' + enc, null, { 'X-OT-Hook': TOK });
     assert.strictEqual(r.code, 200, 'с токеном — по-прежнему 200');
     // --- 4. Другая игра не затронута.
-    r = await req(port, 'GET', '/api/game/commands?gameExe=' + encOther, null, { Origin: 'null' });
-    assert.strictEqual(r.code, 200, 'другая игра без токена — 200');
+    r = await req(port, 'GET', '/api/game/commands?gameExe=' + encOther, null);
+    assert.strictEqual(r.code, 200, 'другая игра (нативный хук без Origin) без токена — 200');
     // mapper GET тоже под токеном (bridge-путь с gameExe в query).
     r = await req(port, 'GET', '/api/mapper?gameExe=' + enc, null, { 'X-OT-Hook': TOK });
     assert.strictEqual(r.code, 200, 'GET /api/mapper?gameExe= с токеном — 200');

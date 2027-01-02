@@ -61,9 +61,11 @@
   function formHtml(ev) {
     if (!ev) return '<p class="hint">' + esc(tr('Выберите событие в списке.')) + '</p>';
     var pages = Array.isArray(ev.pages) ? ev.pages : [];
-    var pi = 0;
+    // 0.93 (FE-05): форма показывает выбранную страницу, а не всегда 0.
+    var pi = S.page !== undefined ? Number(S.page) || 0 : 0;
+    if (pi < 0 || pi >= pages.length) pi = 0;
     var pOpts = '';
-    for (var i = 0; i < pages.length; i++) pOpts += '<option value="' + esc(i) + '">' + esc(tr('Страница') + ' ' + (i + 1)) + '</option>';
+    for (var i = 0; i < pages.length; i++) pOpts += '<option value="' + esc(i) + '"' + (i === pi ? ' selected' : '') + '>' + esc(tr('Страница') + ' ' + (i + 1)) + '</option>';
     var tOpts = '', prOpts = '';
     for (var t = 0; t < TRIGGERS.length; t++) tOpts += '<option value="' + TRIGGERS[t][0] + '"' + (Number(pageVal(ev, pi, 'trigger')) === TRIGGERS[t][0] ? ' selected' : '') + '>' + esc(tr(TRIGGERS[t][1])) + '</option>';
     for (var p = 0; p < PRIORITIES.length; p++) prOpts += '<option value="' + PRIORITIES[p][0] + '"' + (Number(pageVal(ev, pi, 'priorityType')) === PRIORITIES[p][0] ? ' selected' : '') + '>' + esc(tr(PRIORITIES[p][1])) + '</option>';
@@ -141,15 +143,15 @@
     S.el.__otmeBound = true;
     S.el.addEventListener('change', function (ev) {
       if (ev.target && ev.target.id === 'meMap') { S.mapId = Number(ev.target.value) || 0; loadMap(); }
-      if (ev.target && ev.target.id === 'mePage') { render(); }
+      if (ev.target && ev.target.id === 'mePage') { S.page = Number(ev.target.value) || 0; render(); }
     });
     S.el.addEventListener('click', function (ev) {
       var t = ev.target;
       while (t && t !== S.el && !(t.getAttribute && (t.getAttribute('data-me') || t.getAttribute('data-me-ev')))) t = t.parentNode;
       if (!t || t === S.el) return;
-      if (t.getAttribute('data-me-ev')) { S.selEvent = Number(t.getAttribute('data-me-ev')) || 0; render(); return; }
+      if (t.getAttribute('data-me-ev')) { S.selEvent = Number(t.getAttribute('data-me-ev')) || 0; S.page = 0; render(); return; }
       var a = t.getAttribute('data-me');
-      if (a === 'pick') { S.selEvent = Number(t.getAttribute('data-id')) || 0; render(); return; }
+      if (a === 'pick') { S.selEvent = Number(t.getAttribute('data-id')) || 0; S.page = 0; render(); return; }
       if (a === 'load') { S.mapId = Number((document.getElementById('meMap') || {}).value) || 0; loadMap(); return; }
       if (a === 'apply-file') { applyFile(); return; }
       if (a === 'live-move') { liveMove(); return; }

@@ -420,7 +420,7 @@ function actorInspectObj(id) {
 // ------------------------------------------------------------
 // HTTP helper + createApp на эфемерном порту.
 // ------------------------------------------------------------
-function req(port, method, p, body, headers) {
+function _origReq(port, method, p, body, headers) {
   return new Promise((resolve, reject) => {
     let data = null;
     if (body !== undefined && body !== null) {
@@ -444,6 +444,26 @@ function req(port, method, p, body, headers) {
     r.end();
   });
 }
+// 0.93 (SEC-03): тестовый helper сам получает одноразовый planId (dryRun),
+// затем отправляет confirm:true с планом — как это делает UI.
+async function req(port, method, p, body, headers) {
+  if (method === 'POST' && body && typeof body === 'object' && body.confirm === true && !body.planId) {
+    const isR = p === '/api/cheat/snapshot/restore' || p === '/api/cheat/presets/apply';
+    const isA = p === '/api/inspector/activate';
+    if (isR || isA) {
+      const pb = Object.assign({}, body);
+      delete pb.confirm; delete pb.planId;
+      if (isR) pb.dryRun = true; else delete pb.snapshot;
+      let pr = null;
+      try { pr = await _origReq(port, 'POST', p, pb, headers); } catch (e) { pr = null; }
+      const pid = pr && pr.json && (pr.json.planId || (pr.json.plan && pr.json.plan.planId));
+      if (!pid) return pr;
+      body = Object.assign({}, body, { planId: pid });
+    }
+  }
+  return _origReq(port, method, p, body, headers);
+}
+
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 // ------------------------------------------------------------
@@ -643,6 +663,9 @@ function tokenFor(e) {
     publicDir: path.join(ROOT, 'public'),
     fetchImpl: async () => ({ ok: false, status: 404, json: async () => ({}) })
   });
+  // 0.93 (SEC-07): Eval Bridge включается явным Developer Mode.
+  app.config.set('devMode', true, true);
+
   await new Promise(res => app.server.listen(0, '127.0.0.1', res));
   const port = app.server.address().port;
   const encExe = encodeURIComponent(exe);

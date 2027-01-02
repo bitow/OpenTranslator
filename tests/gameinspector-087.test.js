@@ -1473,10 +1473,14 @@ function eq(a, b, msg) {
     const histBefore = histories.length;
     const saveIdxBefore = saves.length;
     log = [];
+    // 0.93 (SEC-03): activate требует одноразовый planId (как UI/dryRun).
+    const plan0 = await inspector.activatePlan(mvExe, { target: { type: 'event', mapId: 1, eventId: 1 }, conditionIds: ['p2.c2'] });
+    eq(plan0.ok, true, 'activatePlan перед activate');
     const r = await inspector.activate(mvExe, {
       target: { type: 'event', mapId: 1, eventId: 1 },
       conditionIds: ['p2.c2'],
-      snapshot: true
+      snapshot: true,
+      planId: plan0.planId
     });
     eq(r.ok, true, 'activate item ok');
     eq(r.dryRun, false);
@@ -1517,10 +1521,12 @@ function eq(a, b, msg) {
     // snapshot:false — снимок не создаётся.
     resetSnapState();
     const savesBefore = saves.length;
+    const plan2 = await inspector.activatePlan(mvExe, { target: { type: 'event', mapId: 1, eventId: 1 }, conditionIds: ['p0.c1'] });
     const r2 = await inspector.activate(mvExe, {
       target: { type: 'event', mapId: 1, eventId: 1 },
       conditionIds: ['p0.c1'],
-      snapshot: false
+      snapshot: false,
+      planId: plan2.planId
     });
     eq(r2.ok, true, 'activate switch ok без снимка');
     eq(saves.length, savesBefore, 'snapshot:false — без снимка');
@@ -1528,10 +1534,12 @@ function eq(a, b, msg) {
 
     // Активация уровня персонажа (actor.set) и перепроверка по снимку.
     resetSnapState();
+    const planA = await inspector.activatePlan(mvExe, { target: { type: 'actor', id: 1 }, conditionIds: ['c2'] });
     const ra = await inspector.activate(mvExe, {
       target: { type: 'actor', id: 1 },
       conditionIds: ['c2'],
-      snapshot: true
+      snapshot: true,
+      planId: planA.planId
     });
     eq(ra.ok, true, 'activate actor level ok');
     eq(ra.results[0].act, 'actor.set');
@@ -1543,10 +1551,12 @@ function eq(a, b, msg) {
     resetSnapState();
     snap.variables.find(x => x.id === 1).v = 0;
     stubborn = true;
+    const planP = await inspector.activatePlan(mvExe, { target: { type: 'event', mapId: 1, eventId: 1 }, conditionIds: ['p1.c2'] });
     const rp = await inspector.activate(mvExe, {
       target: { type: 'event', mapId: 1, eventId: 1 },
       conditionIds: ['p1.c2'],
-      snapshot: false
+      snapshot: false,
+      planId: planP.planId
     });
     stubborn = false;
     eq(rp.ok, false, 'partial: ok false');

@@ -483,6 +483,22 @@ h['speed'] = begin
 rescue Exception
   { 'mult' => 1, 'moveSpeedAdd' => 0, 'expMult' => 1, 'fontSize' => 0, 'alwaysSpeedUp' => false }
 end
+h['truncated'] = begin
+  _tr = false
+  _tr = true if $data_items.is_a?(Array) && $data_items.size > 1501
+  _tr = true if $data_weapons.is_a?(Array) && $data_weapons.size > 801
+  _tr = true if $data_armors.is_a?(Array) && $data_armors.size > 801
+  begin
+    _sn = $data_system ? $data_system.switches : nil
+    _vn = $data_system ? $data_system.variables : nil
+    _tr = true if _sn.is_a?(Array) && _sn.size > 1501
+    _tr = true if _vn.is_a?(Array) && _vn.size > 1501
+  rescue Exception
+  end
+  _tr
+rescue Exception
+  false
+end
 h['pass'] = []
 h`;
   const ind = body.split('\n').map(l => (l.trim() ? '    ' + l : l)).join('\n');

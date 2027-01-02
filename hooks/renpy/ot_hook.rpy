@@ -1082,7 +1082,7 @@ init -100 python:
         — живое доказательство, что команды действительно исполнились."""
         info = {
             "exe": OT_GAME_EXE,
-            "version": "0.92",
+            "version": "0.93",
             "envSet": bool(os.environ.get("OT_GAME_EXE")),
             "argv0": sys.argv[0] if sys.argv else "",
             "cheat": _ot_cheat_report,
@@ -1102,7 +1102,7 @@ init -100 python:
         try:
             req = Request(
                 OT_BRIDGE + "/api/hook/hello",
-                data=_json_mod.dumps({"exe": OT_GAME_EXE, "version": "0.92", "info": info}).encode("utf-8"),
+                data=_json_mod.dumps({"exe": OT_GAME_EXE, "version": "0.93", "info": info}).encode("utf-8"),
                 headers=ot_hook_headers({"Content-Type": "application/json"}),
             )
             # Без `with` — см. комментарий в ot_translate (Py2.7).

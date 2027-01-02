@@ -78,6 +78,8 @@ function mkReq(port) {
     publicDir: path.join(ROOT, 'public'),
     fetchImpl: async () => ({ ok: false, status: 404, json: async () => ({}) })
   });
+  // 0.93 (SEC-07): для проверки контракта confirm у /api/mv/eval нужен включённый Developer Mode.
+  app.config.set('devMode', true, true);
   await new Promise(res => app.server.listen(0, '127.0.0.1', res));
   const port = app.server.address().port;
   const req = mkReq(port);
@@ -232,7 +234,7 @@ function mkReq(port) {
     assert.strictEqual(r.json.readback.equal, true, 'var-json readback equal');
     const undoId = r.json.snapshot && r.json.snapshot.id;
     assert.ok(undoId, 'var-json: снимок до изменения');
-    r = await req('POST', '/api/inspector/var-json/rollback', { gameExe: g1.exe, id: 1, snapshotId: undoId });
+    r = await req('POST', '/api/inspector/var-json/rollback', { gameExe: g1.exe, id: 1, snapshotId: undoId, confirm: true });
     assert.strictEqual(r.json.ok, true, 'var-json rollback: ' + r.text);
     assert.deepStrictEqual(r.json.readback.value, { a: 1 }, 'rollback вернул исходное значение');
 

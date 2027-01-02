@@ -21,7 +21,7 @@ try {
 </head>
 <body>
 <header class="topbar">
-  <div class="brand">Open<span>Translator</span><span id="appVersion" class="brand-ver" title="Версия приложения">v0.92</span></div>
+  <div class="brand">Open<span>Translator</span><span id="appVersion" class="brand-ver" title="Версия приложения">v0.93</span></div>
   <nav class="tabs" role="tablist" aria-label="Разделы">
     <button class="tab-btn active" role="tab" aria-selected="true" aria-controls="tab-library" data-tab="library" title="Библиотека (Alt+Shift+1)"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4h7a3 3 0 0 1 3 3v13a2.5 2.5 0 0 0-2.5-2.5H2z"/><path d="M22 4h-7a3 3 0 0 0-3 3v13a2.5 2.5 0 0 1 2.5-2.5H22z"/></svg>Библиотека</button>
     <button class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-translate" data-tab="translate" title="Перевод (Alt+Shift+2)"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c2.4 2.6 3.9 5.6 3.9 9s-1.5 6.4-3.9 9c-2.4-2.6-3.9-5.6-3.9-9S9.6 5.6 12 3z"/></svg>Перевод</button>
@@ -71,7 +71,7 @@ try {
         <h2>Состояние</h2>
         <table class="kv">
           <tr><td>Сервер</td><td id="stServer">—</td></tr>
-          <tr><td>Версия</td><td id="stVersion">0.92</td></tr>
+          <tr><td>Версия</td><td id="stVersion">0.93</td></tr>
           <tr><td>Активный движок</td><td id="stEngine">—</td></tr>
           <tr><td>Сессия перевода</td><td id="stSession">—</td></tr>
           <tr><td>Обращений (calling)</td><td id="stCalling">—</td></tr>
@@ -427,7 +427,7 @@ try {
         </div>
         <div id="ccMsg" class="hint" aria-live="polite"></div>
         <div id="ccTabs" class="cc-tabs" role="tablist" hidden></div>
-        <div id="ccBody"></div>
+        <div id="ccBody" data-i18n-skip></div>
       </div>
       <!-- старые карточки: пресеты, eval-консоль MV, переменные Ren'Py -->
       <details class="more" id="cheatOldDetails">
@@ -460,6 +460,12 @@ try {
           <button id="btnMvEvalRefresh" class="btn small secondary" type="button" title="Перечитать список игр библиотеки">↻</button>
         </div>
         <div id="mvEvalPresets" class="presets"></div>
+        <div class="inline-form">
+          <label class="field"><span>Developer Mode</span>
+            <input type="checkbox" id="mvDevMode" style="width:auto">
+          </label>
+          <span class="hint">Произвольный JS исполняется в запущенной игре без sandbox (только для разработки).</span>
+        </div>
         <label class="field"><span>Свой JS-код</span>
           <textarea id="mvEvalCode" rows="2" placeholder="$gameVariables.setValue(1, 777); return $gameVariables.value(1)"></textarea>
         </label>
@@ -468,7 +474,7 @@ try {
           <button id="btnMvEvalLogClear" class="btn secondary" type="button">Очистить лог</button>
         </div>
         <div id="mvEvalMsg" class="hint"></div>
-        <div id="mvEvalLog" class="out scroll-260"></div>
+        <div id="mvEvalLog" class="out scroll-260" data-i18n-skip></div>
       </div>
       <!--  (6d): live-редактор переменных Ren'Py (аналог renpyCheat). -->
       <div class="card" id="rvCard">
@@ -481,7 +487,7 @@ try {
           <span id="rvStatus" class="hint"></span>
         </div>
         <div class="table-wrap">
-          <table class="grid" id="rvTable">
+          <table class="grid" id="rvTable" data-i18n-skip>
             <thead><tr><th>Имя</th><th>Значение</th><th>Действия</th></tr></thead>
             <tbody></tbody>
           </table>
@@ -906,7 +912,7 @@ try {
         <h2>AI</h2>
         <p class="hint">Чат-помощник «переводчик-советник» через openai-совместимый движок из
         настроек (Base URL/ключ/модель выше). История чата хранится в localStorage браузера.</p>
-        <div id="aiChat" class="ai-chat"></div>
+        <div id="aiChat" class="ai-chat" data-i18n-skip></div>
         <div class="ai-row">
           <input type="text" id="aiInput" placeholder="Спросите советника… (Enter — отправить)">
           <button id="btnAiSend" class="btn" type="button">Отправить</button>

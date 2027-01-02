@@ -24,7 +24,7 @@ const conditions = require('../server/gameinspector/conditions');
 
 const ROOT = path.join(__dirname, '..');
 
-function req(port, method, p, body, headers) {
+function _origReq(port, method, p, body, headers) {
   return new Promise((resolve, reject) => {
     const data = body ? JSON.stringify(body) : null;
     const h = Object.assign({}, headers || {});
@@ -42,6 +42,26 @@ function req(port, method, p, body, headers) {
     r.end();
   });
 }
+// 0.93 (SEC-03): тестовый helper сам получает одноразовый planId (dryRun),
+// затем отправляет confirm:true с планом — как это делает UI.
+async function req(port, method, p, body, headers) {
+  if (method === 'POST' && body && typeof body === 'object' && body.confirm === true && !body.planId) {
+    const isR = p === '/api/cheat/snapshot/restore' || p === '/api/cheat/presets/apply';
+    const isA = p === '/api/inspector/activate';
+    if (isR || isA) {
+      const pb = Object.assign({}, body);
+      delete pb.confirm; delete pb.planId;
+      if (isR) pb.dryRun = true; else delete pb.snapshot;
+      let pr = null;
+      try { pr = await _origReq(port, 'POST', p, pb, headers); } catch (e) { pr = null; }
+      const pid = pr && pr.json && (pr.json.planId || (pr.json.plan && pr.json.plan.planId));
+      if (!pid) return pr;
+      body = Object.assign({}, body, { planId: pid });
+    }
+  }
+  return _origReq(port, method, p, body, headers);
+}
+
 function makeApp(tmp) {
   return createApp({
     configFile: path.join(tmp, 'config.json'),

@@ -51,6 +51,8 @@ const app = createApp({
   publicDir: path.join(__dirname, '..', 'public'),
   fetchImpl: async () => ({ ok: false, status: 404, json: async () => ({}) })
 });
+// 0.93 (SEC-07): Eval Bridge включается явным Developer Mode.
+app.config.set('devMode', true, true);
 
 // --- vm-песочница MV-хука -----------------------------------
 function makeHookSandbox(opts) {

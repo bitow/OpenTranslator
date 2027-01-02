@@ -350,7 +350,11 @@ class AutoTranslate {
             else { job.ok++; errorsInRow = 0; }
             job.processed++;
           } catch (e) {
-            if (e && e.name === 'AbortError') break; // stop(): не ошибка движка
+            // 0.93 (TR-02): AbortError без внешней отмены (тайм-аут/обрыв)
+            // — ошибка движка, а не stop(): иначе completed=true и список
+            // строк удалялся, не переведя ничего.
+            const externalAbort = !!(job.abort && job.abort.signal && job.abort.signal.aborted);
+            if (e && e.name === 'AbortError' && externalAbort) break;
             job.errors++; errorsInRow++;
             job.processed++;
           }
@@ -370,9 +374,10 @@ class AutoTranslate {
           idx += chunk.length;
           let arr = null;
           try {
-            arr = await self.deps.translateBatch(chunk, from, to, exe);
+            arr = await self.deps.translateBatch(chunk, from, to, exe, { signal: job.abort.signal });
           } catch (e) {
-            if (e && e.name === 'AbortError') break;
+            const externalAbort = !!(job.abort && job.abort.signal && job.abort.signal.aborted);
+            if (e && e.name === 'AbortError' && externalAbort) break;
             arr = null;
           }
           for (let j = 0; j < chunk.length; j++) {
@@ -401,11 +406,11 @@ class AutoTranslate {
             job.st.note = engineDown ? 'движок перевода не отвечает' : (capNote || 'остановлено');
             if (engineDown && capNote) job.st.note = 'движок перевода не отвечает; ' + capNote;
             persist();
-          } else if (job.errors > 0) {
-            // Не все строки перевелись (движок недоступен): completed:false
+          } else if (job.errors > 0 || job.processed < strings.length) {
+            // Не все строки перевелись (движок недоступен/тайм-аут): completed:false
             // + список строк — при следующем запуске остаток доберём.
             job.st.completed = false;
-            job.st.note = 'ошибок: ' + job.errors + (capNote ? '; ' + capNote : '');
+            job.st.note = 'ошибок: ' + job.errors + (job.processed < strings.length ? (', обработано ' + job.processed + '/' + strings.length) : '') + (capNote ? '; ' + capNote : '');
             persist();
           } else {
             job.st.completed = true;

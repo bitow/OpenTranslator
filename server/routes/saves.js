@@ -19,9 +19,24 @@ module.exports = function createSavesRoutes(ctx) {
     if (st === 'too_large') return 413;
     return 200;
   };
+  // 0.93 (SEC-10): не отдавать сохранения/конфиги из каталога данных
+  // OpenTranslator (и корня репозитория) по произвольному gameExe.
+  const path = require('path');
+  function blockedDataDir(exe) {
+    try {
+      const abs = path.resolve(String(exe || ''));
+      for (const base of [ctx.dataDir, ctx.root]) {
+        if (!base) continue;
+        const b = path.resolve(base);
+        if (abs === b || abs.startsWith(b + path.sep)) return true;
+      }
+    } catch (e) { /* noop */ }
+    return false;
+  }
   return async function handle(req, res, p, u) {
     if (!p.startsWith('/api/saves/')) return false;
     const exe = u.searchParams.get('gameExe') || u.searchParams.get('exe') || '';
+    if (blockedDataDir(exe)) return sendJson(res, 403, { ok: false, status: 'forbidden', error: 'путь вне игры/каталог данных OpenTranslator' }), true;
     if (p === '/api/saves/list' && req.method === 'GET') {
       if (!exe) return sendJson(res, 400, { ok: false, error: 'нужен gameExe' }), true;
       try { return sendJson(res, 200, ctx.saveEditor.list(exe)), true; }

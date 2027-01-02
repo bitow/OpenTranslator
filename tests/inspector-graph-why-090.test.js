@@ -838,15 +838,16 @@ function deepEq(a, b, msg) {
       eq(calls.apply, aTtl, 'TTL: действия не применены');
       ok(saves.length >= sTtl, 'TTL: счётчик снимков согласован');
 
-      // Легаси-режим без planId: свежий расчёт + перепроверка (как 0.87).
+      // 0.93 (SEC-03): легаси-режим без planId удалён — активация отклоняется.
       resetSnapState();
+      const aLeg0 = calls.apply;
       const legacy = await inspector.activate(mvExe, {
         target: { type: 'event', mapId: 1, eventId: 1 }, conditionIds: ['p1.c2'], snapshot: true
       });
-      eq(legacy.ok, true, 'без planId: ok true');
-      eq(legacy.dryRun, false, 'без planId: dryRun false');
-      eq(legacy.recheck.metAll, true, 'без planId: recheck metAll true');
-      eq(snap.variables.find(v => v.id === 1).v, 3, 'без planId: var.set применён');
+      eq(legacy.ok, false, 'без planId: ok false');
+      eq(legacy.status, 'stale_plan', 'без planId: stale_plan');
+      eq(calls.apply, aLeg0, 'без planId: действия не применены');
+      eq(snap.variables.find(v => v.id === 1).v, 5, 'без planId: значение не изменено (5)');
 
       // Без живого снимка: no_live_state, пустой снимок не создаётся.
       resetSnapState();

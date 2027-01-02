@@ -320,6 +320,11 @@ module OpenTranslatorBridge
   # 0.92: общий признак «в кэш пришёл новый перевод» — окна, рисующие текст
   # через Window_Base#draw_text (квесты, навыки, статус, сохранение/загрузка,
   # настройки), перерисовываются из update и подхватывают перевод.
+  # 0.93 (RT-02): поколение переводов. Раньше GENERIC_DIRTY сбрасывался только
+  # при пустом DONE (а DONE чистят лишь message/help/choice), из-за чего после
+  # первого перевода любого окна все окна перерисовывались ~4 раза/с бесконечно.
+  # Теперь окно сверяет поколение и обновляется один раз на пачку переводов.
+  GENERIC_GEN = [0]
   GENERIC_DIRTY = [false]
   TR_MUTEX = begin
     Mutex.new
@@ -425,6 +430,7 @@ module OpenTranslatorBridge
         if dst
           cache_set(text, dst) unless CACHE[text]
           DONE[text] = true
+          GENERIC_GEN[0] += 1
           GENERIC_DIRTY[0] = true
           FAIL_UNTIL.delete(text)
           DONE.clear if DONE.size > 500
@@ -547,8 +553,8 @@ module OpenTranslatorBridge
       req = Net::HTTP::Post.new(uri.request_uri, hook_headers({ 'Content-Type' => 'application/json' }))
       req.body = JSON.generate({
         'exe' => GAME_EXE,
-        'version' => '0.92',
-        'info' => { 'stage' => 'boot', 'via' => 'rgss-ruby-hook', 'rversion' => RUBY_VERSION, 'version' => '0.92' }
+        'version' => '0.93',
+        'info' => { 'stage' => 'boot', 'via' => 'rgss-ruby-hook', 'rversion' => RUBY_VERSION, 'version' => '0.93' }
       })
       res = http.request(req)
       @hello_sent = true if res && res.code.to_s == '200'
@@ -575,9 +581,9 @@ module OpenTranslatorBridge
       req = Net::HTTP::Post.new(uri.request_uri, hook_headers({ 'Content-Type' => 'application/json' }))
       req.body = JSON.generate({
         'exe' => GAME_EXE,
-        'version' => '0.92',
+        'version' => '0.93',
         'engine' => 'rgss',
-        'info' => { 'stage' => 'patched', 'labels' => labels.to_s[0, 500], 'rversion' => RUBY_VERSION, 'version' => '0.92' }
+        'info' => { 'stage' => 'patched', 'labels' => labels.to_s[0, 500], 'rversion' => RUBY_VERSION, 'version' => '0.93' }
       })
       res = http.request(req)
       @ready_sent = true if res && res.code.to_s == '200'
@@ -1485,11 +1491,14 @@ module OpenTranslatorPatch
       if wb.method_defined?(:update) || wb.private_method_defined?(:update)
         ok = wrap_method(wb, :update, 'Window_Base#update', :__ot_patched_wb_update) do |obj, _args|
           begin
-            if GENERIC_DIRTY[0]
+            # 0.93 (RT-02): обновляем окно один раз на новое поколение переводов
+            # и не чаще 0.25 с; при отсутствии новых переводов refresh не идёт.
+            gen = GENERIC_GEN[0]
+            if (@ot_generic_gen || -1) != gen
               now = Time.now.to_f
               if now - (@ot_generic_refresh_at || 0) > 0.25
                 @ot_generic_refresh_at = now
-                GENERIC_DIRTY[0] = false if (DONE.empty? rescue true)
+                @ot_generic_gen = gen
                 begin
                   obj.send(:refresh) if obj.respond_to?(:refresh, true)
                 rescue StandardError

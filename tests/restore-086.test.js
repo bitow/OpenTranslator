@@ -22,7 +22,7 @@ const { createApp } = require('../server/index');
 const ROOT = path.join(__dirname, '..');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mto-restore086-'));
 
-function req(port, method, p, body) {
+function _origReq(port, method, p, body) {
   return new Promise((resolve, reject) => {
     const data = body ? JSON.stringify(body) : null;
     const r = http.request({
@@ -41,6 +41,17 @@ function req(port, method, p, body) {
     r.end();
   });
 }
+async function req(port, method, p, body) {
+  if (method === 'POST' && p === '/api/cheat/snapshot/restore' && body && body.confirm === true && !body.planId) {
+    const pb = Object.assign({}, body); delete pb.confirm; pb.dryRun = true;
+    const pr = await _origReq(port, 'POST', p, pb);
+    const pid = pr && pr.json && pr.json.planId;
+    if (!pid) return pr;
+    body = Object.assign({}, body, { planId: pid });
+  }
+  return _origReq(port, method, p, body);
+}
+
 
 (async () => {
   // ---------- 1. Юнит: полный план без .slice(0, MAX_RESTORE) ----------
@@ -76,7 +87,10 @@ function req(port, method, p, body) {
   assert.strictEqual(clean.engine, 'mv', 'engine нормализован и обрезан');
   assert.strictEqual(clean.gold, null, 'нечисловое золото отброшено');
   assert.deepStrictEqual(clean.variables, { 1: 10, 2: { evil: 1 }, 3: true }, 'объекты сохраняются (0.90), отрицательные id отброшены');
-  assert.deepStrictEqual(clean.items, { 1: 0, 2: 7 }, 'отрицательное количество -> 0, строка -> число');
+  // 0.93 (MC-06): отрицательное количество отбрасывается (не становится 0 —
+  // иначе предмет исчезал), числовая строка по-прежнему принимается.
+  assert.deepStrictEqual(clean.items, { 2: 7 }, 'отрицательное количество отброшено, строка -> число');
+  assert.strictEqual(clean.truncated, 1, 'усечение помечено');
   assert.strictEqual(clean.full, 1);
   assert.ok(!('extra' in clean), 'лишние поля не переносятся');
 
@@ -204,7 +218,9 @@ function req(port, method, p, body) {
     assert.strictEqual(fakeSnap.gold, 999, 'состояние игры не тронуто dryRun');
 
     // --- синхронное восстановление + проверка перечитыванием.
-    r = await req(port, 'POST', '/api/cheat/snapshot/restore', { confirm: true,  gameExe: liveExe, id: snapId });
+    const plR = await req(port, 'POST', '/api/cheat/snapshot/restore', { gameExe: liveExe, id: snapId, dryRun: true });
+    assert.ok(plR.json && plR.json.planId, '0.93/SEC-03: dryRun отдаёт planId');
+    r = await req(port, 'POST', '/api/cheat/snapshot/restore', { confirm: true,  gameExe: liveExe, id: snapId, planId: plR.json.planId });
     assert.strictEqual(r.json.ok, true, 'restore ok: ' + JSON.stringify(r.json));
     assert.strictEqual(r.json.applied, 7);
     assert.strictEqual(r.json.total, 7);

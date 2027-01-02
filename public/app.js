@@ -127,19 +127,23 @@ const OTLoc = {
     if (!list.length || this.inflight) return false;
     this.inflight = true;
     for (const x of list) this.asked.add(x.name);
+    const unmark = () => { for (const x of list) this.asked.delete(x.name); };
     try {
       const r = await api('/api/varloc/batch', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ gameExe: exe, lang: lang, engine: o.engine || (typeof CFG !== 'undefined' && CFG ? CFG.engine : '') || 'google', names: list, auto: o.auto !== false })
       });
       if (this.exe !== exe || this.lang !== lang) return false;
+      if (!r || r.ok === false) { unmark(); return false; }
       const changed = this._apply(r && r.entries);
       this.pending = Number((r && r.pending) || 0);
       if (changed) this._notify();
       if (this.pending > 0) this._schedulePoll();
       return changed;
     } catch (e) {
-      // Сеть/сервер недоступны — показываем оригинальные имена (без ошибок).
+      // Сеть/сервер недоступны — показываем оригинальные имена (без ошибок);
+      // 0.93 (FE-16): имена не считаются отправленными и повторятся позже.
+      unmark();
       return false;
     } finally {
       this.inflight = false;
@@ -783,6 +787,17 @@ if (btnOverlaySave) btnOverlaySave.addEventListener('click', async () => {
 // ---------- конфигурация ----------
 async function loadConfig() {
   CFG = await api('/api/config');
+  const dm = $('#mvDevMode');
+  if (dm) {
+    dm.checked = CFG && CFG.devMode === true;
+    dm.addEventListener('change', async () => {
+      try {
+        await api('/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ devMode: dm.checked }) });
+        CFG.devMode = dm.checked;
+        mvEvalMsg(dm.checked ? 'Developer Mode включён: произвольный JS будет исполняться в игре без sandbox.' : 'Developer Mode выключен.', false);
+      } catch (e) { mvEvalMsg('Ошибка сохранения: ' + e.message, true); }
+    });
+  }
   $('#connState').textContent = 'подключено';
   $('#connState').className = 'conn ok';
   // Главная
@@ -1857,14 +1872,20 @@ async function trsDictLoad() {
           body: JSON.stringify({ text: e.text, gameExe: exe, refresh: true })
         });
         const dst = (res && res.translated) || '';
-        if (dst && dst !== e.text) {
+        if (res && res.error) {
+          trsDictMsg('Ошибка движка: ' + String(res.error).slice(0, 200), true);
+        } else if (dst && dst !== e.text) {
           inp.value = dst;
-          await api('/api/trs/set', {
+          const wr = await api('/api/trs/set', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ gameExe: exe, text: e.text, dst: dst })
           });
-          trsDictMsg('Переведено заново: «' + dst.slice(0, 60) + '».');
-          toast('trs-словарь: строка переведена заново.');
+          if (wr && wr.ok) {
+            trsDictMsg('Переведено заново: «' + dst.slice(0, 60) + '».');
+            toast('trs-словарь: строка переведена заново.');
+          } else {
+            trsDictMsg('Ошибка сохранения: ' + ((wr && wr.error) || 'строка не записана'), true);
+          }
         } else {
           trsDictMsg('Движок вернул тот же текст.', true);
         }
@@ -7390,14 +7411,17 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     const dsc = qv('#ccLocDesc');
     S.loc.edit = '';
     try {
-      await OTLoc.setUser(S.exe, orig, lbl, dsc);
+      const rr = await OTLoc.setUser(S.exe, orig, lbl, dsc);
+      // 0.93 (FE-06): успех только при ok !== false и наличии entries.
+      if (!rr || rr.ok === false || !rr.entries) throw new Error((rr && rr.error) || 'сервер не сохранил имя');
       S.loc.msg = lbl ? 'Сохранено.' : 'Восстановлен оригинал.';
     } catch (e) { S.loc.msg = 'Ошибка: ' + e.message; }
     ccRenderBody(true);
   }
   async function ccLocReset(orig) {
     try {
-      await OTLoc.resetUser(S.exe, orig);
+      const rr = await OTLoc.resetUser(S.exe, orig);
+      if (!rr || rr.ok === false || !rr.entries) throw new Error((rr && rr.error) || 'сервер не сбросил имя');
       S.loc.msg = 'Восстановлен оригинал: ' + orig;
     } catch (e) { S.loc.msg = 'Ошибка: ' + e.message; }
     ccRenderBody(true);
@@ -7608,11 +7632,19 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     const txt = tr('Восстановить снимок') + ' «' + (plan.name || name) + '»?\n' +
       tr('Команд:') + ' ' + plan.total + ' (' + tr('пачек') + ': ' + plan.batches + (plan.total > 1200 ? ', ' + tr('восстановление идёт пачками') : '') + ')\n' +
       parts.join(' · ') + '\n\n' + tr('Текущие значения переменных, переключателей, золота и предметов будут перезаписаны.');
-    if (typeof window.confirm === 'function' && !window.confirm(txt)) return;
+    if (plan.truncated) {
+      const txtw = tr('Восстановить снимок') + ' «' + (plan.name || name) + '»?\n' +
+        tr('Команд:') + ' ' + plan.total + ' (' + tr('пачек') + ': ' + plan.batches + (plan.total > 1200 ? ', ' + tr('восстановление идёт пачками') : '') + ')\n' +
+        parts.join(' · ') + '\n\n' + tr('ВНИМАНИЕ: снимок неполный — часть переменных/предметов не сохранилась и не будет восстановлена.') + '\n' +
+        tr('Текущие значения переменных, переключателей, золота и предметов будут перезаписаны.');
+      if (typeof window.confirm === 'function' && !window.confirm(txtw)) return;
+    } else {
+      if (typeof window.confirm === 'function' && !window.confirm(txt)) return;
+    }
     S.hist.msg = tr('… восстановление') + ' 0/' + plan.total;
     S.hist.loaded = false;
     try {
-      const r = await api('/api/cheat/snapshot/restore', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gameExe: S.exe, id: id, async: true, confirm: true }) });
+      const r = await api('/api/cheat/snapshot/restore', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gameExe: S.exe, id: id, async: true, confirm: true, planId: plan.planId }) });
       if (!r || !r.ok) { S.hist.msg = tr('Ошибка восстановления: ') + ((r && r.error) || 'нет ответа'); ccRenderBody(true); return; }
       if (!r.job) {
         // Сервер ответил синхронно (старая версия) — показываем как раньше.
@@ -7854,7 +7886,7 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     S.presets.msg = tr('… применение');
     ccRenderBody(true);
     try {
-      const r = await api('/api/cheat/presets/apply', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gameExe: S.exe, id: id, confirm: true }) });
+      const r = await api('/api/cheat/presets/apply', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gameExe: S.exe, id: id, confirm: true, planId: info.planId }) });
       S.presets.msg = (r && r.ok) ? (tr('Пресет применён, команд: ') + ((r.commands || []).length)) : (tr('Ошибка: ') + ((r && r.error) || '?'));
     } catch (e) { S.presets.msg = tr('Ошибка: ') + e.message; }
     ccRenderBody(true);

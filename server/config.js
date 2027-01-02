@@ -32,6 +32,10 @@ const DEFAULTS = {
   // приложения: Edge/Chrome --app, без вкладок и адресной строки)
   // или 'browser' (обычная вкладка системного браузера).
   uiMode: 'window',
+  // 0.93 (SEC-07): Developer Mode — явное включение произвольного JS
+  // (Eval Bridge /api/mv/eval). По умолчанию выключен; включается только
+  // пользователем в UI и пишется в data/config.json.
+  devMode: false,
   // Тема UI: mode — тёмная/светлая, accent — палитра акцента.
   // Сохраняется через POST /api/config (mergePatch) в data/config.json.
   theme: {

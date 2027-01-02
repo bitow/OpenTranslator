@@ -459,8 +459,9 @@ function createApp(opts) {
   // (запись — только после успешной проверки токена, T-SEC5).
   function hookAuth(exe, req, verHint) {
     if (req && req.__otOwnOrigin) return true;
+    const strictBridge = !!(req && req.__otRequireHookToken); // 0.93 SEC-01: Origin null/чужой localhost или браузерный cross-site
     const e = hookNormExe(exe);
-    if (!e) return true;
+    if (!e) return strictBridge ? false : true;
     const got = hookHdr(req, 'x-ot-hook');
     const want = hookTokenFor(e);
     const v = hookVer.get(e) || String(verHint || '');
@@ -490,12 +491,16 @@ function createApp(opts) {
       security.noteReject(e, 'missing_token');
       return false;
     }
+    if (strictBridge) {              // 0.93 SEC-01: из браузерного контекста без токена — 403, без legacy
+      security.noteReject(e, 'untrusted_origin_token_required');
+      return false;
+    }
     if (isNewHook) {                 // хук 0.90 без токена не пускаем
       security.noteReject(e, 'missing_token');
       return false;
     }
     security.noteHook(e, { version: v, legacy: true, verified: false });
-    return true;                     // старый хук: режим совместимости (диагностика)
+    return true;                     // старый нативный хук: режим совместимости (диагностика)
   }
   function securitiesEvent(exe, req, msg) {
     try { security.event({ kind: 'hook_reject', exe: exe, route: String(req && req.url || ''), status: 403, msg: msg }); } catch (e) { /* noop */ }
@@ -505,7 +510,7 @@ function createApp(opts) {
   function hookAuthFor(exe, req, verHint) {
     if (req && req.__otOwnOrigin) return true;
     const e = hookNormExe(exe);
-    if (!e) return hookVerified.size === 0;
+    if (!e) return (req && req.__otRequireHookToken) ? false : (hookVerified.size === 0);
     return hookAuth(exe, req, verHint);
   }
   // 0.91/T-SEC5+F-1: проверка именно токена (не наличия заголовка и не own-origin).
@@ -768,7 +773,12 @@ function createApp(opts) {
     try { return security.issuePlan(Object.assign({ op: op, exe: hookNormExe(exe) }, payload), { ttlMs: ttlMs || 60000 }); } catch (e) { return null; }
   }
   function checkPlan(b, op, exe, payload) {
-    if (!b || !b.planId) return { ok: true };
+    // 0.93 (SEC-03): planId обязателен; пустой/отсутствующий planId больше не
+    // пропускает операцию (раньше confirm:true без плана выполнял restore/preset).
+    if (!b || !b.planId) {
+      try { security.event({ kind: 'plan', exe: hookNormExe(exe), route: op, status: 409, msg: 'missing_plan' }); } catch (e) { /* noop */ }
+      return { ok: false, status: 'plan_required', error: 'нужен planId: получите его через dryRun с теми же параметрами' };
+    }
     try {
       const r = security.consumePlan(String(b.planId), Object.assign({ op: op, exe: hookNormExe(exe) }, payload));
       if (r && r.ok) return { ok: true };
@@ -783,6 +793,29 @@ function createApp(opts) {
   // (opts.shouldStop()), пауза при серии ошибок: если игра перестала
   // отвечать (подряд abortedAfter ошибок), план НЕ дожимается до конца —
   // возвращается честный частичный результат с aborted:true.
+  // 0.93 (MC-04): единая классификация результата act-команды. RGSS-хук
+  // возвращает строки "error: …"/"not supported…", MV/MZ-хук — {ok:false}
+  // внутри result; раньше applyActPlan считал такие действия применёнными.
+  function classifyActResult(eng, r) {
+    const rr = (r && typeof r === 'object') ? r : {};
+    let ok = !!rr.ok;
+    let actRes = rr.result;
+    let err = rr.ok ? '' : (rr.error || 'ошибка');
+    let status = ok ? 'ok' : (rr.status === 'timeout' ? 'timeout' : 'execution_error');
+    if (ok && eng === 'rgss' && typeof actRes === 'string' && (/^error:/.test(actRes) || /not supported/i.test(actRes))) {
+      ok = false;
+      status = /not supported/i.test(actRes) ? 'unsupported' : 'execution_error';
+      err = actRes;
+      actRes = null;
+    }
+    if (ok && actRes && typeof actRes === 'object' && !Array.isArray(actRes) && actRes.ok === false) {
+      ok = false;
+      status = 'execution_error';
+      err = String(actRes.error || actRes.message || 'действие не выполнено игрой');
+      actRes = null;
+    }
+    return { ok: ok, result: actRes, error: err, status: status };
+  }
   async function applyActPlan(exe, plan, opts) {
     const o = opts || {};
     const eng = cheatEngineOf(exe);
@@ -823,10 +856,11 @@ function createApp(opts) {
       for (let k = 0; k < entries.length; k++) {
         const r = results[k];
         done++;
-        if (r && r.ok) { applied++; consecutiveFail = 0; }
+        const cr = classifyActResult(eng, r);
+        if (cr.ok) { applied++; consecutiveFail = 0; }
         else {
           failed++; consecutiveFail++;
-          errors.push(entries[k].item.act + ': ' + ((r && r.error) || 'ошибка'));
+          errors.push(entries[k].item.act + ': ' + (cr.error || 'ошибка'));
         }
       }
       report();
@@ -843,6 +877,9 @@ function createApp(opts) {
   // 0.86: проверка восстановления — перечитать живой снимок игры и сравнить
   // с целевым состоянием. Возвращает {ok, matched, mismatched:[...], error?}.
   async function verifyRestoreState(exe, targetState) {
+    if (targetState && targetState.truncated) {
+      return { ok: false, partial: true, error: 'снимок неполный: полная проверка невозможна', total: 1, matched: false, mismatched: [] };
+    }
     const live = await liveSnapshotFor(exe);
     if (!live.ok) return { ok: false, error: live.error || 'снимок игры не получен', mismatched: [] };
     const cur = cheathistLib.extractState(live.snapshot);
@@ -850,6 +887,7 @@ function createApp(opts) {
     const mism = [];
     for (const v of df.variables.slice(0, 20)) mism.push({ kind: 'variable', id: v.id, target: v.a, actual: v.b });
     for (const v of df.switches.slice(0, 20)) mism.push({ kind: 'switch', id: v.id, target: v.a, actual: v.b });
+    for (const v of df.selfSwitches.slice(0, 20)) mism.push({ kind: 'selfSwitch', id: v.id, target: v.a, actual: v.b });
     for (const v of df.items.slice(0, 20)) mism.push({ kind: 'item', id: v.id, target: v.a, actual: v.b });
     for (const v of df.weapons.slice(0, 20)) mism.push({ kind: 'weapon', id: v.id, target: v.a, actual: v.b });
     for (const v of df.armors.slice(0, 20)) mism.push({ kind: 'armor', id: v.id, target: v.a, actual: v.b });
@@ -862,9 +900,9 @@ function createApp(opts) {
   // GET /api/cheat/snapshot/restore/status?job=... -> {state, done, total,
   // applied, failed, result?}. Храним последние 10 заданий.
   const restoreJobs = new Map();
-  function restoreJobNew(exe, snap, plan, state) {
+  function restoreJobNew(exe, snap, plan, state, extra) {
     const id = 'rs-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6);
-    const job = { id: id, exe: exe, snap: { id: snap.id, name: snap.name }, state: 'running', done: 0, total: plan.length, applied: 0, failed: 0, t: Date.now(), cancel: false, result: null };
+    const job = { id: id, exe: exe, snap: { id: snap.id, name: snap.name }, state: 'running', done: 0, total: plan.length, applied: 0, failed: 0, t: Date.now(), cancel: false, result: null, truncated: !!(extra && extra.truncated), omitted: (extra && extra.omitted) || null };
     restoreJobs.set(id, job);
     // 0.91 (P-2): вытесняем только завершённые задания, running не трогаем.
     if (restoreJobs.size > 10) {
@@ -882,7 +920,9 @@ function createApp(opts) {
         let verify = null;
         if (r.applied > 0) verify = await verifyRestoreState(exe, state);
         job.result = Object.assign({ id: snap.id, name: snap.name }, r, { verify: verify });
+        if (job.truncated) { job.result.truncated = true; job.result.omitted = job.omitted; job.result.ok = false; job.result.partial = true; job.result.warning = 'снимок неполный: часть данных не восстановлена'; }
         job.state = r.cancelled ? 'cancelled' : (r.ok && verify && verify.ok ? 'done' : (r.ok && !verify ? 'done' : 'partial'));
+        if (job.truncated) job.state = 'partial';
         if (r.ok && verify && !verify.ok) { job.result.ok = false; job.result.partial = true; }
         try {
           cheathist.add(exe, { act: 'snapshot.restore', args: { id: snap.id, name: snap.name }, ok: !!job.result.ok, status: r.cancelled ? 'cancelled' : (job.result.ok ? 'ok' : 'partial'), result: 'applied ' + r.applied + '/' + r.total });
@@ -1028,28 +1068,9 @@ function createApp(opts) {
     const rs = await Promise.all(pending.map(x => waitEvalResult(x.entry.id, 8000)));
     for (let i = 0; i < pending.length; i++) {
       const pd = pending[i], r = rs[i] || {};
-      let ok = !!r.ok;
-      let res = r.ok ? (r.result === undefined ? null : r.result) : null;
-      let err = r.ok ? '' : (r.error || 'ошибка');
-      let status = ok ? 'ok' : (r.status === 'timeout' ? 'timeout' : 'execution_error');
-      // RGSS-хук возвращает строку: «error: …» / «not supported» — не успех.
-      if (ok && eng === 'rgss' && typeof res === 'string' && (/^error:/.test(res) || /not supported/i.test(res))) {
-        ok = false;
-        status = /not supported/i.test(res) ? 'unsupported' : 'execution_error';
-        err = res;
-        res = null;
-      }
-      // 0.87: настоящий MV/MZ-хук возвращает результат act-кода объектом
-      // {ok:false, error:…} — это ошибка выполнения, а не успех (0.87: не
-      // записывать операцию как успешную, если игра не подтвердила её).
-      if (ok && res && typeof res === 'object' && !Array.isArray(res) && res.ok === false) {
-        ok = false;
-        status = 'execution_error';
-        err = String(res.error || res.message || 'действие не выполнено игрой');
-        res = null;
-      }
-      out.results[pd.idx] = { act: pd.act, ok: ok, status: status, result: res, error: err };
-      if (ok) out.applied++; else out.failed++;
+      const cr = classifyActResult(eng, r);
+      out.results[pd.idx] = { act: pd.act, ok: cr.ok, status: cr.status, result: cr.result, error: cr.error };
+      if (cr.ok) out.applied++; else out.failed++;
     }
     out.ok = out.failed === 0;
     return out;
@@ -1332,7 +1353,12 @@ function createApp(opts) {
           return { translated: out, engine: id, fallback: i > 0, prevError: lastErr ? String(lastErr && lastErr.message || lastErr) : '' };
         } catch (e) {
           lastErr = e;
-          if (e && (e.name === 'AbortError' || (o.signal && o.signal.aborted))) throw e;
+          // 0.93 (TR-01): отмена — только по внешнему сигналу/AbortError без
+          // тайм-аута; TimeoutError (withTimeout) — повторяемая ошибка, идёт
+          // в retry и fallback.
+          const externalAbort = !!(o.signal && o.signal.aborted) ||
+            !!(e && e.name === 'AbortError' && !e.timeout);
+          if (externalAbort) throw e;
           const msg = String(e && e.message || e);
           // 0.91 (B6): retryable из engines.httpError (429/408/425/5xx — да;
           // 4xx — нет). Совместимость: старые Error('... HTTP 4xx') без флага.
@@ -1484,6 +1510,23 @@ function createApp(opts) {
   // clear: сбросить и буфер в памяти (иначе список кэша покажет старое)
   const trsClearOrig = typeof trs.clear === 'function' ? trs.clear.bind(trs) : null;
   if (trsClearOrig) trs.clear = (exe) => { trsBuf.delete(exe); trsDropTimer(exe); trsPinned.delete(exe); return trsClearOrig(exe); };
+  // 0.93 (TR-06): инвалидация через trs.get читает буфер в памяти, поэтому
+  // после удаления записей на диске буфер оставался со старыми переводами
+  // (trs.get/статистика/перевод продолжали их отдавать). Сначала сбрасываем
+  // отложенные записи, после реальной инвалидации сбрасываем буфер целиком.
+  const trsInvalidateOrig = typeof trs.invalidate === 'function' ? trs.invalidate.bind(trs) : null;
+  if (trsInvalidateOrig) {
+    trs.invalidate = (exe, opts) => {
+      const b = trsBuf.get(exe);
+      if (b && b.items.length) { try { trsBufFlush(exe); } catch (e) { /* noop */ } }
+      const res = trsInvalidateOrig(exe, opts);
+      if (res && res.ok && !res.dryRun && res.removed > 0) {
+        trsDropTimer(exe);
+        trsBuf.delete(exe);
+      }
+      return res;
+    };
+  }
   // 0.87-фикс (аудит): ручная правка кэша (/api/trs/set → trs.update) и импорт
   // (/api/trs/import → trs.putMany) шли мимо буфера trsBuf: отложенный
   // trsBufFlush перезаписывал правку старым переводом, а trs.get отдавал старое
@@ -1600,7 +1643,8 @@ function createApp(opts) {
   const trsFlushOnExit = () => { try { trsBufFlushAll(); } catch (e) { /* noop */ } };
   registerTrsExitFn(trsFlushOnExit);
 
-  async function translateBatchForGame(texts, from, to, gameExe) {
+  async function translateBatchForGame(texts, from, to, gameExe, opts) {
+    const o = opts || {};
     const out = new Array(texts.length);
     const eng = config.get('engine');
     const gl = gameExe ? glossary.get(gameExe) : null;
@@ -1618,7 +1662,7 @@ function createApp(opts) {
       if (!miss.length) return out;
       if (eng !== 'google') {
         for (const i of miss) {
-          try { out[i] = await translateForGame(texts[i], from, to, gameExe, null); }
+          try { out[i] = await translateForGame(texts[i], from, to, gameExe, null, { prio: 2, signal: o.signal }); }
           catch (e) { out[i] = { translated: texts[i], cached: false, error: String(e && e.message || e) }; }
         }
         return out;
@@ -1632,14 +1676,14 @@ function createApp(opts) {
         // Сверхдлинная строка идёт отдельным POST-запросом (ниже), а не
         // пачкой: там она обрезалась бы и в кэш попал бы неполный перевод.
         if (!part.solo) {
-          try { arr = await engines.translateGoogleBatch(chunk, from, to, { engine: gcfg, fetch: fetchImpl }); }
+          try { arr = await engines.translateGoogleBatch(chunk, from, to, { engine: gcfg, fetch: fetchImpl, signal: o.signal }); }
           catch (e) { arr = null; }
         }
         for (let j = 0; j < idxs.length; j++) {
           const i = idxs[j];
           let dst = arr && arr[j];
           if (!dst || !String(dst).trim()) {
-            try { out[i] = await translateForGame(texts[i], from, to, gameExe, null); continue; }
+            try { out[i] = await translateForGame(texts[i], from, to, gameExe, null, { prio: 2, signal: o.signal }); continue; }
             catch (e) { out[i] = { translated: texts[i], cached: false, error: String(e && e.message || e) }; continue; }
           }
           const cur = gameExe ? trsBufFor(gameExe, from, to) : null;
@@ -1790,6 +1834,8 @@ function createApp(opts) {
           return sendJson(res, 403, { error: 'host не loopback' });
         }
         const origin = req.headers.origin ? String(req.headers.origin) : '';
+        const originNull = origin === 'null';
+        const secFetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
         const local = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::(\d+))?$/i.exec(origin);
         // Другой порт на localhost — это другое приложение, а не наш UI.
         const ownOrigin = !!local && Number(local[2] || 80) === req.socket.localPort;
@@ -1799,14 +1845,22 @@ function createApp(opts) {
         // игры), но не сайтам из интернета.
         const remoteSite = !local && /^https?:/i.test(origin);
         if (origin && ownOrigin) res.__acao = origin;
-        // Preflight (OPTIONS) не несёт заголовков (в т.ч. X-OT-Hook), поэтому
-        // bridge-пути открываются для него по пути, а не по методу: иначе
-        // OPTIONS /api/mapper?gameExe=… и OPTIONS /api/game/commands?gameExe=…
-        // получали 403 «запрещённый Origin» / «нужен токен хука».
+        // 0.93 (SEC-01/SEC-05): Origin: null (sandboxed iframe/file://),
+        // чужой localhost-порт и браузерный cross-site без Origin больше не
+        // считаются доверенной страницей. Bridge-пути для них открыты только
+        // с валидным X-OT-Hook (+nonce/ts для хуков 0.90+), без legacy-режима;
+        // остальные API-пути для таких запросов закрыты.
+        const untrustedBridgeCtx = (origin && !ownOrigin && !/^chrome-extension:\/\//i.test(origin)) || (originNull) || (!origin && (secFetchSite === 'cross-site' || secFetchSite === 'same-site'));
         const bridgePreflight = req.method === 'OPTIONS' && isBridgeOpenPath(p);
         if (origin && !ownOrigin && (remoteSite || !(isBridgeOpenRequest(p, req.method) || bridgePreflight))) {
           return sendJson(res, 403, { error: 'запрещённый Origin' });
         }
+        if (!origin && (secFetchSite === 'cross-site' || secFetchSite === 'same-site')) {
+          if (!(isBridgeOpenRequest(p, req.method) || bridgePreflight)) {
+            return sendJson(res, 403, { error: 'запрещённый Origin' });
+          }
+        }
+        if (untrustedBridgeCtx && !ownOrigin) req.__otRequireHookToken = true;
         // 0.87/T-05: токен хука для bridge-эндпоинтов с gameExe в query
         // (GET /api/game/commands, /api/mapper, /api/renpy/commands).
         // OPTIONS-предпроверка токен не проверяет (заголовков не имеет).
@@ -2385,9 +2439,11 @@ function createApp(opts) {
           return sendJson(res, 400, { error: 'хост не разрешён' });
         }
         try {
-          const r = await fetchImpl(src);
-          if (!r.ok) return sendJson(res, 502, { error: 'HTTP ' + r.status });
-          const ab = await r.arrayBuffer();
+          // 0.93 (SEC-14): не следовать редиректам — иначе проверка хоста
+          // обходится через 3xx на произвольный (в т.ч. loopback) адрес.
+          const fr = await fetchImpl(src, { redirect: 'error' });
+          if (!fr.ok) return sendJson(res, 502, { error: 'HTTP ' + fr.status });
+          const ab = await fr.arrayBuffer();
           if (ab.byteLength > 3 * 1024 * 1024) return sendJson(res, 400, { error: 'картинка больше 3 МБ' });
           const buf = Buffer.from(ab);
           const mime = coversLib.sniffMime ? coversLib.sniffMime(buf) : null;
@@ -3250,14 +3306,13 @@ function createApp(opts) {
         if (!b.from && gexe) {
           const g = library.list().find(x => x.exe === gexe);
           if (g && !g.fromLang) {
+            // 0.93 (TR-03): язык игры НЕ сохраняем по одной реплике — короткие
+            // EN-меню («New Game») навсегда ставили fromLang='en' японской
+            // игре. Для строки используем детект только при явном письме
+            // (ja/ko/zh/ru), запись библиотеки меняет только ensureGameLang
+            // по выборке из всей игры.
             const det = langdetect.detectLangFromSample([String(b.text || '')]);
-            if (det) {
-              try { library.update(g.id, { fromLang: det }); } catch (e) { /* нет */ }
-              // from для ЭТОЙ строки тоже берём определённый: иначе первая
-              // строка переводится с дефолтным языком и попадает в кэш с
-              // чужим from (живой перевод с record.fromLang её потом не найдёт).
-              from = det;
-            }
+            if (det && det !== 'en') from = det;
           }
         }
         try {
@@ -3368,10 +3423,12 @@ function createApp(opts) {
         }
         if (!readyExe) return sendJson(res, 400, { ok: false, error: 'нужен exe' });
         const rVer = String((b.info && b.info.version) || b.version || '').slice(0, 40);
-        if (rVer) hookVer.set(readyExe, rVer);
+        // 0.93 (SEC-06): запись версии через setHookVer (лимит 512) и
+        // verified только по проверенному токену, а не по наличию заголовка.
+        if (rVer) setHookVer(readyExe, rVer);
         const rInfo = (b.info && typeof b.info === 'object' && !Array.isArray(b.info)) ? b.info : {};
         if (!rInfo.engine && b.engine) rInfo.engine = String(b.engine).slice(0, 40);
-        security.noteHook(readyExe, { version: rVer, verified: !!hookHdr(req, 'x-ot-hook'), ready: true, readyInfo: rInfo });
+        security.noteHook(readyExe, { version: rVer, verified: hookTokenOk(readyRaw, req), ready: true, readyInfo: rInfo });
         try { security.event({ kind: 'hook_ready', exe: readyExe, route: '/api/hook/ready', status: 200, msg: (rInfo.engine || '') + ':' + (rInfo.stage || '') }); } catch (e) { /* noop */ }
         console.log('[hook-ready]', readyExe, JSON.stringify(rInfo).slice(0, 300));
         return sendJson(res, 200, { ok: true, ready: true });
@@ -4311,12 +4368,15 @@ function createApp(opts) {
         const info = cheathistLib.restorePlanInfo(snap.state);
         const plan = cheathistLib.restorePlan(snap.state);
         const planPayload = { id: snap.id, engine: (snap.state && snap.state.engine) || '', total: plan.length, planHash: planHashOf(plan) };
+        const snapPartial = { truncated: !!info.truncated, omitted: info.omitted || null };
         if (b.dryRun === true) {
           const pt = issuePlan('restore', exe, planPayload);
           return sendJson(res, 200, {
             ok: true, dryRun: true, id: snap.id, name: snap.name,
             total: plan.length, fullTotal: info.fullTotal, capped: info.capped,
             kinds: info.kinds, batches: info.batches,
+            truncated: snapPartial.truncated, omitted: snapPartial.omitted,
+            warning: snapPartial.truncated ? 'снимок неполный: часть переменных/предметов не сохранилась и не будет восстановлена' : '',
             needsConfirm: plan.length > 0,
             planId: pt && pt.planId, expiresAt: pt && pt.expiresAt,
             preview: plan.slice(0, 40).map(x => ({ act: x.act, args: x.args }))
@@ -4332,8 +4392,10 @@ function createApp(opts) {
         if (needConfirm(res, b, {
           id: snap.id, name: snap.name, total: plan.length, fullTotal: info.fullTotal,
           kinds: info.kinds, batches: info.batches,
+          truncated: snapPartial.truncated, omitted: snapPartial.omitted,
           preview: plan.slice(0, 20).map(x => ({ act: x.act, args: x.args })),
-          consequences: 'текущие значения переменных, переключателей, золота и предметов будут перезаписаны значениями снимка'
+          consequences: 'текущие значения переменных, переключателей, золота и предметов будут перезаписаны значениями снимка' +
+            (snapPartial.truncated ? '; ВНИМАНИЕ: снимок неполный — часть данных не сохранилась' : '')
         })) return;
         // 0.91/T-SEC1: сначала confirm, потом расход плана.
         const pc = checkPlan(b, 'restore', exe, planPayload);
@@ -4342,9 +4404,9 @@ function createApp(opts) {
         const preSnap = await savePreSnapshot(exe, 'pre-restore: ' + (snap.name || snap.id));
         // Фоновое задание с прогрессом (UI опрашивает restore/status).
         if (b.async === true) {
-          const job = restoreJobNew(exe, snap, plan, snap.state);
+          const job = restoreJobNew(exe, snap, plan, snap.state, snapPartial);
           try { job.preSnapshot = preSnap; } catch (e0) { /* noop */ }
-          return sendJson(res, 200, { ok: true, job: job.id, state: job.state, total: job.total, applied: 0, failed: 0, kinds: info.kinds, batches: info.batches, snapshot: preSnap });
+          return sendJson(res, 200, { ok: true, job: job.id, state: job.state, total: job.total, applied: 0, failed: 0, kinds: info.kinds, batches: info.batches, truncated: snapPartial.truncated, omitted: snapPartial.omitted, snapshot: preSnap });
         }
         const r = await applyActPlan(exe, plan);
         let verify = null;
@@ -4353,6 +4415,11 @@ function createApp(opts) {
         // Частичный результат честно помечается: ok:false + partial:true.
         if (r.ok && verify && !verify.ok) { out.ok = false; out.partial = true; }
         if (!r.ok && r.applied > 0) out.partial = true;
+        // 0.93 (MC-01): неполный снимок не может считаться полным успехом.
+        if (snapPartial.truncated) {
+          out.ok = false; out.partial = true; out.truncated = true; out.omitted = snapPartial.omitted;
+          out.warning = 'снимок неполный: часть переменных/предметов не сохранилась и не восстановлена';
+        }
         try {
           cheathist.add(exe, {
             act: 'snapshot.restore', args: { id: snap.id, name: snap.name },
@@ -4586,8 +4653,14 @@ function createApp(opts) {
               // План без изменений: что именно будет изменено (from → to).
               return sendJson(res, 200, await inspector.activatePlan(exe, { target: target, conditionIds: ids }));
             }
+            if (!b.planId) {
+              // 0.93 (SEC-03): без planId активация не выполняется — отдаём
+              // свежий план (как dryRun), клиент подтверждает его и повторяет.
+              const pl = await inspector.activatePlan(exe, { target: target, conditionIds: ids });
+              return sendJson(res, 409, Object.assign({ ok: false, status: 'plan_required', error: 'нужен planId (получите план через activatePlan)' }, pl));
+            }
             // 0.87/аудит F-11: снимок перед активацией — всегда (клиент не отключает).
-            return sendJson(res, 200, await inspector.activate(exe, { target: target, conditionIds: ids, snapshot: true, planId: b.planId ? String(b.planId).slice(0, 128) : undefined }));
+            return sendJson(res, 200, await inspector.activate(exe, { target: target, conditionIds: ids, snapshot: true, planId: String(b.planId).slice(0, 128) }));
           }
           if (p === '/api/inspector/run-event' && req.method === 'POST') {
             const b = await inspBody();
@@ -4742,6 +4815,9 @@ function createApp(opts) {
             if (!exe || !id) return sendJson(res, 400, { ok: false, status: 'invalid_input', error: 'нужен gameExe и id' });
             const snap = cheathist.getSnap(exe, String(b.snapshotId || ''));
             if (!snap) return sendJson(res, 404, { ok: false, status: 'not_found', error: 'снимок не найден' });
+            // 0.93 (SEC-02): откат значения переменной — мутирующее действие
+            // живой игры, требует подтверждения (как var-json/apply).
+            if (needConfirm(res, b, { variable: id, snapshotId: String(b.snapshotId || ''), consequences: 'значение переменной будет восстановлено из снимка' })) return;
             const plan = cheathistLib.restorePlan(snap.state).filter(x => (x.act === 'var.set' || x.act === 'var.json') && x.args && Number(x.args.id) === id);
             if (!plan.length) return sendJson(res, 200, { ok: false, status: 'not_found', error: 'в снимке нет значения этой переменной' });
             const r = await applyActPlan(exe, plan);
@@ -4890,7 +4966,16 @@ function createApp(opts) {
       // Поставить JS-команду в очередь живой игры: {gameExe, code} -> {id}.
       if (p === '/api/mv/eval' && req.method === 'POST') {
         const b = await readBody(req, 512 * 1024, { strict: true });
-        if (needConfirm(res, b, { code: String(b.code == null ? '' : b.code).slice(0, 200), consequences: 'произвольный JS выполнится в запущенной игре' })) return;
+        // 0.93 (SEC-07): Eval Bridge — только при явно включённом Developer
+        // Mode (config.devMode === true), с журналированием каждой попытки.
+        // Это НЕ sandbox: код исполняется в контексте игры с полными правами
+        // страницы; предупреждение показывается в UI.
+        if (config.get('devMode') !== true) {
+          try { security.event({ kind: 'eval', exe: hookNormExe(b.gameExe || b.exe), route: '/api/mv/eval', status: 403, msg: 'developer_mode_disabled' }); } catch (e) { /* noop */ }
+          return sendJson(res, 403, { ok: false, status: 'dev_disabled', error: 'Developer Mode выключен: включите его в разделе «Читы MV» (произвольный JS в игре)' });
+        }
+        try { security.event({ kind: 'eval', exe: hookNormExe(b.gameExe || b.exe), route: '/api/mv/eval', status: 200, msg: 'enqueue code_len=' + String(b.code == null ? '' : b.code).length }); } catch (e) { /* noop */ }
+        if (needConfirm(res, b, { code: String(b.code == null ? '' : b.code).slice(0, 200), consequences: 'произвольный JS выполнится в запущенной игре (без sandbox)' })) return;
         try {
           const entry = mveval.enqueue(b.gameExe || b.exe, b.code);
           return sendJson(res, 200, { ok: true, id: entry.id });
@@ -5444,7 +5529,7 @@ function createApp(opts) {
           };
           // 0.92: CSP для HTML-оболочки (скрипты/стили только свои;
           // inline разрешён — ранняя установка темы и style-атрибуты UI).
-          if (ext === '.html') hdr['Content-Security-Policy'] = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+          if (ext === '.html') hdr['Content-Security-Policy'] = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.steamstatic.com https://*.steamusercontent.com; media-src 'self' blob:; connect-src 'self' http://127.0.0.1:* http://localhost:* http://[::1]:*; font-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
           res.writeHead(200, hdr);
           return res.end(buf);
         }

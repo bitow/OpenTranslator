@@ -3320,7 +3320,13 @@
     renderCard();
     let r = null;
     try {
-      r = await apiPost('/api/inspector/activate', { gameExe: S.exe, target: targetOf(sel), conditionIds: [String(c.id)], confirm: true, snapshot: false });
+      // 0.93 (SEC-03): сервер требует planId — сначала план, затем подтверждение.
+      const pl = await apiPost('/api/inspector/activate', { gameExe: S.exe, target: targetOf(sel), conditionIds: [String(c.id)] });
+      if (pl && pl.ok !== false && pl.planId) {
+        r = await apiPost('/api/inspector/activate', { gameExe: S.exe, target: targetOf(sel), conditionIds: [String(c.id)], confirm: true, snapshot: false, planId: pl.planId });
+      } else {
+        r = { ok: false, error: String((pl && pl.error) || 'план не получен') };
+      }
     } catch (err) { r = { ok: false, error: String(err && err.message || err) }; }
     S.busy = false;
     if (!S.mounted || key !== selKeyOf(S.sel)) return;
@@ -3385,7 +3391,7 @@
     renderCard();
     let r = null;
     try {
-      r = await apiPost('/api/inspector/activate', { gameExe: S.exe, target: targetOf(sel), conditionIds: ids, confirm: true, snapshot: true });
+      r = await apiPost('/api/inspector/activate', { gameExe: S.exe, target: targetOf(sel), conditionIds: ids, confirm: true, snapshot: true, planId: planR.planId });
     } catch (err) { r = { ok: false, error: String(err && err.message || err) }; }
     S.busy = false;
     if (!S.mounted || key !== selKeyOf(S.sel)) return;

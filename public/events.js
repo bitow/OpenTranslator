@@ -133,6 +133,9 @@
   async function loadMap() {
     if (!S.mapId) S.mapId = curMapId();
     if (!S.mapId) { S.msg = tr('Карта не выбрана'); render(); return; }
+    // 0.93 (FE-12): при смене карты выбор события сбрасывается — иначе
+    // оставался selEvent от прошлой карты (и запросы шли по чужому id).
+    if (Number(S.loadedMapId) !== Number(S.mapId)) { S.selEvent = 0; S.loadedMapId = Number(S.mapId); }
     S.busy = true; S.err = ''; S.msg = tr('Загрузка карты…'); S.map = null; S.code = null; render();
     try {
       var r = await api('/api/maps/read?gameExe=' + encodeURIComponent(S.exe) + '&mapId=' + encodeURIComponent(S.mapId));
@@ -187,7 +190,7 @@
   function mount(el, ctx) {
     if (!el) return;
     S.el = el; S.ctx = ctx || {}; S.exe = String((ctx && (ctx.exe || ctx.gameExe)) || ''); S.engine = String((ctx && ctx.engine) || '');
-    S.mounted = true; S.maps = []; S.map = null; S.mapId = curMapId(); S.selEvent = 0; S.code = null; S.ctxData = null; S.err = ''; S.msg = ''; S.note = '';
+    S.mounted = true; S.maps = []; S.map = null; S.mapId = curMapId(); S.loadedMapId = 0; S.selEvent = 0; S.code = null; S.ctxData = null; S.err = ''; S.msg = ''; S.note = '';
     render();
     loadMaps();
   }
