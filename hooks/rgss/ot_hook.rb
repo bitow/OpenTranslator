@@ -317,6 +317,10 @@ module OpenTranslatorBridge
   TR_QUEUED = {}
   INFLIGHT = {}
   DONE = {}
+  # 0.92: общий признак «в кэш пришёл новый перевод» — окна, рисующие текст
+  # через Window_Base#draw_text (квесты, навыки, статус, сохранение/загрузка,
+  # настройки), перерисовываются из update и подхватывают перевод.
+  GENERIC_DIRTY = [false]
   TR_MUTEX = begin
     Mutex.new
   rescue StandardError
@@ -421,6 +425,7 @@ module OpenTranslatorBridge
         if dst
           cache_set(text, dst) unless CACHE[text]
           DONE[text] = true
+          GENERIC_DIRTY[0] = true
           FAIL_UNTIL.delete(text)
           DONE.clear if DONE.size > 500
         else
@@ -542,8 +547,8 @@ module OpenTranslatorBridge
       req = Net::HTTP::Post.new(uri.request_uri, hook_headers({ 'Content-Type' => 'application/json' }))
       req.body = JSON.generate({
         'exe' => GAME_EXE,
-        'version' => '0.91',
-        'info' => { 'stage' => 'boot', 'via' => 'rgss-ruby-hook', 'rversion' => RUBY_VERSION, 'version' => '0.91' }
+        'version' => '0.92',
+        'info' => { 'stage' => 'boot', 'via' => 'rgss-ruby-hook', 'rversion' => RUBY_VERSION, 'version' => '0.92' }
       })
       res = http.request(req)
       @hello_sent = true if res && res.code.to_s == '200'
@@ -570,9 +575,9 @@ module OpenTranslatorBridge
       req = Net::HTTP::Post.new(uri.request_uri, hook_headers({ 'Content-Type' => 'application/json' }))
       req.body = JSON.generate({
         'exe' => GAME_EXE,
-        'version' => '0.91',
+        'version' => '0.92',
         'engine' => 'rgss',
-        'info' => { 'stage' => 'patched', 'labels' => labels.to_s[0, 500], 'rversion' => RUBY_VERSION, 'version' => '0.91' }
+        'info' => { 'stage' => 'patched', 'labels' => labels.to_s[0, 500], 'rversion' => RUBY_VERSION, 'version' => '0.92' }
       })
       res = http.request(req)
       @ready_sent = true if res && res.code.to_s == '200'
@@ -1451,6 +1456,55 @@ module OpenTranslatorPatch
     labels
   end
 
+  def self.patch_generic_text!()
+    labels = []
+    # 0.92: любые окна, рисующие текст через Window_Base#draw_text/_ex
+    # (журнал квестов, навыки, статус, меню сохранения/загрузки, настройки,
+    # магазины и пр.). Берём перевод из кэша; промах — в фоновую очередь.
+    # При приходе перевода (GENERIC_DIRTY) update окна вызывает refresh —
+    # первый же кадр после ответа моста показывает перевод.
+    if Object.const_defined?(:Window_Base, false)
+      wb = Object.const_get(:Window_Base)
+      [:draw_text, :draw_text_ex].each do |m|
+        next unless wb.method_defined?(m) || wb.private_method_defined?(m)
+        ok = wrap_method(wb, m, "Window_Base##{m}", "__ot_patched_wb_#{m}".to_sym) do |_obj, args|
+          begin
+            args.each_index do |i|
+              v = args[i]
+              if v.is_a?(String) && !v.empty?
+                tv = tr(v)
+                args[i] = tv if tv && tv != v
+              end
+            end
+          rescue StandardError => e
+            OpenTranslatorBridge.log('generic ' + m.to_s + ' error: ' + e.message)
+          end
+        end
+        labels << "Window_Base##{m}" if ok
+      end
+      if wb.method_defined?(:update) || wb.private_method_defined?(:update)
+        ok = wrap_method(wb, :update, 'Window_Base#update', :__ot_patched_wb_update) do |obj, _args|
+          begin
+            if GENERIC_DIRTY[0]
+              now = Time.now.to_f
+              if now - (@ot_generic_refresh_at || 0) > 0.25
+                @ot_generic_refresh_at = now
+                GENERIC_DIRTY[0] = false if (DONE.empty? rescue true)
+                begin
+                  obj.send(:refresh) if obj.respond_to?(:refresh, true)
+                rescue StandardError
+                end
+              end
+            end
+          rescue StandardError
+          end
+        end
+        labels << 'Window_Base#update' if ok
+      end
+    end
+    labels
+  end
+
   # Идемпотентно установить все доступные патчи; вернуть список новых.
   def self.patched_labels()
     @patched_labels ||= []
@@ -1459,7 +1513,7 @@ module OpenTranslatorPatch
   def self.apply!()
     labels = []
     [:patch_game_message!, :patch_window_message!, :patch_choice_list!,
-     :patch_command_windows!, :patch_help!].each do |m|
+     :patch_command_windows!, :patch_help!, :patch_generic_text!].each do |m|
       begin
         labels.concat(send(m))
       rescue StandardError => e

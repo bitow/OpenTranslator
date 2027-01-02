@@ -228,7 +228,7 @@ async function chatCompletions(messages, cfg, opts) {
     const clean = stripReasoning(String(out));
     if (!clean) throw new Error('openai: пустой ответ модели');
     return clean;
-  }), o.timeoutMs || 60000, o.signal);
+  }), o.timeoutMs || 300000, o.signal);
 }
 
 async function translateOpenAI(text, from, to, opts) {

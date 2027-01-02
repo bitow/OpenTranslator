@@ -11,4 +11,6 @@ These files are not tracked by git. They are included in release packages (or ca
 
 `hooks/unity/refs/` holds proprietary Unity engine assemblies for building only. Never publish it; it is not included in release packages.
 
-Third-party components and their licenses are listed in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
+Third-party components and their licenses are listed in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) and [INSPIRATION-AND-THIRD-PARTY.md](INSPIRATION-AND-THIRD-PARTY.md) (version **0.92**).
+
+0.92 adds no new runtime binaries; the JavaScript lz-string port (`server/lzstring.js`, MIT) is part of the source tree.

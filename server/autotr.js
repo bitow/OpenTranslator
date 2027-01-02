@@ -214,7 +214,7 @@ class AutoTranslate {
         try { extracted = this.deps.extract ? this.deps.extract(exe) : null; } catch (e) { extracted = { engine: '', error: String(e && e.message || e) }; }
         engine = (extracted && extracted.engine) ? String(extracted.engine) : '';
       }
-      if (!engine || engine === 'other' || engine === 'krkr' || engine === 'wolf') {
+      if (!engine || engine === 'other') {
         return { ok: true, skipped: 'engine', engine: engine || '' };
       }
       if (extracted && extracted.error) return { ok: true, skipped: 'extract', engine: engine, error: String(extracted.error) };

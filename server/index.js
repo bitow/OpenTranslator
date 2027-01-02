@@ -67,6 +67,16 @@ const fmLib = require('./fm');
 const themesLib = require('./themes');
 const { CoverStore } = require('./coverstore');
 const { Scheduler } = require('./sched');
+// 0.92: независимые серверные модули (полный сбор текста, fingerprint,
+// редактор сохранений, лог сообщений, совместимость, редактор карт, руты).
+const textharvest = require('./textharvest');
+const fingerprintLib = require('./fingerprint');
+const saveEditorLib = require('./saveeditor');
+const msglogLib = require('./msglog');
+const compatLib = require('./compat');
+const mapeditorLib = require('./mapeditor');
+const { EventContext } = require('./eventctx');
+const { createRoutes } = require('./routes');
 
 const ROOT = path.join(__dirname, '..');
 const PUBLIC_DIR = path.join(ROOT, 'public');
@@ -324,6 +334,10 @@ function sendJson(res, code, obj) {
   res.writeHead(code, {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': Buffer.byteLength(body),
+    // 0.92: базовые защитные заголовки для всех API-ответов.
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+    'X-Frame-Options': 'DENY',
     // CORS: bridge-эндпоинтам (их зовут страницы игр на
     // chrome-extension:// и file://) остаётся '*'; «своим» Origin UI
     // отдаём их Origin (res.__acao), чужие Origin блокируются выше.
@@ -528,7 +542,7 @@ function createApp(opts) {
     if (p.startsWith('/api/game/commands') || p === '/api/mapper' || p === '/api/renpy/commands' || p === '/api/game/font') return 'game/commands';
     if (p.startsWith('/api/overlay')) return 'overlay';
     if (p.startsWith('/api/inspector')) return 'inspector';
-    if (p.startsWith('/api/cheat') || p.startsWith('/api/cheats') || p.startsWith('/api/fm')) return 'cheat/fm';
+    if (p.startsWith('/api/cheat') || p.startsWith('/api/cheats') || p.startsWith('/api/fm') || p.startsWith('/api/saves') || p.startsWith('/api/maps')) return 'cheat/fm';
     if (p === '/api/hook/hello' || p === '/api/hook/ready' || p === '/api/hook/ping') return 'hello/ping';
     if (p.startsWith('/api/ui/')) return '';   // heartbeat окна не лимитируем
     return 'api';
@@ -1093,6 +1107,49 @@ function createApp(opts) {
     renpySnapshot: (exe) => renpyVars.snapshotFor(exe),
     snapshotState: (snap) => cheathistLib.extractState(snap)
   }) : null;
+  // 0.92: независимые сервисы и модульные маршруты.
+  const saveEditor = saveEditorLib.createSaveEditor({
+    backupDir: path.join(hooksStateDir, 'savebackups')
+  });
+  const msgLog = msglogLib.createMessageLog({
+    dir: path.join(hooksStateDir, 'msglog')
+  });
+  const eventCtx = new EventContext({
+    engineOf: (exe) => {
+      try {
+        const e = cheatEngineOf(exe);
+        if (e === 'mv') {
+          const d = path.dirname(String(exe || ''));
+          if (fs.existsSync(path.join(d, 'www', 'js', 'rmmz_core.js')) || fs.existsSync(path.join(d, 'js', 'rmmz_core.js'))) return 'mz';
+        }
+        return e;
+      } catch (err) { return ''; }
+    },
+    trs: trs,
+    fromOf: (exe) => resolveFromLang(exe),
+    toOf: () => config.get('toLang'),
+    translateForGame: (text, from, to, exe, engine, o) => translateForGame(text, from, to, exe, engine, o),
+    inspector: inspector,
+    varlocLabel: (exe, name) => {
+      try {
+        let lang = String(config.get('uiLang') || 'ru');
+        if (varlocLib.UI_LANGS.indexOf(lang) < 0) lang = 'ru';
+        const r = varloc.localize(exe, lang, '', [{ name: String(name || ''), kind: '' }]);
+        const en = r && r.entries && r.entries[name];
+        return (en && en.label) ? String(en.label) : null;
+      } catch (e) { return null; }
+    }
+  });
+  const routeCtx = {
+    root: ROOT, dataDir: DATA_DIR, config: config, library: library,
+    trs: trs, fingerprint: fingerprintLib, security: security,
+    compat: compatLib, textharvest: textharvest, saveEditor: saveEditor,
+    msgLog: msgLog, mapeditor: mapeditorLib, eventCtx: eventCtx,
+    inspector: inspector,
+    readBody: readBody, sendJson: sendJson,
+    flushBatch: () => { try { trsBufFlushAll(); } catch (e) { /* noop */ } }
+  };
+  const routes = createRoutes(routeCtx);
   // Ошибки FM -> HTTP: traversal/invalid/unsupported 400, forbidden 403,
   // not_found 404, exists 409, too_large 413.
   function fmFail(res, e) {
@@ -1120,9 +1177,15 @@ function createApp(opts) {
     let sample = [];
     try {
       const eng = batchExports.detectEngine(rec.exe);
-      if (eng === 'mv') sample = batchExports.extractMvStrings(gameDir, 400);
-      else if (eng === 'renpy') sample = batchExports.extractRenpyStrings(gameDir, 400);
-      else if (eng === 'rgss') sample = batchExports.extractRgssStrings(gameDir, 400);
+      // 0.92: язык игры определяем по всей игре (textharvest), а не только
+      // по диалогам — короткие EN/JA метки тоже участвуют.
+      const hv = textharvest.harvestText(rec.exe, { engine: eng, maxStrings: 400 });
+      if (hv && hv.ok && Array.isArray(hv.strings) && hv.strings.length) sample = hv.strings;
+      if (!sample.length) {
+        if (eng === 'mv') sample = batchExports.extractMvStrings(gameDir, 400);
+        else if (eng === 'renpy') sample = batchExports.extractRenpyStrings(gameDir, 400);
+        else if (eng === 'rgss') sample = batchExports.extractRgssStrings(gameDir, 400);
+      }
     } catch (e) { sample = []; }
     const det = langdetect.detectLangFromSample(sample);
     const cur = rec.fromLang || config.get('fromLang');
@@ -1438,7 +1501,9 @@ function createApp(opts) {
             const cur = b.map[s];
             setMapEntry(b.map, s, {
               from: (cur && cur.from) || b.from, to: (cur && cur.to) || b.to,
-              dst: String(dst == null ? '' : dst), t: Date.now()
+              dst: String(dst == null ? '' : dst), t: Date.now(),
+              v: fingerprintLib.CACHE_VERSION,
+              fp: fingerprintLib.textFingerprint(s, (cur && cur.from) || b.from, (cur && cur.to) || b.to)
             });
           }
         }
@@ -1457,7 +1522,10 @@ function createApp(opts) {
       const now = Date.now();
       for (const e of list) {
         if (!e || typeof e.src !== 'string' || !e.src) continue;
-        setMapEntry(b.map, e.src, { from: from, to: to, dst: String(e.dst == null ? '' : e.dst), t: now });
+        setMapEntry(b.map, e.src, {
+          from: from, to: to, dst: String(e.dst == null ? '' : e.dst), t: now,
+          v: fingerprintLib.CACHE_VERSION, fp: fingerprintLib.textFingerprint(e.src, from, to)
+        });
         if (b.rev && e.dst && String(e.dst) !== e.src) b.rev.set(String(e.dst), e.src);
       }
     }
@@ -1479,7 +1547,9 @@ function createApp(opts) {
             if (cur && typeof cur === 'object') {
               setMapEntry(b.map, s, {
                 from: cur.from || b.from, to: cur.to || b.to,
-                dst: String(cur.dst == null ? '' : cur.dst), t: cur.t || Date.now()
+                dst: String(cur.dst == null ? '' : cur.dst), t: cur.t || Date.now(),
+                v: cur.v || fingerprintLib.CACHE_VERSION,
+                fp: cur.fp || fingerprintLib.textFingerprint(s, cur.from || b.from, cur.to || b.to)
               });
             }
           }
@@ -1513,7 +1583,10 @@ function createApp(opts) {
       scheduleTrsFlush(exe);
       return -1;
     }
-    for (const it of items) setMapEntry(b.map, it.src, { from: b.from, to: b.to, dst: it.dst, t: Date.now() });
+    for (const it of items) setMapEntry(b.map, it.src, {
+      from: b.from, to: b.to, dst: it.dst, t: Date.now(),
+      v: fingerprintLib.CACHE_VERSION, fp: fingerprintLib.textFingerprint(it.src, b.from, b.to)
+    });
     return items.length;
   }
   function trsBufFlushAll() { for (const exe of Array.from(trsBuf.keys())) trsBufFlush(exe); }
@@ -1572,7 +1645,10 @@ function createApp(opts) {
           const cur = gameExe ? trsBufFor(gameExe, from, to) : null;
           if (cur) {
             cur.items.push({ src: texts[i], dst: dst });
-            setMapEntry(cur.map, texts[i], { from: from, to: to, dst: dst, t: Date.now() });
+            setMapEntry(cur.map, texts[i], {
+              from: from, to: to, dst: dst, t: Date.now(),
+              v: fingerprintLib.CACHE_VERSION, fp: fingerprintLib.textFingerprint(texts[i], from, to)
+            });
             cur.n = (cur.n || 0) + 1;
             if (cur.items.length >= 400) trsBufFlush(gameExe);
             else if (cur.n > 150) scheduleTrsFlush(gameExe);
@@ -1647,25 +1723,20 @@ function createApp(opts) {
     engineOf: (exe) => batchExports.detectEngine(exe),
     extract: (exe) => {
       const eng = batchExports.detectEngine(exe);
-      if (eng !== 'mv' && eng !== 'renpy' && eng !== 'rgss') return { engine: eng, strings: [] };
-      const gameDir = path.dirname(String(exe || ''));
-      let cap = Math.floor(Number(config.get('autoTranslateMaxStrings')) || 20000);
-      if (!Number.isFinite(cap) || cap < 1) cap = 20000;
+      // 0.92: полный сбор текста всей игры (textharvest): БД/карты/события/
+      // журналы/навыки/статус/сохранения/настройки + скрипты/плагины — для
+      // всех движков, а не только диалоги. Это прогревает кэш заранее, и
+      // хуки показывают перевод с первого кадра.
+      let cap = Math.floor(Number(config.get('autoTranslateMaxStrings')) || 60000);
+      if (!Number.isFinite(cap) || cap < 1) cap = 60000;
       if (cap > autotrLib.MAX_STRINGS) cap = autotrLib.MAX_STRINGS;
-      let strings = [];
-      if (eng === 'mv') strings = batchExports.extractMvStrings(gameDir, cap);
-      else if (eng === 'renpy') strings = batchExports.extractRenpyStrings(gameDir, cap);
-      else if (eng === 'rgss') strings = batchExports.extractRgssStrings(gameDir, cap);
-      const out = [];
-      const seen = new Set();
-      for (const raw of (Array.isArray(strings) ? strings : [])) {
-        const t = String(raw == null ? '' : raw);
-        if (!t || seen.has(t)) continue;
-        seen.add(t);
-        out.push(t);
-        if (out.length >= cap) break;
+      try {
+        const r = textharvest.harvestText(exe, { engine: eng, maxStrings: cap });
+        if (!r || r.ok === false) return { engine: eng, strings: [], error: (r && r.error) || 'harvest failed' };
+        return { engine: eng, strings: Array.isArray(r.strings) ? r.strings : [], stats: r.stats || null };
+      } catch (e) {
+        return { engine: eng, strings: [], error: String(e && e.message || e) };
       }
-      return { engine: eng, strings: out };
     },
     translateForGame: (text, from, to, exe, engine, topts) => translateForGame(text, from, to, exe, engine, Object.assign({ prio: 1 }, topts || {})),
     // 0.91 (F2-09): пакетный путь google для автоперевода (25 строк/запрос).
@@ -1679,8 +1750,8 @@ function createApp(opts) {
       } catch (e) { return false; }
     },
     maxStrings: (() => {
-      const n = Math.floor(Number(config.get('autoTranslateMaxStrings')) || 20000);
-      return Math.max(1, Math.min(autotrLib.MAX_STRINGS, Number.isFinite(n) ? n : 20000));
+      const n = Math.floor(Number(config.get('autoTranslateMaxStrings')) || 60000);
+      return Math.max(1, Math.min(autotrLib.MAX_STRINGS, Number.isFinite(n) ? n : 60000));
     })(),
     ...(o.autotrExitGraceMs !== undefined ? { exitGraceMs: o.autotrExitGraceMs } : {}),
     fromOf: (exe) => resolveFromLang(exe),
@@ -1766,6 +1837,17 @@ function createApp(opts) {
           try { res.setHeader('Retry-After', String(rl.retryAfter)); } catch (e) { /* noop */ }
           return sendJson(res, 429, { ok: false, status: 'rate_limit', error: 'слишком много запросов', retryAfter: rl.retryAfter });
         }
+        }
+      }
+      // --- 0.92: модульные маршруты (server/routes/*) ---
+      // Подключаются после проверок Host/Origin/rate-limit и до основного
+      // обработчика: кэш/fingerprint, совместимость, сохранения, лог
+      // сообщений, события, редактор карт.
+      if (p.startsWith('/api/')) {
+        try { if (await routes(req, res, p, u)) return; }
+        catch (eMod) {
+          if (!res.headersSent) return sendJson(res, 500, { ok: false, error: String(eMod && eMod.message || eMod) });
+          return;
         }
       }
       // --- API ---
@@ -3181,10 +3263,36 @@ function createApp(opts) {
         try {
           // refresh: true — минуть кэш (действие translate-retry маппера).
           const r = await translateForGame(String(b.text || ''), from, to, gexe, b.engine || null, { refresh: !!b.refresh });
+          // 0.92: лог сообщений игры — оригинал + перевод (пополняется по
+          // мере получения строк в игре; контекст события дополняется при
+          // просмотре через /api/msglog/context).
+          if (gexe && b.log !== false) {
+            try {
+              const s = String(b.text || '').trim();
+              if (s && r && r.translated) {
+                msgLog.append(gexe, {
+                  src: s, dst: String(r.translated), engine: r.engine || config.get('engine'),
+                  kind: b.kind || 'game', from: from, to: to,
+                  mapId: b.mapId, eventId: b.eventId, page: b.page, cmdIndex: b.cmdIndex,
+                  meta: b.meta && typeof b.meta === 'object' ? b.meta : undefined
+                });
+              }
+            } catch (eLog) { /* лог не должен ломать перевод */ }
+          }
           return sendJson(res, 200, { translated: r.translated, cached: r.cached, engine: r.engine, fallback: !!r.fallback, active: session.active });
         } catch (e) {
           // Движок недоступен — отдаём оригинал, чтобы игра не ломалась.
           session.record({ text: b.text, translated: null, engine: config.get('engine'), error: String(e && e.message || e) });
+          if (gexe && b.log !== false) {
+            try {
+              const s = String(b.text || '').trim();
+              if (s) msgLog.append(gexe, {
+                src: s, dst: s, engine: config.get('engine'), kind: b.kind || 'game',
+                from: from, to: to, mapId: b.mapId, eventId: b.eventId, page: b.page, cmdIndex: b.cmdIndex,
+                meta: { error: String(e && e.message || e) }
+              });
+            } catch (eLog2) { /* noop */ }
+          }
           return sendJson(res, 200, { translated: String(b.text || ''), cached: false, error: String(e && e.message || e), active: session.active });
         }
       }
@@ -3238,7 +3346,11 @@ function createApp(opts) {
             v += f + ':' + Math.round(st.mtimeMs) + ':' + st.size + ';';
           }
         } catch (e) { v = 'err'; }
-        return sendJson(res, 200, { v });
+        // 0.92: версия приложения для бейджа в интерфейсе (единый источник —
+        // package.json, а не захардкоженная строка в public/).
+        let appVersion = '';
+        try { appVersion = String(JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version || ''); } catch (e) { appVersion = ''; }
+        return sendJson(res, 200, { v, version: appVersion });
       }
       if (p === '/api/hook/ping') {
         return sendJson(res, 200, { ok: true, app: 'OpenTranslator' });
@@ -3522,6 +3634,20 @@ function createApp(opts) {
             try { lines = batchExports.extractMvStrings(gameDir, cap); } catch (e) { /* нет www/data */ }
           }
         }
+        // 0.92: полный сбор текста всей игры (textharvest) — ко всему, что
+        // нашли старые экстракторы, добавляем БД/карты/события/меню/скрипты,
+        // чтобы экспорт и прогрев охватывали квесты/навыки/статус/сохранения.
+        try {
+          const hv = textharvest.harvestText(exe, { engine: eng, maxStrings: Math.min(120000, Math.max(cap, 1000)) });
+          if (hv && hv.ok && Array.isArray(hv.strings)) {
+            for (const raw of hv.strings) {
+              const t = String(raw == null ? '' : raw);
+              if (!t || seen.has(t)) continue;
+              seen.add(t); lines.push(t);
+              if (lines.length >= cap) break;
+            }
+          }
+        } catch (eHv) { /* фолбэк старых экстракторов */ }
         const cacheMap = trs.get(exe) || {};
         // null-прототип: ключ «__proto__» из текста игры становится обычным
         // own-свойством словаря, а не меняет прототип объекта.
@@ -4829,7 +4955,7 @@ function createApp(opts) {
         } catch (e) { ctx = ''; }
         try {
           const reply = await engines.aiAsk(text, b.history, config.get('engines'),
-            { fetch: fetchImpl, contextSuffix: ctx });
+            { fetch: fetchImpl, contextSuffix: ctx, timeoutMs: Number(config.get('aiTimeoutMs')) || 300000 });
           return sendJson(res, 200, { ok: true, reply: reply });
         } catch (e) {
           return sendJson(res, 200, { ok: false, error: String(e && e.message || e) });
@@ -5305,14 +5431,21 @@ function createApp(opts) {
           // проверкой и чтением) уходила в catch уже после отправленных
           // заголовков → ERR_HTTP_HEADERS_SENT и падение процесса.
           const buf = fs.readFileSync(full);
-          res.writeHead(200, {
+          const hdr = {
             'Content-Type': MIME[ext] || 'application/octet-stream',
             // : статику UI не кэшируем — окно приложения живёт в
             // постоянном профиле (data/ui-profile), и без no-store Edge
             // после обновления показывал старые index.html/style.css из кэша.
             'Cache-Control': 'no-store',
-            'X-Content-Type-Options': 'nosniff'
-          });
+            'X-Content-Type-Options': 'nosniff',
+            'Referrer-Policy': 'no-referrer',
+            'X-Frame-Options': 'DENY',
+            'Permissions-Policy': 'geolocation=(), microphone=(), camera=()'
+          };
+          // 0.92: CSP для HTML-оболочки (скрипты/стили только свои;
+          // inline разрешён — ранняя установка темы и style-атрибуты UI).
+          if (ext === '.html') hdr['Content-Security-Policy'] = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+          res.writeHead(200, hdr);
           return res.end(buf);
         }
         return sendJson(res, 404, { error: 'not found' });

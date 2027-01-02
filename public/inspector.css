@@ -249,7 +249,9 @@ button.oti-link:hover { background: var(--border); }
 .otg-check { display: inline-flex; align-items: center; gap: 3px; font-size: 12px; }
 .otg-banner { color: var(--bad); }
 .otg-banner:empty { display: none; }
-.otg-stage { position: relative; height: 420px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--card2); overflow: hidden; }
+.otg-stage { position: relative; height: 540px; max-height: 68vh; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--card2); overflow: hidden; }
+.otg-hint { font-size: 10px; line-height: 1.3; }
+.otg-zoom { min-width: 34px; text-align: right; }
 .otg-svg { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
 .otg-svg:active { cursor: grabbing; }
 .otg-svg:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }

@@ -230,6 +230,10 @@ init -100 python:
     # 0.87: кэп кэша хука (P-05) — FIFO-вытеснение старых ключей (≤ 5000).
     _ot_cache_order = []
     _OT_CACHE_MAX = 5000
+    # 0.92: фильтр строк для config.replace_text (общий перевод экранов).
+    import re as _ot_re_mod
+    _ot_re_letters = _ot_re_mod.compile(u"[A-Za-z\u00C0-\u024F\u0370-\u03FF\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]")
+    _ot_re_cyr = _ot_re_mod.compile(u"[\u0400-\u04FF]")
 
     def _ot_cache_set(key, val):
         if key not in _ot_cache:
@@ -904,12 +908,20 @@ init -100 python:
         return text
 
     def ot_replace_text(text):
-        """config.replace_text: ТОЛЬКО чтение кэша (без сети, быстро)."""
+        """config.replace_text: перевод любого текста Ren'Py (диалоги, экраны,
+        квесты, навыки, статус, сохранение/загрузка, настройки). 0.92: при
+        промахе кэша ставим строку в фоновую очередь — после ответа
+        ot_translate_live_tick делает restart_interaction, и экран
+        перерисовывается уже с переводом (раньше промах оставался навсегда)."""
         try:
             if isinstance(text, _ot_str_types):
                 hit = _ot_cache.get(text)
                 if hit is not None:
                     return hit
+                # уже переведённое/слишком короткое/без букв не отправляем
+                if len(text) >= 2 and _ot_re_letters.search(text) and not _ot_re_cyr.search(text):
+                    if _ot_fail_until.get(text, 0) <= time.time():
+                        _ot_translate_enqueue(text)
         except Exception:
             pass
         return text
@@ -1070,7 +1082,7 @@ init -100 python:
         — живое доказательство, что команды действительно исполнились."""
         info = {
             "exe": OT_GAME_EXE,
-            "version": "0.91",
+            "version": "0.92",
             "envSet": bool(os.environ.get("OT_GAME_EXE")),
             "argv0": sys.argv[0] if sys.argv else "",
             "cheat": _ot_cheat_report,
@@ -1090,7 +1102,7 @@ init -100 python:
         try:
             req = Request(
                 OT_BRIDGE + "/api/hook/hello",
-                data=_json_mod.dumps({"exe": OT_GAME_EXE, "version": "0.91", "info": info}).encode("utf-8"),
+                data=_json_mod.dumps({"exe": OT_GAME_EXE, "version": "0.92", "info": info}).encode("utf-8"),
                 headers=ot_hook_headers({"Content-Type": "application/json"}),
             )
             # Без `with` — см. комментарий в ot_translate (Py2.7).

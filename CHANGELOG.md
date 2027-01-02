@@ -2,6 +2,45 @@
 
 [Русская версия](CHANGELOG.ru.md)
 
+## 0.92
+
+Release date: 2 January 2027. Full release report: [docs/REPORT-092.md](docs/REPORT-092.md); engine matrix: [docs/COMPATIBILITY-092.md](docs/COMPATIBILITY-092.md); test protocol: [docs/TEST-REPORT-092.md](docs/TEST-REPORT-092.md); cumulative live results 0.89–0.92: [docs/TEST-HISTORY-089-092.md](docs/TEST-HISTORY-089-092.md); inspiration and third-party licenses: [docs/INSPIRATION-AND-THIRD-PARTY.md](docs/INSPIRATION-AND-THIRD-PARTY.md).
+
+### Added
+
+- **Message log** (`server/msglog.js`, `server/routes/msglog.js`, `public/msglog.js`; MCenter → Message log): every translated game line is appended automatically as original + translation (`data/msglog/<sha1>.jsonl`), with polling, search, event context (`/api/msglog/context`), related and not-yet-obtained switches and variables, jump to the event and running another event variant.
+- **Events tab** (`server/eventctx.js`, `server/routes/events.js`, `public/events.js`): event page and command list with translated text, conditions, related switches/variables and running a specific page variant.
+- **Level editor** (`server/mapeditor.js`, `server/routes/mapeditor.js`, `public/mapeditor.js`; MCenter → Levels): MV/MZ map list/read and patch (event positions, names, pages, triggers, priority, through, conditions) with dry-run, mandatory backup, confirmation and atomic write; events/pages code and context; RGSS maps are read-only with live move/teleport actions.
+- **Save editor** (`server/saveeditor.js`, `server/lzstring.js`, `server/routes/saves.js`, `public/saveeditor.js`; Tools → Saves): lists and reads MV/MZ `.rpgsave`/`.rmmzsave` (LZString base64 or JSON), RGSS Marshal saves, Ren'Py save zips and generic JSON; writing and restoring only with `confirm:true` and an automatic backup (`/api/saves/backups|restore`).
+- **Cache fingerprint and invalidation** (`server/fingerprint.js`, `server/routes/trs.js`, `public/fingerprint.js`): cache records carry format version 2 and an SHA-1 fingerprint of text, languages and record version; `/api/trs/fingerprint` reports fresh/legacy/mismatch counts, `/api/trs/invalidate` removes stale/legacy/mismatch/all records with a file backup and `dryRun` preview.
+- **Compatibility system** (`server/compat.js`, `server/routes/compat.js`, `public/compat.js`, `tools/compat-check.js`): `/api/compat/check`, `/api/compat/preflight`, `/api/compat/matrix`, `/api/compat/readiness`; per-engine capabilities (launch, hook, translation, inspector, cheats, saves, harvest, files, level editor) with honest partial/unsupported levels; Tools → Compatibility panel and CLI.
+- **Whole-game text harvest** (`server/textharvest.js`): collects text from databases, maps/events, menus, scripts, plugins and (where applicable) saves for MV/MZ, RGSS (RXData/RVData via Marshal), Ren'Py (rpy/rpyc/rpa), NW.js, Unity, Godot, Wolf, KiriKiri and other engines; feeds automatic translation, export and language detection.
+- **Version display**: header badge `v0.92` and Overview row "Version" (from `/api/ui-version`).
+- **Characters tab details**: inspector entity parameters with breakdown, skills and states; learn/forget skill, add/remove state actions.
+- **Graph navigation and translation**: pan from any point, arrow-key panning, Home/0 fit, zoom indicator, navigation hint, auto-fit on load, translated edge labels.
+- **Modular server**: domain routes split into `server/routes/{index,trs,compat,saves,msglog,events,mapeditor}.js`; modules `textharvest`, `fingerprint`, `saveeditor`, `msglog`, `compat`, `mapeditor`, `eventctx`, `lzstring`; a failing module returns 500 without crashing the server.
+
+### Fixed
+
+- **Quest log/quests, skills, status, save/load menus, game settings in a live game**: RGSS hook now translates any `Window_Base#draw_text`/`draw_text_ex` text from cache (misses queued) and refreshes windows on translation (`GENERIC_DIRTY`); MV/MZ hook schedules a scene/window refresh after translations arrive; Ren'Py `config.replace_text` queues cache misses and restarts the interaction when the translation is ready.
+- **AI assistant false timeout while the model loads**: AI requests and the OpenAI-compatible engine use a 300 s timeout (`config.aiTimeoutMs`, `AI_TIMEOUT_MS`), the UI shows "model is loading…" after 12 s.
+- **Untranslated cheat-menu labels and new UI labels**: added missing interface dictionary keys (en/ja/zh/hi) for cheats, presets, actors, graph, events, message log, save editor, compatibility and cache panels.
+- **Fingerprint stats vs invalidation mismatch** when `from`/`to` were empty strings: both paths now fall back to each record's languages.
+- **Ren'Py screens/menus**: `config.replace_text` now translates any screen text (not only dialogue), fixing untranslated save/load, settings and preference screens.
+- **MZ live-state**: verified in 0.92 at 0.51 s (`cheat/state`), no timeout.
+
+### Security
+
+- Response headers for API and UI: `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, `Permissions-Policy`, CORS allow-header list, and a Content-Security-Policy on the HTML shell.
+- Save/map writes require `confirm:true`; map patches and cache invalidations create backups first; save paths and map ids are validated against traversal; `/api/saves/*` and `/api/maps/*` are classified in the cheat/file-manager route group.
+
+### Changed
+
+- Server and hooks report version `0.92`; package `package.json` version is `0.92`.
+- Tests: **120 suites passed, 0 failed** (`tests/run-all.js`); new `textharvest-092`, `fingerprint-092`, `saveeditor-092`, `msglog-092`, `mapeditor-092`, `compat-092`, `ui-092`; updated hook-version tests for 0.92.
+- Documentation: README (EN/RU), compatibility matrix, test report, test history 0.89→0.92 (engines/projects/volume, no game titles), inspiration and third-party license notes, changelog.
+- Release package `OpenTranslator-0.92.zip` prepared; `tools/check-release.js --ver=0.92` passed; tests from the unpacked clean package passed.
+
 ## 0.91
 
 Release date: 2 January 2027. Full release report: [docs/REPORT-091.md](docs/REPORT-091.md); engine matrix: [docs/COMPATIBILITY-091.md](docs/COMPATIBILITY-091.md); test protocol: [docs/TEST-REPORT-091.md](docs/TEST-REPORT-091.md).

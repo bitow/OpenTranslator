@@ -112,7 +112,7 @@
   // Beacons: fire-and-forget async fetch — диагностика без node-интеграции.
   function beacon(obj) {
     try {
-      if (obj && obj.info && typeof obj.info === 'object' && !obj.info.version) obj.info.version = '0.91';
+      if (obj && obj.info && typeof obj.info === 'object' && !obj.info.version) obj.info.version = '0.92';
       fetch(BRIDGE + '/api/hook/hello', {
         method: 'POST',
         headers: hookHeaders({ 'Content-Type': 'text/plain' }),
@@ -887,8 +887,8 @@
       var scn = '';
       try { scn = (SceneManager._scene.constructor && SceneManager._scene.constructor.name) || ''; } catch (eSc) { /* noop */ }
       bridgePostAsync('/api/hook/ready', {
-        exe: GAME_EXE, version: '0.91', engine: eng,
-        info: { stage: 'scene', scene: scn, engine: eng, version: '0.91', via: 'mv-hook' }
+        exe: GAME_EXE, version: '0.92', engine: eng,
+        info: { stage: 'scene', scene: scn, engine: eng, version: '0.92', via: 'mv-hook' }
       }, true);
       try { bootLog('ready: scene ' + scn + ' engine ' + eng); } catch (eBg) { /* noop */ }
     } catch (e) { /* noop */ }
@@ -1170,6 +1170,10 @@
     // 0.90: перерисовать окна, чьи списки ещё содержат оригинал (кэш уже
     // обновлён — sweepWindows подставит перевод и вызовет refresh).
     try { sweepWindows(); } catch (eSw) { /* noop */ }
+    // 0.92: перерисовать окна без refresh (квесты/навыки/статус/сохранение/
+    // настройки), которые рисуют текст напрямую через Bitmap.drawText:
+    // перевод кэшируется, после debounce окна сцены получают refresh().
+    try { scheduleSceneRefresh(); } catch (eSr) { /* noop */ }
   }
 
   function trStart(text) {
@@ -1706,7 +1710,7 @@
     // Пробный перевод сквозь тот же канал — доказательство, что мост из
     // страницы игры работает end-to-end (0.90: без sync XHR).
     var probeResult = translate('こんにちは');
-    var info = { title: document.title, node: hasNode, href: location.href, probe: probeResult, locale: window.__otLocale || '', version: '0.91' };
+    var info = { title: document.title, node: hasNode, href: location.href, probe: probeResult, locale: window.__otLocale || '', version: '0.92' };
     // : отметка фона в hello-маркере (live-доказательство слоёв).
     if (bgActive()) info.bg = (window.__otBg && window.__otBg.layers) ? 'layers:' + window.__otBg.layers : 'on';
     bridgePostAsync('/api/hook/hello', { exe: GAME_EXE, info: info }, true, function () { helloBusy = false; });
@@ -2027,6 +2031,45 @@
   // грузятся асинхронно) или текст рисуется напрямую. Подставляет переводы
   // из кэша и запускает фоновый перевод незнакомых строк.
   // ============================================================
+  // 0.92: окна квестов/навыков/статуса/сохранения/настроек рисуют текст
+  // через Bitmap.drawText/drawTextEx и не имеют списка _list/_commands.
+  // После прихода перевода в кэш перерисовываем такие окна сцены (refresh),
+  // чтобы новый текст появился без перезахода в меню. Окно сообщений и
+  // выборов не трогаем — у них свои обёртки и позиция печати.
+  var sceneRefreshTimer = null;
+  var SCENE_REFRESH_SKIP = {
+    Window_Message: 1, Window_ChoiceList: 1, Window_ScrollText: 1,
+    Window_BattleLog: 1, Window_NameInput: 1, Window_NumberInput: 1
+  };
+  function scheduleSceneRefresh() {
+    if (sceneRefreshTimer) return;
+    sceneRefreshTimer = setTimeout(function () {
+      sceneRefreshTimer = null;
+      try {
+        if (!mapperOn) return;
+        var sc = window.SceneManager && window.SceneManager._scene;
+        if (!sc) return;
+        var kids = [];
+        (function collect(node, depth) {
+          var ch = (node && (node.children || node._children)) || [];
+          for (var i = 0; i < ch.length; i++) {
+            if (!ch[i]) continue;
+            kids.push(ch[i]);
+            if (depth < 3 && ch[i].children && ch[i].children.length) collect(ch[i], depth + 1);
+          }
+        })(sc, 0);
+        for (var k = 0; k < kids.length; k++) {
+          var w = kids[k];
+          if (!w || typeof w.refresh !== 'function') continue;
+          var cn = (w.constructor && w.constructor.name) || '';
+          if (SCENE_REFRESH_SKIP[cn]) continue;
+          if (w.visible === false) continue;
+          try { w.refresh(); } catch (eR) { /* окно без безопасного refresh */ }
+        }
+      } catch (eS) { /* noop */ }
+    }, 250);
+  }
+
   var sweepBusy = false;
   function sweepWindows() {
     if (sweepBusy || !mapperOn) return;

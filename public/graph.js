@@ -209,7 +209,9 @@
       zOut.title = tr('Уменьшить');
       zOut.setAttribute('aria-label', tr('Уменьшить'));
       var zFit = mk('button', 'btn small secondary', tr('Вписать'));
-      zFit.type = 'button';
+      zFit.type = 'button'; zFit.title = tr('Показать весь граф');
+      zFit.setAttribute('aria-label', tr('Показать весь граф'));
+      var zoomEl = mk('span', 'otg-zoom hint');
       var statsEl = mk('span', 'otg-stats hint');
       tb.appendChild(qInp);
       tb.appendChild(findBtn);
@@ -218,6 +220,7 @@
       tb.appendChild(zIn);
       tb.appendChild(zOut);
       tb.appendChild(zFit);
+      tb.appendChild(zoomEl);
       tb.appendChild(statsEl);
 
       // фильтры
@@ -257,6 +260,7 @@
       var overlay = mk('div', 'otg-overlay hint');
       stage.appendChild(svg);
       stage.appendChild(overlay);
+      var panHint = mk('div', 'otg-hint hint', tr('Колесо — масштаб · перетаскивание или стрелки — перемещение · +/−/0 — масштаб/вписать'));
 
       var details = mk('div', 'otg-details');
 
@@ -264,12 +268,13 @@
       root.appendChild(det);
       root.appendChild(banner);
       root.appendChild(stage);
+      root.appendChild(panHint);
       root.appendChild(details);
       container.appendChild(root);
 
       st.els = {
         root: root, tb: tb, q: qInp, find: findBtn, depth: depthSel, dir: dirSel,
-        zIn: zIn, zOut: zOut, zFit: zFit, stats: statsEl, det: det,
+        zIn: zIn, zOut: zOut, zFit: zFit, zoom: zoomEl, stats: statsEl, det: det,
         ftypes: ftypes, fkinds: fkinds, cert: certSel,
         banner: banner, stage: stage, svg: svg, vp: vp, overlay: overlay, details: details
       };
@@ -343,7 +348,9 @@
       }, { passive: false });
       addL(svg, 'pointerdown', function (ev) {
         if (ev.button !== undefined && ev.button !== 0 && ev.pointerType === 'mouse') return;
-        if (closestAttr(ev.target, 'data-node') || closestAttr(ev.target, 'data-edge')) return;
+        // 0.92: панорамирование с любого места графа (включая узлы/связи).
+        // Короткий клик без движения по-прежнему выбирает узел/связь —
+        // click-обработчик проверяет st.dragMoved.
         var rect = svg.getBoundingClientRect();
         st.drag = {
           id: ev.pointerId, x: ev.clientX, y: ev.clientY,
@@ -388,9 +395,15 @@
       });
       addL(svg, 'keydown', function (ev) {
         if (!ev || !ev.key) return;
+        var step = 60;
         if (ev.key === '+' || ev.key === '=') { ev.preventDefault(); zoomAt(VIEW_W / 2, VIEW_H / 2, 1.2); }
         else if (ev.key === '-' || ev.key === '_') { ev.preventDefault(); zoomAt(VIEW_W / 2, VIEW_H / 2, 1 / 1.2); }
-        else if (ev.key === '0') { ev.preventDefault(); fitView(); }
+        else if (ev.key === '0' || ev.key === 'Home') { ev.preventDefault(); fitView(); }
+        else if (ev.key === 'Clear') { ev.preventDefault(); fitView(); }
+        else if (ev.key === 'ArrowLeft') { ev.preventDefault(); st.view.x += step; applyTransform(); }
+        else if (ev.key === 'ArrowRight') { ev.preventDefault(); st.view.x -= step; applyTransform(); }
+        else if (ev.key === 'ArrowUp') { ev.preventDefault(); st.view.y += step; applyTransform(); }
+        else if (ev.key === 'ArrowDown') { ev.preventDefault(); st.view.y -= step; applyTransform(); }
         else if (ev.key === 'Escape') { st.sel = null; renderSvg(); renderDetails(); }
       });
 
@@ -644,6 +657,7 @@
     function applyTransform() {
       if (!st.els.vp) return;
       st.els.vp.setAttribute('transform', 'translate(' + num(st.view.x, 0) + ' ' + num(st.view.y, 0) + ') scale(' + num(st.view.k, 1) + ')');
+      if (st.els.zoom) st.els.zoom.textContent = Math.round(num(st.view.k, 1) * 100) + '%';
     }
     function zoomAt(bx, by, factor) {
       var k0 = num(st.view.k, 1);
@@ -758,7 +772,8 @@
             x: (ln.x1 + ln.x2) / 2, y: (ln.y1 + ln.y2) / 2 - 3,
             'class': 'otg-edge-label', 'text-anchor': 'middle'
           });
-          lt.textContent = truncLabel(ed.label, 28);
+          // 0.92: подпись связи — на языке интерфейса (tr).
+          lt.textContent = truncLabel(tr(ed.label), 28);
           g.appendChild(lt);
         }
         edgeLayer.appendChild(g);
@@ -921,7 +936,7 @@
         nmRow.appendChild(nb);
         if (other) nmRow.appendChild(mk('span', 'hint', ' · ' + typeLabel(other.type)));
         row.appendChild(nmRow);
-        if (ed.label) row.appendChild(mk('div', 'otg-rellabel hint', String(ed.label)));
+        if (ed.label) row.appendChild(mk('div', 'otg-rellabel hint', tr(ed.label)));
         var rtxt = reasonText(ed);
         if (rtxt) row.appendChild(mk('div', 'otg-relreason hint', tr('Причина') + ': ' + rtxt));
         var vtxt = viasText(ed.vias);
@@ -998,6 +1013,9 @@
       st.data = null;
       if (data && typeof data === 'object') {
         var nodes = Array.isArray(data.nodes) ? data.nodes.slice() : [];
+        // 0.92: новый корень графа — заново вписать в экран.
+        var rootNow = data.root !== undefined && data.root !== null ? String(data.root) : '';
+        if (rootNow !== st.lastRoot) { st.lastRoot = rootNow; st.fittedOnce = false; }
         var edges = Array.isArray(data.edges) ? data.edges.slice() : [];
         var truncated = !!data.truncated;
         var truncatedAt = data.truncatedAt || null;
@@ -1027,7 +1045,13 @@
       refreshFilterUi();
       renderSvg();
       renderDetails();
-      applyTransform();
+      // 0.92: новый граф сразу вписывается в экран (если вид не восстановлен).
+      if (!st.fittedOnce && st.data && st.data.nodes && st.data.nodes.length) {
+        st.fittedOnce = true;
+        fitView();
+      } else {
+        applyTransform();
+      }
     }
     function mergeData(res, expandedKey) {
       if (!res || typeof res !== 'object' || !Array.isArray(res.nodes)) return { addedNodes: 0, addedEdges: 0, cut: false };

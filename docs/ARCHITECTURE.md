@@ -1,4 +1,4 @@
-# Architecture
+# Architecture (0.92)
 
 ```mermaid
 flowchart LR
@@ -33,20 +33,20 @@ flowchart LR
 | `public/inspector.js`, `public/graph.js` | MCenter inspector module (`window.OTInspector`) and SVG dependency graph (`window.OTGraph`) |
 | `public/i18n.js`, `ui.js`, `overlay.html` | dictionary en/ru/ja/zh/hi, UI helpers, overlay window |
 | `hooks/` | in-game hooks per engine (MV/MZ, RGSS, Ren'Py, NW.js, Unity, UE4SS, ...) |
-| `tests/` | standalone tests, no framework (108 suites in 0.90) |
+| `tests/` | standalone tests, no framework (120 suites in 0.92) |
 
 ## Access rules
 
 The API accepts its own UI (same port) and requests without `Origin`. Websites and other
-localhost ports get `403`, and a non-loopback `Host` is rejected. Game hooks of version 0.90
+localhost ports get `403`, and a non-loopback `Host` is rejected. Game hooks of version 0.90+
 must send `X-OT-Hook` plus `X-OT-Nonce`/`X-OT-Ts`; older hooks are allowed in compatibility
 mode and listed in `/api/security/status`. Dangerous operations require `confirm:true` (and
 restore/preset apply also accept a one-time `planId`); rate limits answer `429` with
 `Retry-After`. The API has no user login: these checks protect against web pages and
 accidental actions, not against a local process running as the same user.
 
-All user state lives in `data/`, which is ignored by git. Known limitations and 0.91 tasks
-are tracked in `docs/TODO-090.md`.
+All user state lives in `data/`, which is ignored by git. Current limitations are listed in
+`docs/REPORT-092.md` and `docs/COMPATIBILITY-092.md`; the older task list is `docs/TODO-090.md`.
 
 ## Glossary API (0.91)
 
@@ -107,3 +107,34 @@ only when `fn` settles. The TRS buffer keeps a reverse index `dst→src`: a stri
 emitted as a translation is returned as pass-through (`cached: true, passthrough: true`)
 without calling the provider, preventing `[RU] [RU] …` chains. Autotr uses the google batch
 path (`translateBatchForGame`, 25 strings per request) when the engine is google.
+
+## 0.92 modular server and new modules
+
+Version 0.92 keeps `server/index.js` as the HTTP entry point and moves domain routes into independent modules registered before the main `/api/` handler (`server/routes/index.js` `createRoutes(ctx)`; a module error returns JSON 500 without crashing the server):
+
+| Route module | Endpoints |
+|---|---|
+| `server/routes/trs.js` | `GET /api/trs/fingerprint`, `POST /api/trs/invalidate` |
+| `server/routes/compat.js` | `GET /api/compat/check`, `/preflight`, `/matrix`, `/readiness`, `/api/harvest/preview` |
+| `server/routes/saves.js` | `/api/saves/list`, `/read`, `/write`, `/backups`, `/restore` |
+| `server/routes/msglog.js` | `GET /api/msglog`, `/stats`, `/context`; `POST /api/msglog/clear` |
+| `server/routes/events.js` | `GET /api/events/code` (with `translate=1`), `/api/events/context` |
+| `server/routes/mapeditor.js` | `/api/maps/list`, `/read`, `/patch`, `/live-acts` |
+
+Modules and UI:
+
+- `server/textharvest.js` — whole-game text collection (MV/MZ databases/maps/events/scripts, RGSS Marshal strings, Ren'Py rpy/rpyc/rpa, other engines' fallbacks); used by automatic translation, export and language detection.
+- `server/fingerprint.js` + `server/trs.js` — cache record format v2 with `v:2` and `fp` (SHA-1 of text, from, to, record version), legacy/mismatch classification, invalidation with backup.
+- `server/saveeditor.js` + `server/lzstring.js` — save list/read/write for MV/MZ (`.rpgsave`/`.rmmzsave`, LZString base64/JSON), RGSS Marshal, Ren'Py zip and generic JSON, with backups and restore.
+- `server/msglog.js` — per-game message log `data/msglog/<sha1>.jsonl`, appended by `/api/game/translate` (src/dst, engine, languages, optional mapId/eventId/page/cmdIndex).
+- `server/eventctx.js` — event code translation/context: maps events to pages/commands, related switches/variables, message log context; `translateForGame` optional dependency.
+- `server/mapeditor.js` — MV/MZ map read/patch validation, dry-run, mandatory backup, atomic write; RGSS read-only notice; live actions mapping.
+- `server/compat.js` — capability matrix per engine, readiness/preflight checks, library matrix; honest `partial`/`unsupported` statuses.
+- `public/msglog.js`, `public/events.js`, `public/mapeditor.js`, `public/saveeditor.js`, `public/compat.js`, `public/fingerprint.js` — UI modules mounted by MCenter/Tools.
+- Security: `sendJson` and static responses add `nosniff`, `no-referrer`, `X-Frame-Options: DENY`, `Permissions-Policy` and CSP for HTML; see `docs/SECURITY-REPORT-092.md`.
+
+## 0.92 translation of directly drawn window text
+
+- RGSS: `hooks/rgss/ot_hook.rb` wraps `Window_Base#draw_text` / `draw_text_ex` (cache hit → translated string; miss → background queue) and marks `GENERIC_DIRTY` on translation; `Window_Base#update` refreshes windows that have `refresh` (throttled), covering quest logs, skills, status, save/load and settings windows.
+- MV/MZ: `hooks/mv/ot_hook.js` calls `scheduleSceneRefresh()` after a translation arrives to re-render scene windows drawing via `Bitmap.drawText` without `refresh`.
+- Ren'Py: `config.replace_text` enqueues untranslated screen text and restarts the interaction when the answer arrives.

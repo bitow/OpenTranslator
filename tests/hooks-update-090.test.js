@@ -84,7 +84,7 @@ try {
     const m1 = launch.hookManifest(exe);
     assert.ok(m1, 'MV: манифест создан');
     assert.strictEqual(m1.v, 1);
-    assert.strictEqual(m1.version, '0.91');
+    assert.strictEqual(m1.version, '0.92');
     assert.strictEqual(m1.engine, 'mv');
     assert.ok(Array.isArray(m1.files) && Array.isArray(m1.backups));
     assert.ok(m1.files.some(f => f.path === 'www/index.html' && f.role === 'modified' && /^[a-f0-9]{64}$/.test(f.sha256)),
@@ -97,7 +97,7 @@ try {
     // конфиг хука: version 0.90 + hookToken
     const cfgPath = path.join(g, 'www', 'js', 'ot_hook_config.json');
     const cfg = JSON.parse(read(cfgPath));
-    assert.strictEqual(cfg.version, '0.91', 'ot_hook_config: version 0.91');
+    assert.strictEqual(cfg.version, '0.92', 'ot_hook_config: version 0.92');
     assert.ok(typeof cfg.hookToken === 'string' && cfg.hookToken.length === 32, 'ot_hook_config: hookToken сохранён');
 
     // Игра обновилась: index.html заменён новым оригиналом без хука.
@@ -321,13 +321,13 @@ try {
     const dir = path.join(tmp, 'tok-game', 'js');
     fs.mkdirSync(dir, { recursive: true });
     const ri = launch.hookRuntimeInfo(exe);
-    assert.strictEqual(ri.version, '0.91', 'hookRuntimeInfo.version=0.91');
+    assert.strictEqual(ri.version, '0.92', 'hookRuntimeInfo.version=0.92');
     assert.ok(ri.hookToken && ri.hookToken.length === 32, 'hookRuntimeInfo: hookToken');
 
     const w1 = launch.writeHookConfig(dir, OT, exe);
     assert.ok(w1 && w1.ok === true && w1.file, 'writeHookConfig возвращает полезный результат');
     const c1 = JSON.parse(read(path.join(dir, 'ot_hook_config.json')));
-    assert.strictEqual(c1.version, '0.91');
+    assert.strictEqual(c1.version, '0.92');
     assert.strictEqual(c1.hookToken, ri.hookToken);
     assert.strictEqual(c1.gameExe, exe);
 
@@ -335,7 +335,7 @@ try {
     const w2 = launch.writeHookConfig(dir, OT);
     assert.ok(w2.ok);
     const c2 = JSON.parse(read(path.join(dir, 'ot_hook_config.json')));
-    assert.strictEqual(c2.version, '0.91');
+    assert.strictEqual(c2.version, '0.92');
     assert.strictEqual(c2.hookToken, c1.hookToken, 'writeHookConfig без exe сохраняет hookToken');
     assert.strictEqual(c2.gameExe, exe, 'writeHookConfig восстановил gameExe');
 
@@ -348,7 +348,7 @@ try {
     assert.ok(w3.ok);
     const c3 = JSON.parse(read(path.join(alone, 'ot_hook_config.json')));
     assert.strictEqual(c3.hookToken, OLD_TOK, 'writeHookConfig сохраняет токен, даже если exe не найден');
-    assert.strictEqual(c3.version, '0.91');
+    assert.strictEqual(c3.version, '0.92');
   }
 
   // ---------- 9. removeHooks dryRun ничего не меняет, реальный — восстанавливает ----------
@@ -402,7 +402,7 @@ try {
     assert.ok(Array.isArray(res.errors) && res.errors.length === 0, 'installAllHooks: errors пуст');
     assert.ok(res.mv && typeof res.mv === 'string', 'installAllHooks: легаси-поле mv сохранено');
     const m = launch.hookManifest(exe);
-    assert.ok(m && m.version === '0.91' && m.engine === 'mv' && m.files.length >= 3, 'installAllHooks: манифест записан');
+    assert.ok(m && m.version === '0.92' && m.engine === 'mv' && m.files.length >= 3, 'installAllHooks: манифест записан');
 
     // Ошибка установки не проглатывается, а попадает в errors[].
     const g2 = path.join(tmp, 'all-err');

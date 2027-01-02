@@ -19,7 +19,7 @@ const fontsLib = require('./fonts');
 // ============================================================
 // 0.90: безопасные бэкапы хуков, манифест установки, откат.
 // ============================================================
-const HOOK_VERSION = '0.91';
+const HOOK_VERSION = '0.92';
 const HOOK_MANIFEST_FILE = 'ot_hook_manifest.json';
 const BACKUP_META_VER = 1;
 

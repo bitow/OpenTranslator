@@ -21,7 +21,7 @@ try {
 </head>
 <body>
 <header class="topbar">
-  <div class="brand">Open<span>Translator</span></div>
+  <div class="brand">Open<span>Translator</span><span id="appVersion" class="brand-ver" title="Версия приложения">v0.92</span></div>
   <nav class="tabs" role="tablist" aria-label="Разделы">
     <button class="tab-btn active" role="tab" aria-selected="true" aria-controls="tab-library" data-tab="library" title="Библиотека (Alt+Shift+1)"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4h7a3 3 0 0 1 3 3v13a2.5 2.5 0 0 0-2.5-2.5H2z"/><path d="M22 4h-7a3 3 0 0 0-3 3v13a2.5 2.5 0 0 1 2.5-2.5H22z"/></svg>Библиотека</button>
     <button class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-translate" data-tab="translate" title="Перевод (Alt+Shift+2)"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c2.4 2.6 3.9 5.6 3.9 9s-1.5 6.4-3.9 9c-2.4-2.6-3.9-5.6-3.9-9S9.6 5.6 12 3z"/></svg>Перевод</button>
@@ -71,6 +71,7 @@ try {
         <h2>Состояние</h2>
         <table class="kv">
           <tr><td>Сервер</td><td id="stServer">—</td></tr>
+          <tr><td>Версия</td><td id="stVersion">0.92</td></tr>
           <tr><td>Активный движок</td><td id="stEngine">—</td></tr>
           <tr><td>Сессия перевода</td><td id="stSession">—</td></tr>
           <tr><td>Обращений (calling)</td><td id="stCalling">—</td></tr>
@@ -401,6 +402,9 @@ try {
       <p class="page-sub">Читы и переменные, файлы игры, аудио и управление.</p>
       <nav class="subnav" aria-label="Разделы вкладки">
         <a href="#grp-x-cheats">Читы и переменные</a>
+        <a href="#grp-x-saves">Сохранения</a>
+        <a href="#grp-x-cache">Кэш переводов</a>
+        <a href="#grp-x-compat">Совместимость</a>
         <a href="#grp-x-files">Файлы игры</a>
         <a href="#grp-x-font">Шрифт игры</a>
         <a href="#grp-x-audio">Аудио</a>
@@ -555,6 +559,34 @@ try {
       </div>
     </section>
 
+
+    <!-- 0.92: редактор сохранений (MV/MZ LZ/JSON, RGSS Marshal, Ren'Py zip, generic). -->
+    <section class="group" id="grp-x-saves">
+      <div class="group-title">Сохранения</div>
+      <div class="card" id="saveEditorCard">
+        <h2>Редактор сохранений</h2>
+        <div id="saveEditorPanel"></div>
+      </div>
+    </section>
+
+    <!-- 0.92: fingerprint кэша переводов и инвалидация устаревших записей. -->
+    <section class="group" id="grp-x-cache">
+      <div class="group-title">Кэш переводов</div>
+      <div class="card" id="fingerprintCard">
+        <h2>Fingerprint и инвалидация кэша</h2>
+        <p class="hint">Fingerprint — SHA-1 от текста, языков перевода и версии формата записи. Старые записи без fingerprint считаются legacy; несовпадение — устаревшими. Инвалидация удаляет их из кэша игры с резервной копией файла — хуки переведут строки заново.</p>
+        <div id="fingerprintPanel"></div>
+      </div>
+    </section>
+
+    <!-- 0.92: проверка совместимости движков и готовности компонентов. -->
+    <section class="group" id="grp-x-compat">
+      <div class="group-title">Совместимость</div>
+      <div class="card" id="compatCard">
+        <h2>Проверка совместимости движков</h2>
+        <div id="compatPanel"></div>
+      </div>
+    </section>
 
     <section class="group" id="grp-x-font">
       <div class="group-title">Шрифт игры</div>
@@ -1084,6 +1116,12 @@ try {
 <script src="app.js"></script>
 <script src="graph.js"></script>
 <script src="inspector.js"></script>
+<script src="msglog.js"></script>
+<script src="events.js"></script>
+<script src="mapeditor.js"></script>
+<script src="saveeditor.js"></script>
+<script src="compat.js"></script>
+<script src="fingerprint.js"></script>
 <script src="ui.js"></script>
 </body>
 </html>

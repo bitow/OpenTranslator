@@ -99,6 +99,8 @@ a { color: var(--acc); }
 }
 .brand { font-size: 15px; font-weight: 600; letter-spacing: .01em; white-space: nowrap; }
 .brand span { color: var(--mut); font-weight: 400; margin-left: 2px; }
+/* 0.92: версия приложения в шапке (и в таблице «Обзор»). */
+.brand .brand-ver { font-size: 11px; color: var(--mut); border: 1px solid var(--line, #2a3140); border-radius: 999px; padding: 1px 6px; margin-left: 6px; vertical-align: 2px; font-weight: 500; }
 nav.tabs { display: flex; align-items: stretch; gap: var(--sp-1); height: 100%; }
 .tab-btn {
   display: inline-flex; align-items: center; gap: 7px;
@@ -669,3 +671,38 @@ main { max-width: none; margin: 0 0 0 var(--side); padding: var(--sp-5) var(--sp
   .subnav { flex-wrap: nowrap; overflow-x: auto; }
   .subnav a { white-space: nowrap; }
 }
+
+/* ===== 0.92: лог сообщений, события, редактор уровней/сохранений, совместимость ===== */
+.otml-head, .se-head { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px 10px; margin-bottom: 6px; }
+.otml-search { flex: 1 1 180px; min-width: 140px; }
+.otml-split, .otme-split { display: grid; grid-template-columns: minmax(240px, .9fr) minmax(280px, 1.1fr); gap: 10px; align-items: start; }
+@media (max-width: 860px) { .otml-split, .otme-split { grid-template-columns: 1fr; } }
+.otml-left { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 6px; max-height: 520px; overflow: auto; background: var(--card2); }
+.otml-right, .otme-right { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px; max-height: 560px; overflow: auto; background: var(--card2); }
+.otml-list { display: flex; flex-direction: column; gap: 4px; }
+.otml-row { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 5px 7px; cursor: pointer; background: var(--card); }
+.otml-row:hover { border-color: var(--acc); }
+.otml-row.is-sel { border-color: var(--acc2); box-shadow: 0 0 0 1px var(--acc2) inset; }
+.otml-src { font-size: 12px; color: var(--fg); white-space: pre-wrap; overflow-wrap: anywhere; }
+.otml-dst { font-size: 12px; color: var(--ok); white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 2px; }
+.otml-meta { font-size: 10px; margin-bottom: 1px; }
+.otml-h { margin: 8px 0 4px; font-size: 12px; font-weight: 600; color: var(--fg); }
+.otml-ev { border-bottom: 1px dashed var(--border); padding: 4px 0; }
+.otml-var { font-size: 12px; padding: 2px 0 2px 8px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.otml-sw, .otml-var-line { font-size: 12px; padding: 3px 0; border-bottom: 1px dotted var(--border); display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.otml-sw.is-off { color: var(--bad); }
+.otml-err, .se-err { color: var(--bad); }
+.otml-code-page { margin-top: 6px; padding: 3px 4px; background: var(--card); border-left: 2px solid var(--acc); font-size: 12px; }
+.otml-cmd { font-size: 11px; line-height: 1.45; padding: 1px 0 1px 4px; overflow-wrap: anywhere; }
+.otml-badges { display: flex; flex-wrap: wrap; gap: 3px; }
+.otme-list { min-width: 0; }
+.otme-form { display: flex; flex-direction: column; gap: 4px; }
+.otme-split .table-wrap { max-height: 360px; overflow: auto; }
+.se-editor { margin-top: 8px; border-top: 1px solid var(--border); padding-top: 6px; }
+.se-textarea { width: 100%; box-sizing: border-box; min-height: 180px; font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--fg); background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 6px; }
+.se-head label.field { margin: 0; }
+.compat-caps { display: flex; flex-wrap: wrap; gap: 3px; margin: 4px 0; }
+.compat-list { margin: 4px 0; padding-left: 18px; font-size: 12px; }
+.compat-list li.ok { color: var(--ok); }
+.compat-list li.bad { color: var(--bad); }
+.cc-events, .cc-inspector { min-width: 0; }

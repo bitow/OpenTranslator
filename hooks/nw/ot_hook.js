@@ -106,7 +106,7 @@
             timer = setTimeout(function () { try { ctrl.abort(); } catch (eA) { /* noop */ } finish(false); }, 1200);
           } catch (eAc) { ctrl = null; timer = null; }
         }
-        var p = fetch(BRIDGE + '/api/hook/ping?version=0.91', opts);
+        var p = fetch(BRIDGE + '/api/hook/ping?version=0.92', opts);
         if (!p || typeof p.then !== 'function') { finish(false); return; }
         p.then(function (r) { return r && typeof r.text === 'function' ? r.text() : 'ok'; })
           .then(function (t) { finish(/ok/.test(String(t || ''))); })
@@ -580,7 +580,7 @@
       var hp = fetch(BRIDGE + '/api/hook/hello', {
         method: 'POST',
         headers: nwHookHeaders({ 'Content-Type': 'text/plain' }),
-        body: JSON.stringify({ exe: GAME_EXE, version: '0.91', info: { stage: 'boot', via: 'nw-dom-hook', href: location.href, version: '0.91' } })
+        body: JSON.stringify({ exe: GAME_EXE, version: '0.92', info: { stage: 'boot', via: 'nw-dom-hook', href: location.href, version: '0.92' } })
       });
       if (hp && typeof hp.catch === 'function') hp.catch(function () { /* мост недоступен */ });
     } catch (e) { /* молчим */ }

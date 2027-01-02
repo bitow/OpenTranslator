@@ -18,32 +18,36 @@ function read(f) { return fs.readFileSync(path.join(ROOT, f), 'utf8'); }
 
 // 1. package.json.
 const pkg = JSON.parse(read('package.json'));
-assert.strictEqual(pkg.version, '0.91', 'package.json: version должен быть 0.91');
+assert.strictEqual(pkg.version, '0.92', 'package.json: version должен быть 0.92');
 
 // 2. README (English default + Russian version).
 const readme = read('README.md');
-assert.ok(readme.includes('Version **0.91**'), 'README.md: нет «Version **0.91**»');
-assert.ok(!readme.includes('Version **0.89**'), 'README.md: осталась старая версия 0.89');
+assert.ok(readme.includes('Version **0.92**'), 'README.md: нет «Version **0.92**»');
+assert.ok(!readme.includes('Version **0.91**'), 'README.md: осталась старая версия 0.91');
 assert.ok(!readme.includes('Version **0.88**'), 'README.md: осталась старая версия 0.88');
 assert.ok(!readme.includes('Version **0.86**'), 'README.md: осталась старая версия 0.86');
 assert.ok(readme.includes('[Русская версия](README.ru.md)'), 'README.md: нет ссылки на README.ru.md');
 assert.ok(readme.includes('[CHANGELOG.md](CHANGELOG.md)'), 'README.md: нет ссылки на CHANGELOG.md');
-assert.ok(readme.includes('OpenTranslator-0.91.zip'), 'README.md: нет имени архива 0.91');
-assert.ok(!readme.includes('OpenTranslator-0.90.zip'), 'README.md: остался архив 0.90');
-assert.ok(readme.includes('docs/COMPATIBILITY-091.md'), 'README.md: нет ссылки на матрицу 0.91');
+assert.ok(readme.includes('OpenTranslator-0.92.zip'), 'README.md: нет имени архива 0.92');
+assert.ok(!readme.includes('OpenTranslator-0.91.zip'), 'README.md: остался архив 0.91');
+assert.ok(readme.includes('docs/COMPATIBILITY-092.md'), 'README.md: нет ссылки на матрицу 0.92');
 const readmeRu = read('README.ru.md');
-assert.ok(readmeRu.includes('Версия **0.91**'), 'README.ru.md: нет «Версия **0.91**»');
-assert.ok(!readmeRu.includes('Версия **0.89**'), 'README.ru.md: осталась старая версия 0.89');
+assert.ok(readmeRu.includes('Версия **0.92**'), 'README.ru.md: нет «Версия **0.92**»');
+assert.ok(!readmeRu.includes('Версия **0.91**'), 'README.ru.md: осталась старая версия 0.91');
 assert.ok(!readmeRu.includes('Версия **0.88**'), 'README.ru.md: осталась старая версия 0.88');
 assert.ok(!readmeRu.includes('Версия **0.86**'), 'README.ru.md: осталась старая версия 0.86');
 assert.ok(readmeRu.includes('[English version](README.md)'), 'README.ru.md: нет ссылки на README.md');
 assert.ok(readmeRu.includes('[CHANGELOG.ru.md](CHANGELOG.ru.md)'), 'README.ru.md: нет ссылки на CHANGELOG.ru.md');
-assert.ok(readmeRu.includes('OpenTranslator-0.91.zip'), 'README.ru.md: нет имени архива 0.91');
-assert.ok(!readmeRu.includes('OpenTranslator-0.90.zip'), 'README.ru.md: остался архив 0.90');
-assert.ok(readmeRu.includes('docs/COMPATIBILITY-091.md'), 'README.ru.md: нет ссылки на матрицу 0.91');
+assert.ok(readmeRu.includes('OpenTranslator-0.92.zip'), 'README.ru.md: нет имени архива 0.92');
+assert.ok(!readmeRu.includes('OpenTranslator-0.91.zip'), 'README.ru.md: остался архив 0.91');
+assert.ok(readmeRu.includes('docs/COMPATIBILITY-092.md'), 'README.ru.md: нет ссылки на матрицу 0.92');
 
 // 3. CHANGELOG.md — английский дефолт; CHANGELOG.ru.md — русский.
 const clEn = read('CHANGELOG.md');
+assert.ok(/^## 0\.92\s*$/m.test(clEn), 'CHANGELOG.md: нет раздела ## 0.92');
+const en92 = clEn.split(/^## 0\.92\s*$/m)[1].split(/^## 0\.91\s*$/m)[0];
+assert.ok(!/[А-Яа-яЁё]/.test(en92), 'CHANGELOG.md: раздел 0.92 должен быть на английском');
+assert.ok(/message log/i.test(en92) && /save editor/i.test(en92) && /fingerprint/i.test(en92) && /compatibility/i.test(en92), 'CHANGELOG.md: раздел 0.92 не описывает лог/редактор сохранений/fingerprint/совместимость');
 assert.ok(/^## 0\.91\s*$/m.test(clEn), 'CHANGELOG.md: нет раздела ## 0.91');
 const en91 = clEn.split(/^## 0\.91\s*$/m)[1].split(/^## 0\.90\s*$/m)[0];
 assert.ok(!/[А-Яа-яЁё]/.test(en91), 'CHANGELOG.md: раздел 0.91 должен быть на английском');
@@ -82,6 +86,10 @@ assert.ok(!/[А-Яа-яЁё]/.test(en85), 'CHANGELOG.md: раздел 0.85 до�
 assert.ok(/Variable name localization/i.test(en85), 'CHANGELOG.md: раздел 0.85 не описывает локализацию имён');
 assert.ok(/Snapshot vs current game state diff/i.test(en85), 'CHANGELOG.md: раздел 0.85 не описывает diff снимков');
 const clRu = read('CHANGELOG.ru.md');
+assert.ok(/^## 0\.92\s*$/m.test(clRu), 'CHANGELOG.ru.md: нет раздела ## 0.92');
+const ru92 = clRu.split(/^## 0\.92\s*$/m)[1].split(/^## 0\.91\s*$/m)[0];
+assert.ok(/[А-Яа-яЁё]/.test(ru92), 'CHANGELOG.ru.md: раздел 0.92 должен быть на русском');
+assert.ok(/Лог сообщений/i.test(ru92) && /Редактор сохранений/i.test(ru92) && /fingerprint/i.test(ru92) && /совместимости/i.test(ru92), 'CHANGELOG.ru.md: раздел 0.92 не описывает лог/редактор сохранений/fingerprint/совместимость');
 assert.ok(/^## 0\.91\s*$/m.test(clRu), 'CHANGELOG.ru.md: нет раздела ## 0.91');
 const ru91 = clRu.split(/^## 0\.91\s*$/m)[1].split(/^## 0\.90\s*$/m)[0];
 assert.ok(/[А-Яа-яЁё]/.test(ru91), 'CHANGELOG.ru.md: раздел 0.91 должен быть на русском');
@@ -127,7 +135,9 @@ for (const f of ['docs/AUDIT-085.md', 'docs/CHEATS-085.md', 'docs/REPORT-085.md'
   'docs/TEST-REPORT-089.md',
   'docs/AUDIT-090.md', 'docs/REPORT-090.md', 'docs/TEST-REPORT-090.md',
   'docs/SECURITY-REPORT-090.md', 'docs/COMPATIBILITY-090.md', 'docs/TODO-090.md',
-  'docs/REPORT-091.md', 'docs/TEST-REPORT-091.md', 'docs/COMPATIBILITY-091.md', 'docs/SECURITY-REPORT-091.md']) {
+  'docs/REPORT-091.md', 'docs/TEST-REPORT-091.md', 'docs/COMPATIBILITY-091.md', 'docs/SECURITY-REPORT-091.md',
+  'docs/REPORT-092.md', 'docs/TEST-REPORT-092.md', 'docs/COMPATIBILITY-092.md', 'docs/SECURITY-REPORT-092.md',
+  'docs/TEST-HISTORY-089-092.md', 'docs/INSPIRATION-AND-THIRD-PARTY.md']) {
   assert.ok(fs.existsSync(path.join(ROOT, f)), 'нет файла ' + f);
 }
 

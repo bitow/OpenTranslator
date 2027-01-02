@@ -18,11 +18,14 @@ const DEFAULTS = {
                             // (env OT_FORCE_LOCALE + LANG); per-game override —
                             // forceLocale в записи библиотеки ('' = выключить)
   autoOpenBrowser: true,
+  // 0.92: тайм-аут AI-помощника, мс. Локальная модель может грузиться
+  // минуту и дольше — прежние 25–60 с давали ложный тайм-аут.
+  aiTimeoutMs: 300000,
   // 0.87: автоперевод всего текста игры при запуске через приложение
   // (фоновая задача server/autotr.js; незавершённый перевод продолжается
   // при следующем запуске). autoTranslateMaxStrings — потолок строк.
   autoTranslateOnLaunch: true,
-  autoTranslateMaxStrings: 20000,
+  autoTranslateMaxStrings: 60000,
   // Спрашивать подтверждение при удалении игры из библиотеки (UI).
   confirmDelete: true,
   // : как открывать интерфейс — 'window' (отдельное окно

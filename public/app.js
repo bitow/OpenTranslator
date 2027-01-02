@@ -207,6 +207,10 @@ function libEmpty(show) {
 // opts.timeout переопределяет, opts.signal позволяет отменить серию
 // (ccLoadState/ccHistLoad/ccLoadEventInfo/ccEnsureMapView).
 const API_TIMEOUT_MS = 25000;
+// 0.92: AI-запрос не должен обрываться, пока локальная модель загружается
+// (загрузка 35B на CPU/частичном оффлоаде занимает минуты). Тайм-аут api()
+// задаётся явно для /api/ai/*; сервер режет по config.aiTimeoutMs (300 с).
+const AI_TIMEOUT_MS = 300000;
 async function api(path, opts) {
   const o = Object.assign({}, opts || {});
   const timeout = Number(o.timeout) > 0 ? Number(o.timeout) : API_TIMEOUT_MS;
@@ -673,6 +677,7 @@ async function aiPaletteGenerate() {
   try {
     const r = await api('/api/ai/palette', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
+      timeout: AI_TIMEOUT_MS,
       body: JSON.stringify({ prompt: prompt, save: false })
     });
     if (!r || !r.ok) throw new Error((r && r.error) || 'ошибка ИИ-движка');
@@ -782,6 +787,12 @@ async function loadConfig() {
   $('#connState').className = 'conn ok';
   // Главная
   $('#stServer').textContent = location.origin;
+  api('/api/ui-version').then(v => {
+    const ver = (v && v.version) ? String(v.version) : '';
+    if (!ver) return;
+    const b = $('#appVersion'); if (b) { b.textContent = 'v' + ver; b.title = 'Версия приложения: ' + ver; }
+    const sv = $('#stVersion'); if (sv) sv.textContent = ver;
+  }).catch(() => { /* версия уже показана статически */ });
   $('#stEngine').textContent = CFG.engine === 'google' ? 'google (бесплатный)' : 'openai (свой сервер)';
   // Селекты
   fillLangSelect($('#trFrom'), CFG.fromLang);
@@ -3265,9 +3276,12 @@ async function aiSend() {
   aiRender();
   input.value = '';
   $('#aiMsg').textContent = 'советник думает…';
+  // 0.92: при долгом ожидании (загрузка модели) показываем статус, а не тайм-аут.
+  const waitTimer = setTimeout(() => { $('#aiMsg').textContent = 'модель загружается…'; }, 12000);
   try {
     const r = await api('/api/ai/ask', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
+      timeout: AI_TIMEOUT_MS,
       body: JSON.stringify({ text, history: history.slice(-AI_HISTORY_MAX - 1) })
     });
     if (r.error) throw new Error(r.error);
@@ -3276,6 +3290,8 @@ async function aiSend() {
     $('#aiMsg').textContent = '';
   } catch (e) {
     $('#aiMsg').textContent = 'Ошибка: ' + e.message;
+  } finally {
+    clearTimeout(waitTimer);
   }
   aiRender();
 }
@@ -3411,7 +3427,13 @@ function toolFontSelectGame(g) {
   // могла ещё грузиться при старте страницы).
   try {
     document.querySelectorAll('.tab-btn').forEach(b => b.addEventListener('click', () => {
-      if (b.dataset.tab === 'tools') { toolFontFillGames(); if (sel.value) toolFontShow(); }
+      if (b.dataset.tab === 'tools') {
+        toolFontFillGames(); if (sel.value) toolFontShow();
+        // 0.92: панели инструментов (сохранения/совместимость/fingerprint).
+        try { if (window.OTSaveEditor) OTSaveEditor.refresh(); } catch (e) { /* noop */ }
+        try { if (window.OTCompat) OTCompat.refresh(); } catch (e) { /* noop */ }
+        try { if (window.OTFingerprint) OTFingerprint.refresh(); } catch (e) { /* noop */ }
+      }
     }));
   } catch (e) { /* noop */ }
   const save = $('#btnToolFontSave');
@@ -3782,6 +3804,7 @@ async function errReportSend() {
     try {
       const r = await api('/api/ai/ask', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
+        timeout: AI_TIMEOUT_MS,
         body: JSON.stringify({ text: c.prompt })
       });
       reply = (r && r.reply) || '';
@@ -5019,7 +5042,8 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
   const CC_TABS = [
     ['mcenter', 'MCenter'], ['inspect', 'Инспектор'], ['items', 'Предметы'], ['weapons', 'Оружие'], ['armors', 'Броня'],
     ['switches', 'Переключатели'], ['variables', 'Переменные'], ['actors', 'Персонажи'],
-    ['map', 'Карта'], ['common', 'Общие события'], ['dataedit', 'DataEdit'], ['mapex', 'MapEx'],
+    ['map', 'Карта'], ['events', 'События'], ['msglog', 'Лог сообщений'], ['levels', 'Уровни'],
+    ['saves', 'Сохранения'], ['common', 'Общие события'], ['dataedit', 'DataEdit'], ['mapex', 'MapEx'],
     ['scanner', 'Data Lock'], ['loc', 'Локализация'], ['history', 'История'], ['presets', 'Пресеты']
   ];
   const CC_TABS_RGSS = CC_TABS.filter(t => t[0] !== 'dataedit' && t[0] !== 'mapex');
@@ -5552,6 +5576,10 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
       case 'variables': html = ccVariablesHtml(); break;
       case 'actors': html = ccActorsHtml(); break;
       case 'map': html = ccMapHtml(); break;
+      case 'events': html = '<div id="ccEvents" class="cc-inspector"></div>'; break;
+      case 'msglog': html = '<div id="ccMsgLog"></div>'; break;
+      case 'levels': html = '<div id="ccMapEditor"></div>'; break;
+      case 'saves': html = '<div id="ccSavePanel"></div>'; break;
       case 'common': html = ccCommonHtml(); break;
       case 'dataedit': html = ccDataEditHtml(); break;
       case 'mapex': html = ccMapExHtml(); break;
@@ -5589,6 +5617,11 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     }
     if (S.tab === 'dataedit') { const ta = $('#ccDocJson'); if (ta) ta.value = S.doc.text || ''; }
     if (S.tab === 'inspect') ccInspectorMount();
+    // 0.92: модули событий/лога/уровней/сохранений (каждый — отдельный файл).
+    if (S.tab === 'events' && window.OTEventsPanel) OTEventsPanel.mount($('#ccEvents'), { exe: S.exe, engine: S.engine, snapshot: S.snap, reloadState: () => ccLoadState(), toast: (m, t) => toast(m, t) });
+    if (S.tab === 'msglog' && window.OTMsgLog) OTMsgLog.mount($('#ccMsgLog'), { exe: S.exe, engine: S.engine, getSnapshot: () => S.snap, reloadState: () => ccLoadState() });
+    if (S.tab === 'saves' && window.OTSaveEditor) OTSaveEditor.mount($('#ccSavePanel'), { exe: S.exe, gameExe: S.exe });
+    if (S.tab === 'levels' && window.OTMapEditor) OTMapEditor.mount($('#ccMapEditor'), { exe: S.exe, engine: S.engine, snapshot: S.snap, reloadState: () => ccLoadState(), toast: (m, t) => toast(m, t) });
     if (S.tab === 'actors') ccRenderActorInfo();
     if (S.tab === 'mapex') ccDrawMapEx();
     if (S.tab === 'history' && !S.hist.loaded && S.exe) ccHistLoad();
@@ -6108,6 +6141,70 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
     h += '<div id="ccMore">' + ccMoreBtn('actors', list.length) + '</div>';
     return h;
   }
+  function ccActorDetailHtml(ent) {
+    if (!ent) return '';
+    const esc2 = esc;
+    let h = '';
+    // Параметры персонажа (включая breakdown база/экипировка/состояние/итог).
+    const params = Array.isArray(ent.parameters) ? ent.parameters.filter(p => p && typeof p === 'object') : [];
+    if (params.length) {
+      h += '<div class="otml-h">' + esc2(tr('Параметры персонажа')) + '</div><div class="table-wrap"><table class="grid"><thead><tr><th>' + esc2(tr('Параметр')) + '</th><th>' + esc2(tr('Значение')) + '</th><th>' + esc2(tr('Детали')) + '</th></tr></thead><tbody>';
+      for (const p of params.slice(0, 80)) {
+        const bd = (p.breakdown && typeof p.breakdown === 'object') ? p.breakdown : {};
+        const val = (bd.final !== undefined ? bd.final : (p.value !== undefined ? p.value : (p.final !== undefined ? p.final : '')));
+        const det = [];
+        if (bd.base !== undefined) det.push('base ' + bd.base);
+        if (bd.plus !== undefined) det.push('plus ' + bd.plus);
+        if (bd.equip !== undefined) det.push('equip ' + bd.equip);
+        if (bd.state !== undefined) det.push('state ' + bd.state);
+        if (bd.buff !== undefined) det.push('buff ' + bd.buff);
+        if (bd.other !== undefined) det.push('other ' + bd.other);
+        if (!det.length && p.base !== undefined) det.push('base ' + p.base);
+        if (!det.length && p.plus !== undefined) det.push('plus ' + p.plus);
+        h += '<tr><td>' + esc2(OTLoc.label(p.label || p.key || '')) + '</td><td><b>' + esc2(val) + '</b></td><td class="hint">' + esc2(det.join(' · ')) + '</td></tr>';
+      }
+      h += '</tbody></table></div>';
+    }
+    const ch = (ent.children && typeof ent.children === 'object') ? ent.children : {};
+    const skills = Array.isArray(ch.skills) ? ch.skills : [];
+    h += '<div class="otml-h">' + esc2(tr('Навыки персонажа') + ' (' + skills.length + ')') + '</div>';
+    if (skills.length) {
+      h += '<div class="otml-badges">';
+      for (const s of skills.slice(0, 120)) {
+        const sid = int(s.skillId !== undefined ? s.skillId : s.id, 0);
+        h += '<span class="oti-badge">' + esc2(OTLoc.label(s.name || s.originalName || ('#' + sid))) + ' <button type="button" class="btn small secondary" data-cc="actor-act" data-act="skill.forget" data-skill-id="' + esc2(sid) + '" title="' + esc2(tr('Забыть навык')) + '">×</button></span> ';
+      }
+      h += '</div>';
+    } else h += '<p class="hint">' + esc2(tr('Нет навыков.')) + '</p>';
+    const states = Array.isArray(ch.states) ? ch.states : [];
+    h += '<div class="otml-h">' + esc2(tr('Состояния персонажа') + ' (' + states.length + ')') + '</div>';
+    if (states.length) {
+      h += '<div class="otml-badges">';
+      for (const st of states.slice(0, 120)) {
+        const id = int(st.stateId !== undefined ? st.stateId : st.id, 0);
+        h += '<span class="oti-badge">' + esc2(OTLoc.label(st.stateName || st.name || ('#' + id))) + ' <button type="button" class="btn small secondary" data-cc="actor-act" data-act="state.remove" data-state-id="' + esc2(id) + '" title="' + esc2(tr('Снять состояние')) + '">×</button></span> ';
+      }
+      h += '</div>';
+    } else h += '<p class="hint">' + esc2(tr('Нет состояний.')) + '</p>';
+    const learn = Array.isArray(ch.learnableSkills) ? ch.learnableSkills : [];
+    if (learn.length) {
+      h += '<details class="more"><summary>' + esc2(tr('Изучаемые навыки') + ' (' + learn.length + ')') + '</summary><div class="otml-badges">';
+      for (const s of learn.slice(0, 120)) {
+        const sid = int(s.skillId !== undefined ? s.skillId : s.id, 0);
+        h += '<span class="oti-badge">' + esc2(OTLoc.label(s.name || s.originalName || ('#' + sid))) +
+          ' <button type="button" class="btn small secondary" data-cc="actor-act" data-act="skill.learn" data-skill-id="' + esc2(sid) + '" title="' + esc2(tr('Изучить навык')) + '">+</button></span> ';
+      }
+      h += '</div></details>';
+    }
+    const allStates = (S.cat.state && S.cat.state.for === S.exe) ? S.cat.state.items : [];
+    if (allStates.length) {
+      h += '<div class="actions"><label class="field"><span>' + esc2(tr('Наложить состояние')) + '</span><select id="ccActorStateSel">' +
+        allStates.slice(0, 200).map(s => '<option value="' + esc2(s.id) + '">' + esc2(s.name || s.originalName || ('#' + s.id)) + '</option>').join('') +
+        '</select></label><button type="button" class="btn small secondary" data-cc="actor-act" data-act="state.add" data-state-sel="1">' + esc2(tr('Наложить состояние')) + '</button></div>';
+    }
+    if (ent.warnings && ent.warnings.length) h += '<div class="oti-warn">' + esc2(ent.warnings.slice(0, 5).join(' · ')) + '</div>';
+    return h;
+  }
   function ccRenderActorInfo() {
     const el = $('#ccActorInfo');
     if (!el) return;
@@ -6122,18 +6219,37 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
       } else if (p && typeof p === 'object') {
         txt = Object.keys(p).map(k => k + ': ' + p[k]).join('   ');
       } else {
-        txt = '— (в снимке нет параметров)';
+        txt = tr('— (в снимке нет параметров)');
       }
     } else if (S.actorInfo === 'state') {
       const st = a.states || a.state || null;
-      if (Array.isArray(st)) txt = st.length ? st.map(x => (x && typeof x === 'object') ? (x.name || x.id) : x).join(', ') : 'нет состояний';
-      else txt = '— (в снимке нет состояний)';
+      if (Array.isArray(st)) txt = st.length ? st.map(x => (x && typeof x === 'object') ? (x.name || x.id) : x).join(', ') : tr('нет состояний');
+      else txt = tr('— (в снимке нет состояний)');
     } else if (S.actorInfo === 'skill') {
       const sk = a.skills || a.skill || null;
-      if (Array.isArray(sk)) txt = sk.length ? sk.map(x => (x && typeof x === 'object') ? (x.name || x.id) : x).join(', ') : 'нет навыков';
-      else txt = '— (в снимке нет навыков)';
+      if (Array.isArray(sk)) txt = sk.length ? sk.map(x => (x && typeof x === 'object') ? (x.name || x.id) : x).join(', ') : tr('нет навыков');
+      else txt = tr('— (в снимке нет навыков)');
+    }
+    const key = S.exe + ':' + a.id + ':' + S.actorInfo;
+    if (S.actorDetail && S.actorDetail.key === key) {
+      el.innerHTML = ccActorDetailHtml(S.actorDetail.entity);
+      return;
     }
     el.textContent = txt;
+    // 0.92: подробности параметров/навыков/состояний — из инспектора
+    // (адаптер отдаёт entity с breakdown и children); кэшируем по ключу.
+    if (S.actorDetailLoading === key) return;
+    S.actorDetailLoading = key;
+    api('/api/inspector/entity?gameExe=' + encodeURIComponent(S.exe) + '&type=actor&id=' + encodeURIComponent(a.id))
+      .then(r => {
+        if (S.actorDetailLoading !== key) return;
+        S.actorDetailLoading = '';
+        if (r && r.ok && r.entity) {
+          S.actorDetail = { key: key, entity: r.entity };
+          const now = $('#ccActorInfo');
+          if (now && S.actorInfo && ccActorSel() && ccActorSel().id === a.id) now.innerHTML = ccActorDetailHtml(r.entity);
+        }
+      }).catch(() => { if (S.actorDetailLoading === key) S.actorDetailLoading = ''; });
   }
 
   // --- Карта ---
@@ -6944,6 +7060,10 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
         return;
       }
     }
+    // 0.92: события/лог/уровни/сохранения — самодостаточные модули со своим
+    // состоянием; обновление снимка не должно пересоздавать их DOM (потеря
+    // выделения, ввода и прокрутки). Живые данные они берут при действиях.
+    if (S.tab === 'msglog' || S.tab === 'events' || S.tab === 'saves' || S.tab === 'levels') return;
     ccRenderBody();
   }
 
@@ -7959,7 +8079,26 @@ if (_btnDropConfirmCancel) _btnDropConfirmCancel.addEventListener('click', () =>
       case 'actor-info': {
         const k = el.dataset.kind;
         S.actorInfo = (S.actorInfo === k) ? '' : k;
+        S.actorDetail = null; S.actorDetailLoading = '';
         ccRenderActorInfo();
+        break;
+      }
+      // 0.92: действия с навыками/состояниями из карточки персонажа MCenter.
+      case 'actor-act': {
+        const a2 = ccActorSel();
+        if (!a2) break;
+        const actName = el.dataset.act;
+        const args2 = { id: Number(a2.id) };
+        if (actName === 'skill.learn' || actName === 'skill.forget') args2.skillId = Number(el.dataset.skillId || 0);
+        if (actName === 'state.add') {
+          const selS = $('#ccActorStateSel');
+          args2.stateId = Number(selS ? selS.value : (el.dataset.stateId || 0)) || 0;
+        }
+        if (actName === 'state.remove') args2.stateId = Number(el.dataset.stateId || 0);
+        Promise.resolve(ccDo(actName, args2)).then(() => {
+          S.actorDetail = null; S.actorDetailLoading = '';
+          if (S.tab === 'actors') ccRenderActorInfo();
+        });
         break;
       }
       case 'map-tp': {
