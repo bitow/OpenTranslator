@@ -42,7 +42,7 @@ Date: 2 January 2027. Previous release: 0.92. 0.93 is an audit, security-hardeni
 ### Game runtime
 
 - RGSS: generic window redraw is tied to a translation generation (`GENERIC_GEN`) and refreshed at most every 0.25 s per window, eliminating the permanent ~4 Hz redraw loop.
-- Hook version strings updated to 0.93 (MV, NW, RGSS, Ren'Py, Unity Mono/IL2CPP sources).
+- Hook version strings updated to 0.93 for MV, NW, RGSS and Ren'Py; Unity Mono/IL2CPP hooks keep build version 0.90 (not rebuilt in 0.93).
 
 ### Frontend/UX
 

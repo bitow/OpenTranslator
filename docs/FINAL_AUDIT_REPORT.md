@@ -1,7 +1,7 @@
 # FINAL_AUDIT_REPORT — OpenTranslator 0.93
 
 Дата: 2 января 2027. Ветка аудита: `audit/0.93` (база — `main` / `049945a`, 0.92).
-Итоговый коммит исправлений и документации: `12349e7` (код, тесты, версия 0.93) и последующий коммит документации в той же ветке.
+Коммиты: `12349e7` (код, тесты, версия 0.93), `34d03c4` (документация и отчёты аудита), `f653980` (фиксация проверки релизного пакета); ветка `audit/0.93` влита в `main` fast-forward.
 Полные отчёты направлений: [docs/audit-093/](audit-093/).
 
 ## 1. Общее состояние проекта
@@ -82,7 +82,7 @@ hooks/* (mv, nw, rgss, renpy, unity, ue4ss) + рантаймы (mkxp-z, BepInEx,
 | RT-02 | RGSS `GENERIC_GEN` вместо бесконечного `GENERIC_DIRTY` | `hooks/rgss/ot_hook.rb` |
 | FE-01/02/03 | CSP loopback + Steam CDN; `data-i18n-skip` для ccBody, mvEvalLog, rvTable, aiChat | `server/index.js`, `public/index.html` |
 | FE-04/05/06/07/12/16 | Контейнер редактора сохранений, выбор страницы карты, честные статусы сохранения/перевода, сброс selEvent при смене карты, повтор OTLoc при ошибке | `public/saveeditor.js`, `public/mapeditor.js`, `public/app.js`, `public/events.js` |
-| Версия | 0.93 в package/hooks/UI/тестах, Unity-хуки 0.93 | `package.json`, `server/launch.js`, `hooks/*`, `public/index.html` |
+| Версия | 0.93 в package/hooks/UI/тестах; MV/NW/RGSS/Ren'Py — 0.93; Unity-хуки — сборка 0.90 (не пересобирались) | `package.json`, `server/launch.js`, `hooks/*`, `public/index.html` |
 | Тесты | Обновлены контракты (planId/devMode/Origin null); новый `tests/audit-093.test.js` (снимки, planId, Origin, devMode, saves, TRS-буфер, планировщик, CSP/UI) | `tests/*` |
 
 ## 7. Неисправленные проблемы и технический долг

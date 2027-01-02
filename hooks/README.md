@@ -53,7 +53,7 @@ OpenTranslator поднимает HTTP-сервер на `127.0.0.1:<порт>` 
 
 Маршруты UI (`/api/config`, `/api/library`, `/api/inspector/*`, `/api/fm/*`,
 `/api/security/*`, `/api/engine/detect`, `/api/hooks/*` и т.д.) хуками не используются;
-опасные операции этих маршрутов требуют `confirm:true`, см. `docs/SECURITY-REPORT-092.md` и `docs/SECURITY-REPORT-090.md`.
+опасные операции этих маршрутов требуют `confirm:true`, а плановые операции — одноразовый `planId` (0.93), см. `docs/SECURITY-REPORT-093.md`.
 
 ## 3. Перевод: как устроена очередь
 

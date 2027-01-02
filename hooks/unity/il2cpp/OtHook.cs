@@ -81,7 +81,7 @@ using MelonLoader;
 // синхронный POST без зависимостей (HttpClient тянул бы асинхронщину/параллелизм).
 #pragma warning disable SYSLIB0014
 
-[assembly: MelonInfo(typeof(OpenTranslator.OtHook), "OpenTranslator Hook", "0.93", "OpenTranslator", null)]
+[assembly: MelonInfo(typeof(OpenTranslator.OtHook), "OpenTranslator Hook", "0.90", "OpenTranslator", null)]
 [assembly: MelonGame(null, null)]
 
 namespace OpenTranslator
@@ -96,7 +96,7 @@ namespace OpenTranslator
         private static readonly object _cacheLock = new object();
         // 0.90: кэп кэша (FIFO), фоновая очередь перевода, негативный TTL 5 с.
         private const int CacheMax = 5000;
-        private const string HookProtocolVersion = "0.93";
+        private const string HookProtocolVersion = "0.90";
         private const int TrTimeoutMs = 2000;
         private const double FailTtlSec = 5.0;
         private static readonly List<string> _cacheOrder = new List<string>();

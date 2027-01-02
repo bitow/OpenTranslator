@@ -14,7 +14,7 @@ New in 0.93:
 
 Updated for the new contracts:
 
-- `async-hooks-090`, `hooks-update-090` — hook version 0.93 (MV/NW/RGSS/Ren'Py/Unity).
+- `async-hooks-090`, `hooks-update-090` — hook version 0.93 for MV/NW/RGSS/Ren'Py; Unity-хуки проверяются как build 0.90 (не пересобирались).
 - `audit-fixes2-087`, `cheathist`, `cheatpresets`, `restore-086`, `inspector-matrix-087`, `inspector-security-087` — test request helpers obtain a one-time `planId` via dryRun before `confirm:true` (same flow as the UI).
 - `gameinspector-087`, `inspector-graph-why-090` — direct inspector API requires `planId`; legacy no-plan activation now returns `stale_plan`; empty-plan/no-live checks keep their statuses.
 - `hook-token-087`, `security`, `misc-086` — Origin `null` without a token is rejected (403); valid token accepted; native no-Origin legacy requests still work.

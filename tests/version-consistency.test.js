@@ -130,7 +130,7 @@ assert.ok(/[А-Яа-яЁё]/.test(ru85), 'CHANGELOG.ru.md: раздел 0.85 д�
 assert.ok(/Локализация названий переменных/.test(ru85), 'CHANGELOG.ru.md: раздел 0.85 не описывает локализацию имён');
 
 // 4. Версии Unity-хуков (исходники) — версия сборки хуков 0.85 (не менялись).
-const HOOK_BUILD_VERSION = '0.93';
+const HOOK_BUILD_VERSION = '0.90';
 assert.ok(read('hooks/unity/Plugin.cs').includes('"OpenTranslator Hook", "' + HOOK_BUILD_VERSION + '"'), 'Plugin.cs: BepInPlugin версия не ' + HOOK_BUILD_VERSION);
 assert.ok(read('hooks/unity/il2cpp/OtHook.cs').includes('"OpenTranslator Hook", "' + HOOK_BUILD_VERSION + '"'), 'il2cpp/OtHook.cs: MelonInfo версия не ' + HOOK_BUILD_VERSION);
 

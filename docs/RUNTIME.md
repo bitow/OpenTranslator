@@ -17,4 +17,4 @@ Third-party components and their licenses are listed in [THIRD_PARTY_NOTICES.md]
 
 ## 0.93
 
-0.93 adds no binaries or runtime files. Hook protocol is unchanged; hook version strings are `0.93` (MV, NW, RGSS, Ren'Py, Unity Mono/IL2CPP sources). RGSS hook change (RT-02) is pure Ruby inside `hooks/rgss/ot_hook.rb`. The Unity IL2CPP/Mono hook DLLs must be rebuilt with `tools/build-unity-*.js` when packaging if the reported version string is required to be `0.93`; the existing binary in `hooks/unity/bin/` is gitignored and is not part of git.
+0.93 adds no binaries or runtime files. Hook protocol is unchanged; hook version strings are `0.93` for MV, NW, RGSS and Ren'Py. RGSS hook change (RT-02) is pure Ruby inside `hooks/rgss/ot_hook.rb`. Unity Mono/IL2CPP hooks keep build version `0.90` (sources and existing DLLs; they were not rebuilt in 0.93 because proprietary Unity reference assemblies are not part of the repository).

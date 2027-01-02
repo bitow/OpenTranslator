@@ -8,7 +8,7 @@
 
 ## Version and release
 
-- The version is kept in sync in `package.json`, `README.md`, `README.ru.md`, `CHANGELOG.md`, `CHANGELOG.ru.md`, the server, hook scripts, UI/API version output and `tests/version-consistency.test.js`; run that test after any version change. Unity hook binaries keep their build version (0.90) until rebuilt. Do not bump the version without the maintainer's approval.
+- The version is kept in sync in `package.json`, `README.md`, `README.ru.md`, `CHANGELOG.md`, `CHANGELOG.ru.md`, the server, hook scripts, UI/API version output and `tests/version-consistency.test.js`; run that test after any version change. Unity hook sources and binaries keep their build version (0.90) until rebuilt (not rebuilt in 0.93). Do not bump the version without the maintainer's approval.
 - Release archive naming: `OpenTranslator-<version>.zip` plus `OpenTranslator-<version>.zip.sha256`; the archive includes third-party runtimes from `docs/RUNTIME.md`. Validate a package with `node tools/check-release.js <zip> --ver=<version>` (the zip is packed outside the repository; there is no packer in `tools/`).
 - Releases and tags are created by the maintainer. Do not push tags or create GitHub Releases without permission.
 - Engine compatibility matrix: `docs/COMPATIBILITY-093.md`; test protocol: `docs/TEST-REPORT-093.md`; live test history 0.89–0.92: `docs/TEST-HISTORY-089-092.md`; security model and residual risks: `docs/SECURITY-REPORT-093.md`; release report: `docs/REPORT-093.md`; inspiration and licenses: `docs/INSPIRATION-AND-THIRD-PARTY.md`; historical task list: `docs/TODO-090.md`.

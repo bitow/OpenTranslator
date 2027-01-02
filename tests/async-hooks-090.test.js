@@ -161,7 +161,7 @@ assert.doesNotThrow(() => new vm.Script(nw, { filename: 'hooks/nw/ot_hook.js' })
   const menu = between(rpy, '    def ot_translate_menu_items(items):', '    # ============================================================\n    #  — маппер', "Ren'Py menu");
   assert.ok(/ot_translate\(it\[0\]\)/.test(menu) && !/urlopen/.test(menu), "Ren'Py меню: через ot_translate (кэш+очередь)");
   assert.ok(/def ot_install_menu/.test(rpy) && /ot_translate_menu_items/.test(rpy), "Ren'Py: обёртка меню сохранена");
-  // hello version 0.93.
+  // hello version 0.90.
   const hello = between(rpy, '    def ot_selftest():', '    def ot_install():', "Ren'Py selftest");
   assert.ok(/"version": "0\.93"/.test(hello), "Ren'Py hello: version '0.93'");
   assert.ok(/"exe": OT_GAME_EXE, "version": "0\.93", "info": info/.test(hello), "Ren'Py hello: version в payload");
@@ -199,9 +199,9 @@ assert.doesNotThrow(() => new vm.Script(nw, { filename: 'hooks/nw/ot_hook.js' })
     'Unity Mono: BridgeBase учитывает конфиг');
   assert.ok(/X-OT-Hook/.test(core) && /X-OT-Ts/.test(core) && /X-OT-Nonce/.test(core), 'Unity Mono: X-OT-* заголовки');
   assert.ok(/AddHookHeaders\(req, true\)/.test(core) && /AddHookHeaders\(req, false\)/.test(core), 'Unity Mono: заголовки в HttpPost/HttpGet');
-  assert.ok(/HookVersion = "0\.93"/.test(core), 'Unity Mono: HookVersion 0.93');
+  assert.ok(/HookVersion = "0\.90"/.test(core), 'Unity Mono: HookVersion 0.90');
   assert.ok(/HookVersion/.test(core.slice(core.indexOf('private static void SendHello()'), core.indexOf('private static string HttpPost('))),
-    'Unity Mono: hello version 0.93');
+    'Unity Mono: hello version 0.90');
 
   const setter = between(core, 'private static void OnSetText(', 'private static bool IsRussian(', 'Unity Mono OnSetText');
   assert.ok(!/HttpPost\(/.test(setter), 'Unity Mono OnSetText: без HTTP');
@@ -237,9 +237,9 @@ assert.doesNotThrow(() => new vm.Script(nw, { filename: 'hooks/nw/ot_hook.js' })
     'IL2CPP: bridge/hookToken из ot_hook_config.json');
   assert.ok(/X-OT-Hook/.test(il2cpp) && /X-OT-Ts/.test(il2cpp) && /X-OT-Nonce/.test(il2cpp), 'IL2CPP: X-OT-* заголовки');
   assert.ok(/AddHookHeaders\(req, true\)/.test(il2cpp) && /AddHookHeaders\(req, false\)/.test(il2cpp), 'IL2CPP: заголовки в HttpPost/HttpGet');
-  assert.ok(/HookProtocolVersion = "0\.93"/.test(il2cpp), 'IL2CPP: HookProtocolVersion 0.93');
+  assert.ok(/HookProtocolVersion = "0\.90"/.test(il2cpp), 'IL2CPP: HookProtocolVersion 0.90');
   assert.ok(/HookProtocolVersion/.test(il2cpp.slice(il2cpp.indexOf('private void SendHello()'), il2cpp.indexOf('private static string HttpPost('))),
-    'IL2CPP: hello version 0.93');
+    'IL2CPP: hello version 0.90');
   const setter = between(il2cpp, 'private static bool OnSetText(', 'private static bool IsRussian(', 'IL2CPP OnSetText');
   assert.ok(!/HttpPost\(/.test(setter), 'IL2CPP OnSetText: без HTTP');
   assert.ok(!/\bTranslate\(/.test(setter), 'IL2CPP OnSetText: без синхронного Translate');
@@ -258,7 +258,7 @@ assert.doesNotThrow(() => new vm.Script(nw, { filename: 'hooks/nw/ot_hook.js' })
   assert.ok(/ApplyReadyTranslations\(\)/.test(il2cpp), 'IL2CPP: применение в OnUpdate');
   const upd = between(il2cpp, 'public override void OnUpdate()', 'private static void FontPollLoop()', 'IL2CPP OnUpdate');
   assert.ok(/ApplyReadyTranslations\(\)/.test(upd), 'IL2CPP OnUpdate: применяет переводы');
-  assert.ok(/Version\(\).*0\.93|"0\.93"/.test(il2cpp), 'IL2CPP: версия сборки MelonInfo 0.93 (пересобрана)');
+  assert.ok(/Version\(\).*0\.90|"0\.90"/.test(il2cpp), 'IL2CPP: версия сборки MelonInfo 0.90 (пересобрана)');
 }
 
 // ============================================================

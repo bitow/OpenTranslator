@@ -24,7 +24,7 @@ Release date: 2 January 2027. Audit and security-hardening release. Full report:
 
 ### Changed
 
-- Version 0.93 in `package.json`, server/hook version and hook sources (MV, NW, RGSS, Ren'Py, Unity Mono/IL2CPP), UI header and documentation.
+- Version 0.93 in `package.json`, server/hook version, UI header and documentation; MV, NW, RGSS and Ren'Py hooks report 0.93. Unity Mono/IL2CPP hook sources and binaries keep build version 0.90 (binaries are not rebuilt in 0.93).
 - Tests: 121 suites passed; new `tests/audit-093.test.js`; existing suites updated for the new security contracts.
 
 ## 0.92
