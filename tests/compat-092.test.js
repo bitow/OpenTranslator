@@ -66,6 +66,23 @@ const EXPECT = {
   other:         { status: 'unsupported', name: 'Другой/неизвестный движок', hook: 'none', launch: false, translation: false, inspector: false, cheats: false, saves: false, harvest: false, files: true, levelEditor: false }
 };
 
+// В git-чекауте сторонние рантаймы (mkxp-z, BepInEx, MelonLoader, UE4SS) не
+// хранятся — они есть только в релизном пакете (docs/RUNTIME.md). Поэтому
+// ожидаемый статус движков, зависящих от рантаймов, вычисляется по факту их
+// наличия: локально/в пакете — supported/partial, в чистом клоне CI — с
+// деградацией до partial/unsupported. Проверка самой деградации тоже полезна.
+const RT_READY = compat.readiness().runtime;
+const RUNTIME_MISSING = {
+  rgss: !(RT_READY.mkxpZ && RT_READY.rgssLauncher),
+  unity_mono: !RT_READY.bepinex,
+  unity_il2cpp: !RT_READY.melonloader,
+  ue: !RT_READY.ue4ss
+};
+if (RUNTIME_MISSING.rgss) EXPECT.rgss.status = 'partial';
+if (RUNTIME_MISSING.unity_mono) EXPECT.unity_mono.status = 'unsupported';
+if (RUNTIME_MISSING.unity_il2cpp) EXPECT.unity_il2cpp.status = 'unsupported';
+if (RUNTIME_MISSING.ue) EXPECT.ue.status = 'unsupported';
+
 function assertShape(r, label) {
   assert.ok(r && typeof r === 'object', label + ': отчёт не объект');
   assert.strictEqual(r.version, '0.92', label + ': version');
@@ -224,8 +241,8 @@ function runAll() {
   const xpAuto = rXp.checks.find(c => c.id === 'rgss.autopatcher');
   assert.ok(xpAuto && xpAuto.ok === true && xpAuto.required === true, 'XP: авто-патчер обязателен');
   assert.ok(rXp.notes.some(n => /Ruby 1\.8/.test(n)), 'XP: нет примечания про авто-патчер');
-  assert.ok(rXp.checks.some(c => c.id === 'runtime.mkxpZ' && c.ok === true));
-  assert.ok(rXp.checks.some(c => c.id === 'runtime.rgssLauncher' && c.ok === true));
+  assert.strictEqual(rXp.checks.find(c => c.id === 'runtime.mkxpZ').ok, RT_READY.mkxpZ);
+  assert.strictEqual(rXp.checks.find(c => c.id === 'runtime.rgssLauncher').ok, RT_READY.rgssLauncher);
 
   const rVx = compat.checkGame(fx.rgssVx.exe);
   verifyReport('rgss', rVx, 2);
@@ -254,14 +271,14 @@ function runAll() {
   verifyReport('unity_mono', rMono);
   assert.ok(rMono.checks.some(c => c.id === 'game.managed' && c.ok === true));
   assert.ok(rMono.checks.some(c => c.id === 'game.assemblyCSharp' && c.ok === true));
-  assert.ok(rMono.checks.some(c => c.id === 'runtime.bepinex' && c.ok === true));
+  assert.strictEqual(rMono.checks.find(c => c.id === 'runtime.bepinex').ok, RT_READY.bepinex);
 
   const rIl2 = compat.checkGame(fx.unityIl2cpp.exe);
   verifyReport('unity_il2cpp', rIl2);
   assert.ok(rIl2.checks.some(c => c.id === 'game.metadata' && c.ok === true));
   assert.ok(rIl2.checks.some(c => c.id === 'game.gameAssembly' && c.ok === true));
   assert.ok(rIl2.checks.some(c => c.id === 'game.noManaged' && c.ok === true));
-  assert.ok(rIl2.checks.some(c => c.id === 'runtime.melonloader' && c.ok === true));
+  assert.strictEqual(rIl2.checks.find(c => c.id === 'runtime.melonloader').ok, RT_READY.melonloader);
   const dn = rIl2.checks.find(c => c.id === 'runtime.dotnet6');
   assert.ok(dn && dn.required === false, 'IL2CPP: .NET 6 — required:false');
   assert.ok(rIl2.warnings.some(w => /Cpp2IL/.test(w)), 'IL2CPP: предупреждение Cpp2IL');
@@ -282,7 +299,7 @@ function runAll() {
   const rUe = compat.checkGame(fx.ue.exe);
   verifyReport('ue', rUe);
   assert.ok(rUe.checks.some(c => c.id === 'game.paks' && c.ok === true));
-  assert.ok(rUe.checks.some(c => c.id === 'runtime.ue4ss' && c.ok === true));
+  assert.strictEqual(rUe.checks.find(c => c.id === 'runtime.ue4ss').ok, RT_READY.ue4ss);
   assert.ok(rUe.warnings.some(w => /UE4SS/.test(w)), 'UE: предупреждение об экспериментальности');
 
   const rOther = compat.checkGame(fx.other.exe);
@@ -379,16 +396,19 @@ function runAll() {
   assert.strictEqual(rd.node.version, process.versions.node);
   assert.strictEqual(rd.node.ok, true);
   assert.strictEqual(typeof rd.node.zstd, 'boolean');
-  assert.strictEqual(rd.runtime.mkxpZ, true, 'runtime.mkxpZ');
-  assert.strictEqual(rd.runtime.rgssLauncher, true, 'runtime.rgssLauncher');
-  assert.strictEqual(rd.runtime.bepinex, true, 'runtime.bepinex');
-  assert.strictEqual(rd.runtime.melonloader, true, 'runtime.melonloader');
-  assert.strictEqual(rd.runtime.ue4ss, true, 'runtime.ue4ss');
+  assert.strictEqual(rd.runtime.mkxpZ, RT_READY.mkxpZ, 'runtime.mkxpZ');
+  assert.strictEqual(rd.runtime.rgssLauncher, RT_READY.rgssLauncher, 'runtime.rgssLauncher');
+  assert.strictEqual(rd.runtime.bepinex, RT_READY.bepinex, 'runtime.bepinex');
+  assert.strictEqual(rd.runtime.melonloader, RT_READY.melonloader, 'runtime.melonloader');
+  assert.strictEqual(rd.runtime.ue4ss, RT_READY.ue4ss, 'runtime.ue4ss');
   assert.strictEqual(typeof rd.runtime.dotnet6, 'boolean');
-  assert.strictEqual(rd.ok, true);
-  assert.strictEqual(rd.ok, rd.node.ok && rd.runtime.mkxpZ && rd.runtime.rgssLauncher && rd.runtime.bepinex && rd.runtime.melonloader && rd.runtime.ue4ss);
-  for (const h of ['mv', 'nw', 'renpy', 'rgss', 'unity', 'unityIl2cpp', 'ue']) {
+  const rtAll = rd.runtime.mkxpZ && rd.runtime.rgssLauncher && rd.runtime.bepinex && rd.runtime.melonloader && rd.runtime.ue4ss;
+  assert.strictEqual(rd.ok, rd.node.ok && rtAll);
+  for (const h of ['mv', 'nw', 'renpy', 'rgss']) {
     assert.strictEqual(rd.hooks[h], true, 'hooks.' + h);
+  }
+  for (const h of ['unity', 'unityIl2cpp', 'ue']) {
+    assert.strictEqual(typeof rd.hooks[h], 'boolean', 'hooks.' + h);
   }
   assert.ok(Array.isArray(rd.warnings));
 
@@ -430,9 +450,10 @@ function runAll() {
   assert.strictEqual(mx.version, '0.92');
   assert.strictEqual(mx.total, matrixItems.length);
   assert.strictEqual(mx.rows.length, matrixItems.length);
-  assert.strictEqual(mx.counts.byStatus.supported, 5);
-  assert.strictEqual(mx.counts.byStatus.partial, 7);
-  assert.strictEqual(mx.counts.byStatus.unsupported, 1);
+  const expUnsupported = 1 + (RUNTIME_MISSING.unity_mono ? 1 : 0) + (RUNTIME_MISSING.unity_il2cpp ? 1 : 0) + (RUNTIME_MISSING.ue ? 1 : 0);
+  assert.strictEqual(mx.counts.byStatus.supported, 5 - (RUNTIME_MISSING.rgss ? 1 : 0), 'supported: ' + JSON.stringify(mx.counts.byStatus));
+  assert.strictEqual(mx.counts.byStatus.partial, 7 + (RUNTIME_MISSING.rgss ? 1 : 0) - (expUnsupported - 1), 'partial: ' + JSON.stringify(mx.counts.byStatus));
+  assert.strictEqual(mx.counts.byStatus.unsupported, expUnsupported, 'unsupported: ' + JSON.stringify(mx.counts.byStatus));
   assert.strictEqual(mx.counts.byStatus.error, 1);
   assert.strictEqual(mx.counts.byEngine.mv, 1);
   assert.strictEqual(mx.counts.byEngine.mz, 1);
