@@ -1,6 +1,6 @@
 # OpenTranslator
 
-[![Версия](https://img.shields.io/badge/version-0.92-blue)](CHANGELOG.ru.md)
+[![Версия](https://img.shields.io/badge/version-0.93-blue)](CHANGELOG.ru.md)
 [![Последний релиз](https://img.shields.io/github/v/release/bitow/OpenTranslator?display_name=tag)](https://github.com/bitow/OpenTranslator/releases/latest)
 [![Лицензия](https://img.shields.io/github/license/bitow/OpenTranslator)](LICENSE)
 [![Платформа](https://img.shields.io/badge/platform-Windows-0078D6)](#установка)
@@ -8,7 +8,7 @@
 
 Локальный переводчик игр для Windows с открытым кодом. Запускает игру с небольшим хуком, переводит диалоги и меню на лету, кэширует перевод для каждой игры и добавляет инспектор игровых данных для RPG Maker и части семейства RGSS.
 
-Версия **0.92** · [Релизы](https://github.com/bitow/OpenTranslator/releases) · [Журнал изменений](CHANGELOG.ru.md) · [Документация](#документация) · [English version](README.md)
+Версия **0.93** · [Релизы](https://github.com/bitow/OpenTranslator/releases) · [Журнал изменений](CHANGELOG.ru.md) · [Документация](#документация) · [English version](README.md)
 
 ## Обзор
 
@@ -56,14 +56,14 @@ OpenTranslator переводит текст игры прямо во время
 | KiriKiri / KAG3 | Экспериментально | Перевод loose-скриптов; шифрованные записи XP3 пропускаются |
 | Unreal Engine 4/5 | Экспериментально | Мод UE4SS (только UMG-текст) и офлайн-перевод PAK/locres |
 
-Подробная матрица совместимости: [docs/COMPATIBILITY-092.md](docs/COMPATIBILITY-092.md).
+Подробная матрица совместимости: [docs/COMPATIBILITY-093.md](docs/COMPATIBILITY-093.md).
 
 ## Установка
 
 **Требования:** Windows, Node.js 18 или новее (для zstd в части данных Godot и Unreal рекомендуется Node 22.15+) и Edge или Chrome для окна приложения.
 
-1. Скачайте `OpenTranslator-0.92.zip` и `OpenTranslator-0.92.zip.sha256` из [Releases](https://github.com/bitow/OpenTranslator/releases/tag/v0.92).
-2. Проверьте контрольную сумму архива (`sha256sum -c OpenTranslator-0.92.zip.sha256`).
+1. Скачайте `OpenTranslator-0.93.zip` и `OpenTranslator-0.93.zip.sha256` из [Releases](https://github.com/bitow/OpenTranslator/releases/tag/v0.93).
+2. Проверьте контрольную сумму архива (`sha256sum -c OpenTranslator-0.93.zip.sha256`).
 3. Распакуйте архив в выбранную папку; корень архива — `OpenTranslator/`.
 4. Запустите `Start OpenTranslator.bat` (с консольным окном) или `Start OpenTranslator (silent).vbs` (без окна консоли). Окно приложения откроется через Edge или Chrome по адресу `http://127.0.0.1:37883`; порт меняется в настройках (нужен перезапуск).
 5. В **Библиотеке** добавьте игру (укажите путь к `.exe` или перетащите `.exe` в окно) и нажмите **Запустить**. При запуске хуки устанавливаются в папку игры.
@@ -83,7 +83,7 @@ OpenTranslator переводит текст игры прямо во время
 | Документ | Содержание |
 |---|---|
 | [CHANGELOG.ru.md](CHANGELOG.ru.md) / [CHANGELOG.md](CHANGELOG.md) | История релизов |
-| [docs/COMPATIBILITY-092.md](docs/COMPATIBILITY-092.md) | Подробная матрица совместимости движков |
+| [docs/COMPATIBILITY-093.md](docs/COMPATIBILITY-093.md) | Подробная матрица совместимости движков |
 | [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) | Сторонние компоненты и лицензии |
 | [LICENSE](LICENSE) | Лицензия MIT |
 

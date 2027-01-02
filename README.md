@@ -1,6 +1,6 @@
 # OpenTranslator
 
-[![Version](https://img.shields.io/badge/version-0.92-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.93-blue)](CHANGELOG.md)
 [![Latest release](https://img.shields.io/github/v/release/bitow/OpenTranslator?display_name=tag)](https://github.com/bitow/OpenTranslator/releases/latest)
 [![License](https://img.shields.io/github/license/bitow/OpenTranslator)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows-0078D6)](#installation)
@@ -8,7 +8,7 @@
 
 Local, open-source game translator for Windows. It launches a game with a small hook, translates dialogue and menus on the fly, caches translations per game, and adds an in-game data inspector for RPG Maker and part of the RGSS family.
 
-Version **0.92** · [Releases](https://github.com/bitow/OpenTranslator/releases) · [Changelog](CHANGELOG.md) · [Documentation](#documentation) · [Русская версия](README.ru.md)
+Version **0.93** · [Releases](https://github.com/bitow/OpenTranslator/releases) · [Changelog](CHANGELOG.md) · [Documentation](#documentation) · [Русская версия](README.ru.md)
 
 ## Overview
 
@@ -56,14 +56,14 @@ The server listens on `127.0.0.1` only. No telemetry, no auto-updates.
 | KiriKiri / KAG3 | Experimental | Loose script translation; encrypted XP3 entries are skipped |
 | Unreal Engine 4/5 | Experimental | UE4SS mod (UMG text only) and offline PAK/locres translation |
 
-Detailed compatibility matrix: [docs/COMPATIBILITY-092.md](docs/COMPATIBILITY-092.md).
+Detailed compatibility matrix: [docs/COMPATIBILITY-093.md](docs/COMPATIBILITY-093.md).
 
 ## Installation
 
 **Requirements:** Windows, Node.js 18 or newer (Node 22.15+ is recommended for zstd in some Godot and Unreal data), and Edge or Chrome for the application window.
 
-1. Download `OpenTranslator-0.92.zip` and `OpenTranslator-0.92.zip.sha256` from [Releases](https://github.com/bitow/OpenTranslator/releases/tag/v0.92).
-2. Verify the archive checksum (`sha256sum -c OpenTranslator-0.92.zip.sha256`).
+1. Download `OpenTranslator-0.93.zip` and `OpenTranslator-0.93.zip.sha256` from [Releases](https://github.com/bitow/OpenTranslator/releases/tag/v0.93).
+2. Verify the archive checksum (`sha256sum -c OpenTranslator-0.93.zip.sha256`).
 3. Unpack the archive into a folder of your choice; the archive root is `OpenTranslator/`.
 4. Run `Start OpenTranslator.bat` (console window) or `Start OpenTranslator (silent).vbs` (no console window). The app window opens via Edge or Chrome at `http://127.0.0.1:37883`; the port can be changed in Settings (restart required).
 5. In **Library**, add a game (enter the `.exe` path or drop the `.exe` into the window) and press **Run**. Hooks are installed into the game folder on launch.
@@ -83,7 +83,7 @@ Settings, caches, snapshots and logs are stored in the `data/` folder next to th
 | Document | Contents |
 |---|---|
 | [CHANGELOG.md](CHANGELOG.md) / [CHANGELOG.ru.md](CHANGELOG.ru.md) | Release history |
-| [docs/COMPATIBILITY-092.md](docs/COMPATIBILITY-092.md) | Detailed engine compatibility matrix |
+| [docs/COMPATIBILITY-093.md](docs/COMPATIBILITY-093.md) | Detailed engine compatibility matrix |
 | [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) | Third-party components and licenses |
 | [LICENSE](LICENSE) | MIT license |
 

@@ -14,3 +14,7 @@ These files are not tracked by git. They are included in release packages (or ca
 Third-party components and their licenses are listed in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) and [INSPIRATION-AND-THIRD-PARTY.md](INSPIRATION-AND-THIRD-PARTY.md) (version **0.92**).
 
 0.92 adds no new runtime binaries; the JavaScript lz-string port (`server/lzstring.js`, MIT) is part of the source tree.
+
+## 0.93
+
+0.93 adds no binaries or runtime files. Hook protocol is unchanged; hook version strings are `0.93` (MV, NW, RGSS, Ren'Py, Unity Mono/IL2CPP sources). RGSS hook change (RT-02) is pure Ruby inside `hooks/rgss/ot_hook.rb`. The Unity IL2CPP/Mono hook DLLs must be rebuilt with `tools/build-unity-*.js` when packaging if the reported version string is required to be `0.93`; the existing binary in `hooks/unity/bin/` is gitignored and is not part of git.

@@ -1,13 +1,13 @@
 'use strict';
 // ============================================================
-// Согласованность версии релиза 0.91 во всех файлах:
-//   - package.json — 0.91;
-//   - README.md (English default) / README.ru.md — версия 0.91,
-//     взаимные ссылки, ссылка на архив 0.91 и матрицу 0.91;
-//   - CHANGELOG.md — английский по умолчанию, разделы 0.91/0.90/0.89/0.88/0.87/0.86/0.85/0.2.0,
-//     ссылка на CHANGELOG.ru.md; CHANGELOG.ru.md — русские разделы 0.91/0.90/0.89/0.88/...;
-//   - версии Unity-хуков (BepInPlugin / MelonInfo) — 0.90: DLL в 0.91 не пересобирались;
-//   - документы аудита 0.85–0.87, отчёты 0.86/0.87/0.88/0.89 и доки 0.90/0.91 на месте.
+// Согласованность версии релиза 0.93 во всех файлах:
+//   - package.json — 0.93;
+//   - README.md (English default) / README.ru.md — версия 0.93,
+//     взаимные ссылки, ссылка на архив 0.93 и матрицу 0.93;
+//   - CHANGELOG.md — английский по умолчанию, разделы 0.93/0.92/0.91/0.90/0.89/0.88/0.87/0.86/0.85/0.2.0,
+//     ссылка на CHANGELOG.ru.md; CHANGELOG.ru.md — русские разделы 0.93/0.92/0.91/0.90/0.89/0.88/...;
+//   - версии Unity-хуков (BepInPlugin / MelonInfo) — 0.93 (исходники; DLL пересобираются tools/build-unity-*.js);
+//   - документы аудита 0.85–0.87, отчёты 0.86–0.93 и доки 0.90–0.93 на месте.
 // ============================================================
 const assert = require('assert');
 const fs = require('fs');
@@ -18,32 +18,36 @@ function read(f) { return fs.readFileSync(path.join(ROOT, f), 'utf8'); }
 
 // 1. package.json.
 const pkg = JSON.parse(read('package.json'));
-assert.strictEqual(pkg.version, '0.92', 'package.json: version должен быть 0.92');
+assert.strictEqual(pkg.version, '0.93', 'package.json: version должен быть 0.93');
 
 // 2. README (English default + Russian version).
 const readme = read('README.md');
-assert.ok(readme.includes('Version **0.92**'), 'README.md: нет «Version **0.92**»');
+assert.ok(readme.includes('Version **0.93**'), 'README.md: нет «Version **0.93**»');
 assert.ok(!readme.includes('Version **0.91**'), 'README.md: осталась старая версия 0.91');
 assert.ok(!readme.includes('Version **0.88**'), 'README.md: осталась старая версия 0.88');
 assert.ok(!readme.includes('Version **0.86**'), 'README.md: осталась старая версия 0.86');
 assert.ok(readme.includes('[Русская версия](README.ru.md)'), 'README.md: нет ссылки на README.ru.md');
 assert.ok(readme.includes('[CHANGELOG.md](CHANGELOG.md)'), 'README.md: нет ссылки на CHANGELOG.md');
-assert.ok(readme.includes('OpenTranslator-0.92.zip'), 'README.md: нет имени архива 0.92');
+assert.ok(readme.includes('OpenTranslator-0.93.zip'), 'README.md: нет имени архива 0.93');
 assert.ok(!readme.includes('OpenTranslator-0.91.zip'), 'README.md: остался архив 0.91');
-assert.ok(readme.includes('docs/COMPATIBILITY-092.md'), 'README.md: нет ссылки на матрицу 0.92');
+assert.ok(readme.includes('docs/COMPATIBILITY-093.md'), 'README.md: нет ссылки на матрицу 0.93');
 const readmeRu = read('README.ru.md');
-assert.ok(readmeRu.includes('Версия **0.92**'), 'README.ru.md: нет «Версия **0.92**»');
+assert.ok(readmeRu.includes('Версия **0.93**'), 'README.ru.md: нет «Версия **0.93**»');
 assert.ok(!readmeRu.includes('Версия **0.91**'), 'README.ru.md: осталась старая версия 0.91');
 assert.ok(!readmeRu.includes('Версия **0.88**'), 'README.ru.md: осталась старая версия 0.88');
 assert.ok(!readmeRu.includes('Версия **0.86**'), 'README.ru.md: осталась старая версия 0.86');
 assert.ok(readmeRu.includes('[English version](README.md)'), 'README.ru.md: нет ссылки на README.md');
 assert.ok(readmeRu.includes('[CHANGELOG.ru.md](CHANGELOG.ru.md)'), 'README.ru.md: нет ссылки на CHANGELOG.ru.md');
-assert.ok(readmeRu.includes('OpenTranslator-0.92.zip'), 'README.ru.md: нет имени архива 0.92');
+assert.ok(readmeRu.includes('OpenTranslator-0.93.zip'), 'README.ru.md: нет имени архива 0.93');
 assert.ok(!readmeRu.includes('OpenTranslator-0.91.zip'), 'README.ru.md: остался архив 0.91');
-assert.ok(readmeRu.includes('docs/COMPATIBILITY-092.md'), 'README.ru.md: нет ссылки на матрицу 0.92');
+assert.ok(readmeRu.includes('docs/COMPATIBILITY-093.md'), 'README.ru.md: нет ссылки на матрицу 0.93');
 
 // 3. CHANGELOG.md — английский дефолт; CHANGELOG.ru.md — русский.
 const clEn = read('CHANGELOG.md');
+assert.ok(/^## 0\.93\s*$/m.test(clEn), 'CHANGELOG.md: нет раздела ## 0.93');
+const en93 = clEn.split(/^## 0\.93\s*$/m)[1].split(/^## 0\.92\s*$/m)[0];
+assert.ok(!/[А-Яа-яЁё]/.test(en93), 'CHANGELOG.md: раздел 0.93 должен быть на английском');
+assert.ok(/planId/.test(en93) && /Developer Mode/.test(en93) && /snapshot/i.test(en93) && /scheduler/i.test(en93) && /CSP/.test(en93), 'CHANGELOG.md: раздел 0.93 не описывает planId/Developer Mode/снимки/планировщик/CSP');
 assert.ok(/^## 0\.92\s*$/m.test(clEn), 'CHANGELOG.md: нет раздела ## 0.92');
 const en92 = clEn.split(/^## 0\.92\s*$/m)[1].split(/^## 0\.91\s*$/m)[0];
 assert.ok(!/[А-Яа-яЁё]/.test(en92), 'CHANGELOG.md: раздел 0.92 должен быть на английском');
@@ -86,6 +90,10 @@ assert.ok(!/[А-Яа-яЁё]/.test(en85), 'CHANGELOG.md: раздел 0.85 до�
 assert.ok(/Variable name localization/i.test(en85), 'CHANGELOG.md: раздел 0.85 не описывает локализацию имён');
 assert.ok(/Snapshot vs current game state diff/i.test(en85), 'CHANGELOG.md: раздел 0.85 не описывает diff снимков');
 const clRu = read('CHANGELOG.ru.md');
+assert.ok(/^## 0\.93\s*$/m.test(clRu), 'CHANGELOG.ru.md: нет раздела ## 0.93');
+const ru93 = clRu.split(/^## 0\.93\s*$/m)[1].split(/^## 0\.92\s*$/m)[0];
+assert.ok(/[А-Яа-яЁё]/.test(ru93), 'CHANGELOG.ru.md: раздел 0.93 должен быть на русском');
+assert.ok(/planId/.test(ru93) && /Developer Mode/.test(ru93) && /снимк/i.test(ru93) && /планировщик/i.test(ru93) && /CSP/.test(ru93), 'CHANGELOG.ru.md: раздел 0.93 не описывает planId/Developer Mode/снимки/планировщик/CSP');
 assert.ok(/^## 0\.92\s*$/m.test(clRu), 'CHANGELOG.ru.md: нет раздела ## 0.92');
 const ru92 = clRu.split(/^## 0\.92\s*$/m)[1].split(/^## 0\.91\s*$/m)[0];
 assert.ok(/[А-Яа-яЁё]/.test(ru92), 'CHANGELOG.ru.md: раздел 0.92 должен быть на русском');
@@ -122,7 +130,7 @@ assert.ok(/[А-Яа-яЁё]/.test(ru85), 'CHANGELOG.ru.md: раздел 0.85 д�
 assert.ok(/Локализация названий переменных/.test(ru85), 'CHANGELOG.ru.md: раздел 0.85 не описывает локализацию имён');
 
 // 4. Версии Unity-хуков (исходники) — версия сборки хуков 0.85 (не менялись).
-const HOOK_BUILD_VERSION = '0.90';
+const HOOK_BUILD_VERSION = '0.93';
 assert.ok(read('hooks/unity/Plugin.cs').includes('"OpenTranslator Hook", "' + HOOK_BUILD_VERSION + '"'), 'Plugin.cs: BepInPlugin версия не ' + HOOK_BUILD_VERSION);
 assert.ok(read('hooks/unity/il2cpp/OtHook.cs').includes('"OpenTranslator Hook", "' + HOOK_BUILD_VERSION + '"'), 'il2cpp/OtHook.cs: MelonInfo версия не ' + HOOK_BUILD_VERSION);
 
@@ -137,7 +145,9 @@ for (const f of ['docs/AUDIT-085.md', 'docs/CHEATS-085.md', 'docs/REPORT-085.md'
   'docs/SECURITY-REPORT-090.md', 'docs/COMPATIBILITY-090.md', 'docs/TODO-090.md',
   'docs/REPORT-091.md', 'docs/TEST-REPORT-091.md', 'docs/COMPATIBILITY-091.md', 'docs/SECURITY-REPORT-091.md',
   'docs/REPORT-092.md', 'docs/TEST-REPORT-092.md', 'docs/COMPATIBILITY-092.md', 'docs/SECURITY-REPORT-092.md',
-  'docs/TEST-HISTORY-089-092.md', 'docs/INSPIRATION-AND-THIRD-PARTY.md']) {
+  'docs/TEST-HISTORY-089-092.md', 'docs/INSPIRATION-AND-THIRD-PARTY.md',
+  'docs/FINAL_AUDIT_REPORT.md', 'docs/REPORT-093.md', 'docs/TEST-REPORT-093.md', 'docs/COMPATIBILITY-093.md',
+  'docs/SECURITY-REPORT-093.md', 'docs/audit-093/SECURITY_AUDIT.md', 'docs/audit-093/INDEPENDENT_REVIEW.md']) {
   assert.ok(fs.existsSync(path.join(ROOT, f)), 'нет файла ' + f);
 }
 

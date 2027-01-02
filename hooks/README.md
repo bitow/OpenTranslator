@@ -1,11 +1,11 @@
-# Протокол моста «игра ↔ OpenTranslator» (0.92)
+# Протокол моста «игра ↔ OpenTranslator» (0.93)
 
 OpenTranslator поднимает HTTP-сервер на `127.0.0.1:<порт>` (по умолчанию 37883).
 Игровой хук — код внутри запущенной игры, который отправляет строки на мост и получает
 перевод. Адрес моста хук берёт из env `OT_BRIDGE` (ставит `server/launch.js` при запуске;
 порт может отличаться от 37883), с фолбэком на `http://127.0.0.1:37883`.
 
-Документ описывает протокол хуков 0.90+, применяемый в 0.92 без изменений (версия в `hello`/`ping` — 0.92). Реализация: `hooks/mv/ot_hook.js`,
+Документ описывает протокол хуков 0.90+, применяемый в 0.93 без изменений (версия в `hello`/`ping` — 0.93). Реализация: `hooks/mv/ot_hook.js`,
 `hooks/rgss/ot_hook.rb`, `hooks/renpy/ot_hook.rpy`, `hooks/nw/ot_hook.js`,
 `hooks/unity/OtHookCore.cs`, `hooks/unity/il2cpp/OtHook.cs`.
 
@@ -18,7 +18,7 @@ OpenTranslator поднимает HTTP-сервер на `127.0.0.1:<порт>` 
   - `X-OT-Hook: <токен>`;
   - `X-OT-Ts: <epoch, мс>`;
   - `X-OT-Nonce: <случайная строка 16+ hex>` (уникальная для запроса).
-- **Регистрация:** `POST /api/hook/hello` передаёт версию (`version: "0.92"`,
+- **Регистрация:** `POST /api/hook/hello` передаёт версию (`version: "0.93"`,
   `info.version`). После `hello` от хука версии ≥ 0.90 сервер переводит игру в строгий
   режим: без валидного токена, без nonce/ts или с повтором nonce/старым ts/чужим exe —
   `403` (`missing_nonce`/`replay`).
@@ -40,8 +40,8 @@ OpenTranslator поднимает HTTP-сервер на `127.0.0.1:<порт>` 
 | Метод | Путь | Назначение |
 |---|---|---|
 | POST | `/api/game/translate` | перевод строки: `{text, from?, to?, gameExe?}` → `{translated, cached, engine, active, error?}`; при недоступном движке `translated` = оригинал + `error` |
-| POST | `/api/hook/hello` | регистрация хука (`version`, `gameExe`, `info`); текущая версия 0.92 |
-| GET | `/api/hook/ping` | проверка живости моста (`?version=0.92`) |
+| POST | `/api/hook/hello` | регистрация хука (`version`, `gameExe`, `info`); текущая версия 0.93 |
+| GET | `/api/hook/ping` | проверка живости моста (`?version=0.93`) |
 | POST | `/api/game/commands` + `/api/game/commands/result` | очередь команд/eval (MV/MZ) |
 | POST | `/api/renpy/commands` + `/api/renpy/commands/result` | очередь команд Ren'Py |
 | POST | `/api/renpy/vars/snapshot` | снимок простых переменных store (Ren'Py) |
@@ -65,6 +65,7 @@ OpenTranslator поднимает HTTP-сервер на `127.0.0.1:<порт>` 
   параллельных запросов и тайм-ауты задаются в каждом хуке (MV/MZ — пул 4, тайм-аут 12 с,
   fail TTL 3 с; RGSS — 1 воркер-поток; Ren'Py — daemon-воркер; NW.js — пул 4, кэш 5000,
   тайм-аут 15 с; Unity — 1 фоновый поток, тайм-аут 2 с, fail TTL 5 с).
+- **0.93:** версия хуков 0.93; протокол без изменений; RGSS-окна обновляются по поколению переводов.
 - **0.92:** сервер сам пишет переведённые строки в лог сообщений (`data/msglog/<sha1(exe)>.jsonl`) при `/api/game/translate`; хуки RGSS/MV/MZ/Ren'Py обновляют окна после прихода перевода, не дожидаясь перезапуска сцены.
 - **Остаточные синхронные вызовы:** некоторые стартовые/служебные операции всё ещё ждут
   ответа синхронно с короткими тайм-аутами (ping/hello/конфиг маппера при загрузке;

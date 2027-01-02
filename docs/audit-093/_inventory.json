@@ -1,0 +1,2440 @@
+{
+ "files": 1537,
+ "src": 336,
+ "loc": 129570,
+ "ext": {
+  "(none)": 3,
+  ".md": 71,
+  ".txt": 1,
+  ".json": 2,
+  ".vbs": 1,
+  ".bat": 1,
+  ".rpy": 2,
+  ".js": 232,
+  ".ico": 1,
+  ".svg": 1,
+  ".html": 2,
+  ".css": 2,
+  ".ps1": 1,
+  ".rb": 2,
+  ".cs": 6,
+  ".ini": 2,
+  ".csproj": 1,
+  ".dll": 3,
+  ".png": 1,
+  ".yml": 1
+ },
+ "dynamic": [
+  [
+   "public/app.js",
+   426,
+   "const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(String(hex || ''));"
+  ],
+  [
+   "public/app.js",
+   3085,
+   "const r = await api('/api/mv/eval', {"
+  ],
+  [
+   "public/i18n.js",
+   18,
+   "var DICT = {\"en\":{\"Самопереключатель\":\"Self switch\",\"Самопереключатели\":\"Self switches\",\"(+ Ctrl/Alt/Shift/Meta), кнопки — с порогом\":\"(+ Ctrl/Alt/Shift/Meta), "
+  ],
+  [
+   "public/i18n.js",
+   20,
+   "var EXTRA = {\"en\":{\"Запустите OpenTranslator заново.\":\"Start OpenTranslator again.\",\"Сервер не отвечает (порт\":\"Server is not responding (port\",\"Сервер уже рабо"
+  ],
+  [
+   "public/i18n.js",
+   220,
+   "var mm = /^\\{(\\d+)\\}$/.exec(p);"
+  ],
+  [
+   "public/i18n.js",
+   238,
+   "var m = t.re.exec(s0);"
+  ],
+  [
+   "server/appwindow.js",
+   16,
+   "const { spawn } = require('child_process');"
+  ],
+  [
+   "server/appwindow.js",
+   98,
+   "const ch = spawn(exe, appWindowArgs(url, profileDir, o.size, cdpPort), { detached: true, stdio: 'ignore' });"
+  ],
+  [
+   "server/appwindow.js",
+   113,
+   "ch = spawn('cmd.exe', ['/c', 'start', '', url], { detached: true, stdio: 'ignore' });"
+  ],
+  [
+   "server/appwindow.js",
+   115,
+   "ch = spawn('open', [url], { detached: true, stdio: 'ignore' });"
+  ],
+  [
+   "server/appwindow.js",
+   117,
+   "ch = spawn('xdg-open', [url], { detached: true, stdio: 'ignore' });"
+  ],
+  [
+   "server/background.js",
+   217,
+   "const m = /^data:([^;,]+)?(?:;[^,]*)?;base64,([\\s\\S]+)$/i.exec(raw);"
+  ],
+  [
+   "server/batch.js",
+   78,
+   "while ((m = re.exec(src)) !== null) {"
+  ],
+  [
+   "server/batch.js",
+   286,
+   "while ((m = re.exec(s)) !== null) {"
+  ],
+  [
+   "server/cheatmv.js",
+   212,
+   "try { var v = (0, eval)(n); if (v !== undefined) return v; } catch (e) {}"
+  ],
+  [
+   "server/cheatmv.js",
+   244,
+   "try { var v = (0, eval)(n); if (v !== undefined) return v; } catch (e) {}"
+  ],
+  [
+   "server/cheatmv.js",
+   1288,
+   "try { var v = (0, eval)(n); if (v !== undefined) return v; } catch (e) {}"
+  ],
+  [
+   "server/cheatmv.js",
+   2012,
+   "try { C = (0, eval)(cls); } catch (e) { C = null; }"
+  ],
+  [
+   "server/cheatmv.js",
+   2088,
+   "try { ST = (0, eval)('Scene_Title'); } catch (e) { ST = null; }"
+  ],
+  [
+   "server/cheatmv.js",
+   2097,
+   "try { SMap = (0, eval)('Scene_Map'); } catch (e) { SMap = null; }"
+  ],
+  [
+   "server/cheatmv.js",
+   2392,
+   "var SB = (0, eval)('Scene_Battle');"
+  ],
+  [
+   "server/cheatmv.js",
+   2488,
+   "var GCB = (0, eval)('Game_CharacterBase');"
+  ],
+  [
+   "server/cheatmv.js",
+   2518,
+   "var GA = (0, eval)('Game_Actor');"
+  ],
+  [
+   "server/cheatmv.js",
+   2599,
+   "try { SL = (0, eval)('Scene_Load'); } catch (e) { SL = null; }"
+  ],
+  [
+   "server/cheatmv.js",
+   2610,
+   "var SMap = (0, eval)('Scene_Map');"
+  ],
+  [
+   "server/compat.js",
+   86,
+   "notes: ['MZ: live-хук и перевод; инспектор через /api/mv/eval; редактор уровней — как в MV']"
+  ],
+  [
+   "server/coverstore.js",
+   100,
+   "const m = FILE_RE.exec(base);"
+  ],
+  [
+   "server/coverstore.js",
+   111,
+   "const m = FILE_RE.exec(n);"
+  ],
+  [
+   "server/coverstore.js",
+   138,
+   "const m = FILE_RE.exec(n);"
+  ],
+  [
+   "server/coverstore.js",
+   161,
+   "const m = FILE_RE.exec(n);"
+  ],
+  [
+   "server/engines.js",
+   191,
+   "while ((m = tail.exec(t)) !== null) end = m.index + m[0].length;"
+  ],
+  [
+   "server/eventctx.js",
+   215,
+   "const m = /^Map(\\d{3,4})\\.json$/.exec(f);"
+  ],
+  [
+   "server/eventctx.js",
+   367,
+   "const m = /Текст[^:]*: «(.*)»$/.exec(t);"
+  ],
+  [
+   "server/fm.js",
+   582,
+   "const m = re.exec(n);"
+  ],
+  [
+   "server/fm.js",
+   1192,
+   "const m = /^(.*)\\.otbak(?:\\.(\\d+))?$/.exec(f.rel);"
+  ],
+  [
+   "server/godottext.js",
+   964,
+   "const m = /^\\[ext_resource\\b([^\\]]*)\\]/.exec(t);"
+  ],
+  [
+   "server/godottext.js",
+   967,
+   "const p = /\\bpath=\"([^\"]*)\"/.exec(m[1]);"
+  ],
+  [
+   "server/godottext.js",
+   968,
+   "const idm = /\\bid=(\"[^\"]*\"|[^\\s\\]]+)/.exec(m[1]);"
+  ],
+  [
+   "server/godottext.js",
+   1006,
+   "const fm = /^\\s*fallback\\/(\\d+)\\s*=\\s*ExtResource\\(\\s*[\"']?([^\"'\\s)]+)[\"']?\\s*\\)/.exec(lines[k]);"
+  ],
+  [
+   "server/index.js",
+   12,
+   "const { spawn } = require('child_process');"
+  ],
+  [
+   "server/index.js",
+   39,
+   "const evalMvLib = require('./evalmv');"
+  ],
+  [
+   "server/index.js",
+   561,
+   "const mveval = new evalMvLib.EvalMvQueue(o.mvEvalOpts || {});"
+  ],
+  [
+   "server/index.js",
+   1070,
+   "evalCode: async (exe, code, timeoutMs) => {"
+  ],
+  [
+   "server/index.js",
+   1793,
+   "const local = /^https?:\\/\\/(127\\.0\\.0\\.1|localhost|\\[::1\\])(?::(\\d+))?$/i.exec(origin);"
+  ],
+  [
+   "server/index.js",
+   2221,
+   "const ch = spawn('powershell.exe', ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', psPath], { windowsHide: true });"
+  ],
+  [
+   "server/index.js",
+   2289,
+   "const mcov = /^\\/api\\/library\\/cover\\/([a-f0-9]{16})$/i.exec(p);"
+  ],
+  [
+   "server/index.js",
+   2475,
+   "const m = range && /^bytes=(\\d*)-(\\d*)$/.exec(String(range));"
+  ],
+  [
+   "server/index.js",
+   2545,
+   "const rm = range && /^bytes=(\\d*)-(\\d*)$/.exec(String(range));"
+  ],
+  [
+   "server/index.js",
+   2589,
+   "const ch = spawn(process.execPath, args, { windowsHide: true, cwd: ROOT });"
+  ],
+  [
+   "server/index.js",
+   2901,
+   "overlayTopmost = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ps1, '-IntervalSec', '2'],"
+  ],
+  [
+   "server/index.js",
+   4888,
+   "return sendJson(res, 200, { presets: evalMvLib.MV_PRESETS });"
+  ],
+  [
+   "server/index.js",
+   4891,
+   "if (p === '/api/mv/eval' && req.method === 'POST') {"
+  ],
+  [
+   "server/index.js",
+   5511,
+   "ch = spawn('cmd.exe', ['/c', 'start', '', url], { detached: true, stdio: 'ignore' });"
+  ],
+  [
+   "server/index.js",
+   5513,
+   "ch = spawn('open', [url], { detached: true, stdio: 'ignore' });"
+  ],
+  [
+   "server/index.js",
+   5515,
+   "ch = spawn('xdg-open', [url], { detached: true, stdio: 'ignore' });"
+  ],
+  [
+   "server/index.js",
+   5586,
+   "const ch = spawn(process.execPath, args, {"
+  ],
+  [
+   "server/launch.js",
+   15,
+   "const { spawn, spawnSync } = require('child_process');"
+  ],
+  [
+   "server/launch.js",
+   1551,
+   "const child = spawn(exe, parseArgs(args).concat(nwLiveArgs), {"
+  ],
+  [
+   "server/launch.js",
+   1579,
+   "const m = /:(\\d{2,5})/.exec((extraEnv && extraEnv.OT_BRIDGE) || '');"
+  ],
+  [
+   "server/launch.js",
+   1652,
+   "const r = spawnSync(key, ['--help'], { timeout: 8000, windowsHide: true, encoding: 'utf8' });"
+  ],
+  [
+   "server/launch.js",
+   1948,
+   "while ((m = re.exec(String(s || ''))) !== null) out.push(m[1] !== undefined ? m[1] : m[2]);"
+  ],
+  [
+   "server/launcher.js",
+   9,
+   "const cp = require('child_process');"
+  ],
+  [
+   "server/launcher.js",
+   45,
+   "const child = cp.spawn(process.execPath, ['server/index.js', '--no-browser', ...extra], {"
+  ],
+  [
+   "server/mapeditor.js",
+   183,
+   "const m = JSON_MAP_RE.exec(f);"
+  ],
+  [
+   "server/mapeditor.js",
+   208,
+   "const m = RGSS_MAP_RE.exec(f);"
+  ],
+  [
+   "server/mapeditor.js",
+   516,
+   "const m = JSON_MAP_RE.exec(f);"
+  ],
+  [
+   "server/mapeditor.js",
+   1018,
+   "const m = /\\n([ \\t]+)[\\[{\"\\d\\-tfn]/.exec(src);"
+  ],
+  [
+   "server/msglog.js",
+   258,
+   "const m = /^m(\\d+)$/.exec(String(id == null ? '' : id));"
+  ],
+  [
+   "server/msglog.js",
+   265,
+   "const m = /^m(\\d+)$/.exec(s);"
+  ],
+  [
+   "server/rgssscripts.js",
+   202,
+   "const m = /([A-Za-z_][A-Za-z0-9_]*[!?]?=?)([ \\t]+)$/.exec(out);"
+  ],
+  [
+   "server/rpa.js",
+   144,
+   "const m = RPA_HDR_RE.exec(hdr);"
+  ],
+  [
+   "server/saveeditor.js",
+   1457,
+   "let m = /^file(\\d+)\\.(rpgsave|rmmzsave)$/i.exec(file);"
+  ],
+  [
+   "server/saveeditor.js",
+   1459,
+   "m = /^Save[^0-9]*(\\d+)/i.exec(file);"
+  ],
+  [
+   "server/saveeditor.js",
+   1464,
+   "m = /(\\d+)/.exec(file);"
+  ],
+  [
+   "server/scn.js",
+   55,
+   "const m = /^(\\s*)([\\s\\S]*?)(\\s*)$/.exec(c);"
+  ],
+  [
+   "server/scn.js",
+   87,
+   "const m = /^\\s*([^\\s=\\]]+)/.exec(inner || '');"
+  ],
+  [
+   "server/scn.js",
+   123,
+   "while ((m = reAttr.exec(inner))) {"
+  ],
+  [
+   "server/scn.js",
+   165,
+   "while ((m = reTag.exec(ln))) {"
+  ],
+  [
+   "server/scn.js",
+   189,
+   "const m = /^(\\s*)@([^\\s]+)([\\s\\S]*)$/.exec(ln);"
+  ],
+  [
+   "server/scn.js",
+   218,
+   "while ((m = re.exec(ln))) {"
+  ],
+  [
+   "server/scn.js",
+   252,
+   "const tagM = /\\[eval\\b[^\\]\\n]*\\]/i.exec(ln);"
+  ],
+  [
+   "server/scn.js",
+   255,
+   "const expM = /\\bexp\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')/.exec(tok);"
+  ],
+  [
+   "server/scn.js",
+   265,
+   "while ((m = reSel.exec(exp))) {"
+  ],
+  [
+   "server/scn.js",
+   290,
+   "const m = /^(\\s*)#(\\S[\\s\\S]*)$/.exec(ln);"
+  ],
+  [
+   "server/scn.js",
+   302,
+   "const m = /^(\\s*\\*[^|\\s]+\\|)([\\s\\S]*)$/.exec(ln);"
+  ],
+  [
+   "server/scn.js",
+   362,
+   "if (/^\\[eval\\b/i.test(t)) {"
+  ],
+  [
+   "server/security.js",
+   123,
+   "const m = /^v?(\\d+)\\.(\\d+)(?:\\.\\d+)?/.exec(v);"
+  ],
+  [
+   "server/textharvest.js",
+   253,
+   "const m = /^\\{([0-9a-fA-F]+)\\}/.exec(s.slice(i + 1));"
+  ],
+  [
+   "server/textharvest.js",
+   761,
+   "while ((m = re.exec(attrSrc)) !== null) {"
+  ],
+  [
+   "server/textharvest.js",
+   796,
+   "const tm = /^([A-Za-z][\\w:-]*)/.exec(tagBody);"
+  ],
+  [
+   "server/textharvest.js",
+   888,
+   "const m = /^([A-Za-z_][\\w.-]*)\\s*=\\s*(.+)$/.exec(t);"
+  ],
+  [
+   "server/textharvest.js",
+   934,
+   "const tm = /^(?:\\/?)\\s*([A-Za-z_][\\w:.-]*)/.exec(tagBody);"
+  ],
+  [
+   "server/textharvest.js",
+   946,
+   "const m = /^\\s*msgstr\\s+\"((?:[^\"\\\\]|\\\\.)*)\"\\s*$/.exec(line);"
+  ],
+  [
+   "server/textharvest.js",
+   959,
+   "while ((m = TSCN_PROP_RE.exec(s)) !== null) {"
+  ],
+  [
+   "server/textharvest.js",
+   1394,
+   "const KAG_TAG_RE = /\\[\\/?(?:link|button|ruby|emb|img|image|graph|bg|se|bgm|voice|chara|position|locate|wait|hold|release|autowait|hidemes|showmes|clear|n|p|r|l|"
+  ],
+  [
+   "server/textharvest.js",
+   1409,
+   "while ((m = re.exec(t)) !== null) {"
+  ],
+  [
+   "server/textharvest.js",
+   1418,
+   "const m = /^(.*?)\\s*,\\s*(?:\\*[\\w.$-]+|[A-Za-z_][\\w.$-]*|\\d+)\\s*$/.exec(line);"
+  ],
+  [
+   "server/themes.js",
+   211,
+   "const fence = /```(?:json)?\\s*([\\s\\S]*?)```/i.exec(s);"
+  ],
+  [
+   "tests/async-hooks-090.test.js",
+   31,
+   "const m = re.exec(src);"
+  ],
+  [
+   "tests/async-hooks-090.test.js",
+   40,
+   "assert.doesNotThrow(() => new vm.Script(mv, { filename: 'hooks/mv/ot_hook.js' }), 'MV-хук: JS-синтаксис');"
+  ],
+  [
+   "tests/async-hooks-090.test.js",
+   41,
+   "assert.doesNotThrow(() => new vm.Script(nw, { filename: 'hooks/nw/ot_hook.js' }), 'NW-хук: JS-синтаксис');"
+  ],
+  [
+   "tests/async-hooks-090.test.js",
+   49,
+   "assert.ok(!/execFileSync\\s*\\([^)]*xml/i.test(mv), 'MV: нет sync-XHR-фолбэка');"
+  ],
+  [
+   "tests/async-hooks-090.test.js",
+   183,
+   "assert.ok(!/execFileSync\\s*\\(/.test(auto), 'NW: старт моста без execFileSync');"
+  ],
+  [
+   "tests/async-hooks-090.test.js",
+   321,
+   "if (name === 'child_process') return { execFileSync: function () { return ''; } };"
+  ],
+  [
+   "tests/async-hooks-090.test.js",
+   327,
+   "vm.createContext(sandbox);"
+  ],
+  [
+   "tests/async-hooks-090.test.js",
+   328,
+   "vm.runInContext(mv, sandbox, { filename: 'ot_hook.js' });"
+  ],
+  [
+   "tests/async-hooks-090.test.js",
+   428,
+   "if (name === 'child_process') return { spawn: function () {}, execFileSync: function () { return ''; } };"
+  ],
+  [
+   "tests/async-hooks-090.test.js",
+   433,
+   "vm.createContext(sb);"
+  ],
+  [
+   "tests/async-hooks-090.test.js",
+   434,
+   "vm.runInContext(nw, sb, { filename: 'ot_hook.js' });"
+  ],
+  [
+   "tests/audit-fixes-087.test.js",
+   57,
+   "const { EvalMvQueue } = require('../server/evalmv');"
+  ],
+  [
+   "tests/audit-fixes2-087.test.js",
+   182,
+   "const mEn = /\"Загрузка…\":\"([^\"]+)\"/.exec(i18n.slice(i18n.indexOf('var EXTRA = ')));"
+  ],
+  [
+   "tests/audit-fixes2-087.test.js",
+   184,
+   "const mNet = /\"нет\":\"([^\"]+)\"/.exec(i18n.slice(i18n.indexOf('var EXTRA = ')));"
+  ],
+  [
+   "tests/cheatmv.test.js",
+   49,
+   "const fn = new Function('$gameVariables,$gamePlayer,$gameParty,$gameMap,$gameTemp', code);"
+  ],
+  [
+   "tests/cheatmv.test.js",
+   53,
+   "const snapFn = new Function('$gameVariables,$gamePlayer,$gameParty,$gameMap,$gameTemp', snapshotCode());"
+  ],
+  [
+   "tests/cheatmv.test.js",
+   452,
+   "vm.createContext(ctx);"
+  ],
+  [
+   "tests/cheatmv.test.js",
+   453,
+   "vm.runInContext('var window = globalThis;', ctx);"
+  ],
+  [
+   "tests/cheatmv.test.js",
+   458,
+   "function evalCtx(ctx, code) {"
+  ],
+  [
+   "tests/cheatmv.test.js",
+   460,
+   "return vm.runInContext("
+  ],
+  [
+   "tests/cheatmv.test.js",
+   461,
+   "'(function () { var fn = new Function(\"$gameVariables,$gamePlayer,$gameParty,$gameMap,$gameTemp\", __otCode);' +"
+  ],
+  [
+   "tests/cheatmv.test.js",
+   473,
+   "return plain(evalCtx(ctx, actCode(name, args)));"
+  ],
+  [
+   "tests/cheatmv.test.js",
+   477,
+   "return JSON.parse(JSON.stringify(evalCtx(ctx, snapshotCode())));"
+  ],
+  [
+   "tests/cheatmv.test.js",
+   485,
+   "const raw = evalCtx(ctx, snapshotCode());"
+  ],
+  [
+   "tests/cheatmv.test.js",
+   575,
+   "vm.runInContext('Utils.RPGMAKER_NAME = \"MZ\";', ctx);"
+  ],
+  [
+   "tests/cheatmv.test.js",
+   577,
+   "vm.runInContext('Utils.RPGMAKER_NAME = \"MV\";', ctx);"
+  ],
+  [
+   "tests/cheatrgss.test.js",
+   66,
+   "while ((m = re.exec(s)) !== null) {"
+  ],
+  [
+   "tests/cheatrgss.test.js",
+   400,
+   "'TOPLEVEL_BINDING',               // eval в top-level игре"
+  ],
+  [
+   "tests/cheatrgss.test.js",
+   411,
+   "assert.ok(rb.includes(mk), 'ot_hook.rb: нет маркера eval-потока ' + mk);"
+  ],
+  [
+   "tests/cheatrgss.test.js",
+   420,
+   "for (const mk of ['OT_CHEAT_FILE', 'OpenTranslatorCheats.start', 'CHEAT_FILE', 'eval(cmd)',"
+  ],
+  [
+   "tests/cheatrgss.test.js",
+   426,
+   "assert.ok(/eval\\(cmd\\)/.test(rb), 'ot_hook.rb: Cheats по-прежнему через eval(cmd)');"
+  ],
+  [
+   "tests/cheatrgss.test.js",
+   427,
+   "assert.ok(/eval\\(code\\.to_s, bnd\\)/.test(rb), 'ot_hook.rb: очередь исполняет код через eval(code, binding)');"
+  ],
+  [
+   "tests/cheatrgss.test.js",
+   433,
+   "assert.ok(iCheat > 0 && iEval > iCheat, 'ot_hook.rb: eval-поток стартует после OpenTranslatorCheats.start');"
+  ],
+  [
+   "tests/cheatrgss.test.js",
+   434,
+   "assert.ok(iBridge > iEval, 'ot_hook.rb: запуск eval-потока встроен рядом с CHEAT_FILE, до ensure_bridge');"
+  ],
+  [
+   "tests/cheatrgss.test.js",
+   441,
+   "const START_M = '# --- eval-мост (ot_eval_thread): начало ---';"
+  ],
+  [
+   "tests/cheatrgss.test.js",
+   442,
+   "const END_M = '# --- eval-мост (ot_eval_thread): конец ---';"
+  ],
+  [
+   "tests/cheatrgss.test.js",
+   445,
+   "assert.ok(a > 0 && b > a, 'ot_hook.rb: маркеры блока eval-моста на месте');"
+  ],
+  [
+   "tests/cheatrgss.test.js",
+   447,
+   "assert.ok(block.length > 2000, 'ot_hook.rb: блок eval-моста не пустой (' + block.length + ')');"
+  ],
+  [
+   "tests/cheatrgss.test.js",
+   448,
+   "assertRubyBalanced('ot_hook.rb: блок eval-моста', block);"
+  ],
+  [
+   "tests/cheats.test.js",
+   112,
+   "assert.ok(/\\(0,\\s*eval\\)\\(/.test(mvHook), 'MV-хук исполняет команды через eval');"
+  ],
+  [
+   "tests/cheats.test.js",
+   128,
+   "assert.ok(/eval\\(cmd\\)/.test(rgssHook), 'RGSS-хук исполняет команды через eval');"
+  ],
+  [
+   "tests/cheats.test.js",
+   166,
+   "if (name === 'child_process') return { execFileSync: () => '' };"
+  ],
+  [
+   "tests/cheats.test.js",
+   171,
+   "vm.createContext(sandbox);"
+  ],
+  [
+   "tests/cheats.test.js",
+   172,
+   "vm.runInContext(mvHook, sandbox, { filename: 'ot_hook.js' });"
+  ],
+  [
+   "tests/check-release.test.js",
+   13,
+   "const { spawnSync } = require('child_process');"
+  ],
+  [
+   "tests/check-release.test.js",
+   35,
+   "const r = spawnSync(process.execPath, [TOOL, pkgRoot, '--ver=0.86'].concat(extra || []), { encoding: 'utf8' });"
+  ],
+  [
+   "tests/check-release.test.js",
+   77,
+   "r = spawnSync(process.execPath, [TOOL, pkgRoot, '--ver=0.87'], { encoding: 'utf8' });"
+  ],
+  [
+   "tests/compat-092.test.js",
+   17,
+   "const { spawnSync } = require('child_process');"
+  ],
+  [
+   "tests/compat-092.test.js",
+   513,
+   "const r1 = spawnSync(process.execPath, [CLI, '--exe=' + fx.mv.exe, '--json=' + cliOut], { encoding: 'utf8' });"
+  ],
+  [
+   "tests/compat-092.test.js",
+   535,
+   "const r2 = spawnSync(process.execPath, [CLI, '--library=' + libFile, '--json=-'], { encoding: 'utf8' });"
+  ],
+  [
+   "tests/compat-092.test.js",
+   554,
+   "const r3 = spawnSync(process.execPath, [CLI, '--dirs=' + scanRoot, '--json=' + scanJson], { encoding: 'utf8' });"
+  ],
+  [
+   "tests/compat-092.test.js",
+   573,
+   "const rHelp = spawnSync(process.execPath, [CLI, '--help'], { encoding: 'utf8' });"
+  ],
+  [
+   "tests/fixes-088.test.js",
+   117,
+   "const run = code => vm.runInNewContext('(function(){' + code + '})()', { $gameSelfSwitches, window: {} });"
+  ],
+  [
+   "tests/fixes-091.test.js",
+   167,
+   "if (name === 'child_process') return { execFileSync: function () { return ''; } };"
+  ],
+  [
+   "tests/fixes-091.test.js",
+   172,
+   "vm.createContext(sandbox);"
+  ],
+  [
+   "tests/fixes-091.test.js",
+   173,
+   "vm.runInContext(HOOK_SRC, sandbox, { filename: 'ot_hook.js' });"
+  ],
+  [
+   "tests/font-settings.test.js",
+   273,
+   "if (name === 'child_process') return { execFileSync: function () { return ''; } };"
+  ],
+  [
+   "tests/font-settings.test.js",
+   278,
+   "vm.createContext(sb);"
+  ],
+  [
+   "tests/font-settings.test.js",
+   279,
+   "vm.runInContext(hookSrc2, sb, { filename: 'ot_hook.js' });"
+  ],
+  [
+   "tests/font-settings.test.js",
+   359,
+   "if (name === 'child_process') return { execFileSync: function () { return ''; } };"
+  ],
+  [
+   "tests/font-settings.test.js",
+   364,
+   "vm.createContext(sb);"
+  ],
+  [
+   "tests/font-settings.test.js",
+   365,
+   "vm.runInContext(hookSrc3, sb, { filename: 'ot_hook.js' });"
+  ],
+  [
+   "tests/gameinspector-087.test.js",
+   450,
+   "const calls = { inspect: [], eval: [], apply: 0 };"
+  ],
+  [
+   "tests/gameinspector-087.test.js",
+   476,
+   "async function evalCode(exe, code, ms) {"
+  ],
+  [
+   "tests/gameinspector-087.test.js",
+   477,
+   "calls.eval.push([exe, code, ms]);"
+  ],
+  [
+   "tests/gameinspector-087.test.js",
+   620,
+   "evalCode: evalCode,"
+  ],
+  [
+   "tests/gameinspector-087.test.js",
+   879,
+   "ok(calls.eval.some(c => c[1] === 'MV_ACTOR_1'), 'evalCode(actor) вызван');"
+  ],
+  [
+   "tests/i18n-cmd-089.test.js",
+   18,
+   "vm.createContext(sb);"
+  ],
+  [
+   "tests/i18n-cmd-089.test.js",
+   19,
+   "vm.runInContext(i18nSrc, sb);"
+  ],
+  [
+   "tests/i18n-cmd-089.test.js",
+   26,
+   "const m = /var CMD_TABLE = (\\[.*?\\]);\\r?\\n/.exec(i18nSrc);"
+  ],
+  [
+   "tests/inspect-mv-087.test.js",
+   208,
+   "vm.createContext(ctx);"
+  ],
+  [
+   "tests/inspect-mv-087.test.js",
+   209,
+   "vm.runInContext('var window = globalThis;', ctx);"
+  ],
+  [
+   "tests/inspect-mv-087.test.js",
+   214,
+   "function evalCtx(ctx, code) {"
+  ],
+  [
+   "tests/inspect-mv-087.test.js",
+   216,
+   "return vm.runInContext("
+  ],
+  [
+   "tests/inspect-mv-087.test.js",
+   217,
+   "'(function () { var fn = new Function(\"$gameVariables,$gamePlayer,$gameParty,$gameMap,$gameTemp\", __otCode);' +"
+  ],
+  [
+   "tests/inspect-mv-087.test.js",
+   229,
+   "return plain(evalCtx(ctx, inspectCode(kind, args)));"
+  ],
+  [
+   "tests/inspect-mv-087.test.js",
+   233,
+   "return plain(evalCtx(ctx, actCode(name, args)));"
+  ],
+  [
+   "tests/inspect-mv-087.test.js",
+   251,
+   "const fn = new Function('$gameVariables,$gamePlayer,$gameParty,$gameMap,$gameTemp', code);"
+  ],
+  [
+   "tests/inspect-mv-087.test.js",
+   265,
+   "const fn = new Function('$gameVariables,$gamePlayer,$gameParty,$gameMap,$gameTemp', code);"
+  ],
+  [
+   "tests/inspect-mv-087.test.js",
+   266,
+   "assert.strictEqual(typeof fn, 'function', 'inspectCode(' + kind + ') компилируется как тело new Function');"
+  ],
+  [
+   "tests/inspect-rgss-087.test.js",
+   59,
+   "while ((m = re.exec(s)) !== null) {"
+  ],
+  [
+   "tests/inspector-graph-why-090.test.js",
+   246,
+   "async function evalCode(exe, code, ms) {"
+  ],
+  [
+   "tests/inspector-graph-why-090.test.js",
+   316,
+   "evalCode: evalCode,"
+  ],
+  [
+   "tests/inspector-matrix-087.test.js",
+   600,
+   "const m = /\\nvar A = (\\{.*?\\});\\n/.exec(String(code || ''));"
+  ],
+  [
+   "tests/inspector-matrix-087.test.js",
+   1499,
+   "const evC = (cond) => condLib.evalCondition(cond, live);"
+  ],
+  [
+   "tests/inspector-mcenter2-090.test.js",
+   199,
+   "eval: async (code) => {"
+  ],
+  [
+   "tests/inspector-mcenter2-090.test.js",
+   462,
+   "eval: async () => ({ ok: false, error: 'нет' })"
+  ],
+  [
+   "tests/inspector-mcenter2-090.test.js",
+   575,
+   "eval: async (code) => {"
+  ],
+  [
+   "tests/inspector-mcenter2-090.test.js",
+   675,
+   "eval: async (code) => {"
+  ],
+  [
+   "tests/inspector-mcenter2-090.test.js",
+   707,
+   "eval: async (code) => {"
+  ],
+  [
+   "tests/inspector-security-087.test.js",
+   498,
+   "const m = /\\nvar A = (\\{.*?\\});\\n/.exec(String(code || ''));"
+  ],
+  [
+   "tests/inspector-security-087.test.js",
+   1115,
+   "const ev = await post('/api/mv/eval', { confirm: true,  gameExe: tokenExe, code: 'return 1' });"
+  ],
+  [
+   "tests/inspector-security-087.test.js",
+   1116,
+   "eq(ev.code, 200, 'mv/eval 200');"
+  ],
+  [
+   "tests/inspector-security-087.test.js",
+   1117,
+   "ok(ev.json && ev.json.id, 'mv/eval вернул id');"
+  ],
+  [
+   "tests/inspector-ui-087.test.js",
+   73,
+   "assert.ok(!/\\beval\\s*\\(/.test(js), 'inspector.js: нет eval(');"
+  ],
+  [
+   "tests/inspector-ui-087.test.js",
+   74,
+   "assert.ok(!/new\\s+Function\\b/.test(js), 'inspector.js: нет new Function');"
+  ],
+  [
+   "tests/mapper-devices.test.js",
+   393,
+   "const calls = [];  // вызовы моста из bridgePost (child_process.execFileSync)"
+  ],
+  [
+   "tests/mapper-devices.test.js",
+   437,
+   "if (name === 'child_process') {"
+  ],
+  [
+   "tests/mapper-devices.test.js",
+   439,
+   "execFileSync: (exe, args) => {"
+  ],
+  [
+   "tests/mapper-devices.test.js",
+   454,
+   "vm.createContext(sandbox);"
+  ],
+  [
+   "tests/mapper-devices.test.js",
+   455,
+   "vm.runInContext(mvHook, sandbox, { filename: 'ot_hook.js' });"
+  ],
+  [
+   "tests/misc-086.test.js",
+   114,
+   "const imp = ps.importDoc({ presets: [{ name: 'Чужой', engine: 'mv', commands: ['eval(\"x\")'], enabled: 1, fav: 1, source: 'user' }] });"
+  ],
+  [
+   "tests/mv-eval.test.js",
+   20,
+   "const evalMvLib = require('../server/evalmv');"
+  ],
+  [
+   "tests/mv-eval.test.js",
+   21,
+   "const { EvalMvQueue, MV_PRESETS, findPreset } = evalMvLib;"
+  ],
+  [
+   "tests/mv-eval.test.js",
+   103,
+   "if (name === 'child_process') {"
+  ],
+  [
+   "tests/mv-eval.test.js",
+   104,
+   "return { execFileSync: (cmd, args) => {"
+  ],
+  [
+   "tests/mv-eval.test.js",
+   127,
+   "vm.createContext(sandbox);"
+  ],
+  [
+   "tests/mv-eval.test.js",
+   143,
+   "assert.doesNotThrow(() => new Function(p.code), 'синтаксис code: ' + p.id);"
+  ],
+  [
+   "tests/mv-eval.test.js",
+   146,
+   "assert.doesNotThrow(() => new Function(p.toggle.off), 'синтаксис toggle.off: ' + p.id);"
+  ],
+  [
+   "tests/mv-eval.test.js",
+   166,
+   "const ev = await req(port, 'POST', '/api/mv/eval', { confirm: true,  gameExe: exeWin, code });"
+  ],
+  [
+   "tests/mv-eval.test.js",
+   201,
+   "const evErr = await req(port, 'POST', '/api/mv/eval', { confirm: true,  gameExe: exeWin, code: 'throw new Error(\"boom\")' });"
+  ],
+  [
+   "tests/mv-eval.test.js",
+   212,
+   "const maxLen = evalMvLib.DEFAULTS.maxResultLen;"
+  ],
+  [
+   "tests/mv-eval.test.js",
+   213,
+   "const evBig = await req(port, 'POST', '/api/mv/eval', { confirm: true,  gameExe: exeWin, code: '\"длинный\"' });"
+  ],
+  [
+   "tests/mv-eval.test.js",
+   222,
+   "assert.strictEqual((await req(port, 'POST', '/api/mv/eval', { confirm: true,  code: '1' })).code, 400, 'нужен gameExe');"
+  ],
+  [
+   "tests/mv-eval.test.js",
+   223,
+   "assert.strictEqual((await req(port, 'POST', '/api/mv/eval', { confirm: true,  gameExe: exeWin })).code, 400, 'нужен code');"
+  ],
+  [
+   "tests/mv-eval.test.js",
+   224,
+   "assert.strictEqual((await req(port, 'POST', '/api/mv/eval', { confirm: true,  gameExe: exeWin, code: '   ' })).code, 400, 'пустой code');"
+  ],
+  [
+   "tests/mv-eval.test.js",
+   225,
+   "assert.strictEqual((await req(port, 'POST', '/api/mv/eval', { confirm: true,  gameExe: exeWin, code: 'x'.repeat(evalMvLib.DEFAULTS.maxCodeLen + 1) })).code, 400"
+  ],
+  [
+   "tests/mv-eval.test.js",
+   299,
+   "vm.runInContext(sb.src, sb.sandbox, { filename: 'ot_hook.js' });"
+  ],
+  [
+   "tests/mv-eval.test.js",
+   371,
+   "vm.runInContext(sb2.src, sb2.sandbox, { filename: 'ot_hook.js' });"
+  ],
+  [
+   "tests/mv-eval.test.js",
+   390,
+   "console.log('mv-eval.test.js: ok');"
+  ],
+  [
+   "tests/mv-message-refresh.test.js",
+   185,
+   "const m = /^[$.|^!><{}\\\\]|^[A-Z]+/i.exec(ts.text.slice(ts.index));"
+  ],
+  [
+   "tests/mv-message-refresh.test.js",
+   259,
+   "const m = /^[$.|^!><{}\\\\]|^[A-Z]+/i.exec(ts.text.slice(ts.index));"
+  ],
+  [
+   "tests/mv-message-refresh.test.js",
+   364,
+   "if (name === 'child_process') return { execFileSync: function () { return ''; } };"
+  ],
+  [
+   "tests/mv-message-refresh.test.js",
+   369,
+   "vm.createContext(sandbox);"
+  ],
+  [
+   "tests/mv-message-refresh.test.js",
+   370,
+   "vm.runInContext(HOOK_SRC, sandbox, { filename: 'ot_hook.js' });"
+  ],
+  [
+   "tests/nw-hook.test.js",
+   110,
+   "if (name === 'child_process') return { execFileSync: function () { return ''; } };"
+  ],
+  [
+   "tests/nw-hook.test.js",
+   115,
+   "vm.createContext(sb);"
+  ],
+  [
+   "tests/nw-hook.test.js",
+   116,
+   "vm.runInContext(nwHook, sb, { filename: 'ot_hook.js' });"
+  ],
+  [
+   "tests/parallax.test.js",
+   308,
+   "if (name === 'child_process') return { execFileSync: () => '' };"
+  ],
+  [
+   "tests/parallax.test.js",
+   313,
+   "vm.createContext(sandbox);"
+  ],
+  [
+   "tests/parallax.test.js",
+   314,
+   "vm.runInContext(hookSrc, sandbox, { filename: 'ot_hook.js' });"
+  ],
+  [
+   "tests/parallax.test.js",
+   347,
+   "const m = /translate3d\\((-?[\\d.]+)px,\\s*(-?[\\d.]+)px/.exec(String(imgEl.style.transform));"
+  ],
+  [
+   "tests/parallax.test.js",
+   366,
+   "if (name === 'child_process') return { execFileSync: () => '' };"
+  ],
+  [
+   "tests/parallax.test.js",
+   371,
+   "vm.createContext(sandbox2);"
+  ],
+  [
+   "tests/parallax.test.js",
+   372,
+   "vm.runInContext(hookSrc, sandbox2, { filename: 'ot_hook.js' });"
+  ],
+  [
+   "tests/perf-087.test.js",
+   13,
+   "const evalMv = require('../server/evalmv');"
+  ],
+  [
+   "tests/perf-087.test.js",
+   14,
+   "const { EvalMvQueue } = evalMv;"
+  ],
+  [
+   "tests/perf-087.test.js",
+   19,
+   "assert.ok(evalMv.DEFAULTS.maxResultLen >= 1000000,"
+  ],
+  [
+   "tests/perf-087.test.js",
+   20,
+   "'maxResultLen >= 1 МБ (снимок большой игры: 4000 перем. ≈ 275 КБ, 20000 ≈ 0,75 МБ), сейчас ' + evalMv.DEFAULTS.maxResultLen);"
+  ],
+  [
+   "tests/perf-087.test.js",
+   31,
+   "assert.ok(jsonLen > 400000 && jsonLen < evalMv.DEFAULTS.maxResultLen, 'размер снимка между старым и новым лимитом: ' + jsonLen);"
+  ],
+  [
+   "tests/perf-087.test.js",
+   40,
+   "q.setResult({ id: e2.id, ok: true, result: 'b'.repeat(evalMv.DEFAULTS.maxResultLen + 5), gameExe: exe });"
+  ],
+  [
+   "tests/perf-087.test.js",
+   44,
+   "assert.strictEqual(r2.result.length, evalMv.DEFAULTS.maxResultLen + 1);"
+  ],
+  [
+   "tests/perf-hooks-087.test.js",
+   31,
+   "const m = re.exec(src);"
+  ],
+  [
+   "tests/perf-hooks-087.test.js",
+   40,
+   "const m = re.exec(src);"
+  ],
+  [
+   "tests/perf-hooks-087.test.js",
+   46,
+   "assert.doesNotThrow(() => new vm.Script(mv, { filename: 'hooks/mv/ot_hook.js' }), 'MV-хук: JS-синтаксис');"
+  ],
+  [
+   "tests/perf-hooks-087.test.js",
+   47,
+   "assert.doesNotThrow(() => new vm.Script(nw, { filename: 'hooks/nw/ot_hook.js' }), 'NW-хук: JS-синтаксис');"
+  ],
+  [
+   "tests/perf-hooks-087.test.js",
+   55,
+   "assert.ok(/timeout:\\s*3000/.test(bp), 'MV bridgePost: execFileSync timeout 3000');"
+  ],
+  [
+   "tests/perf-hooks-087.test.js",
+   166,
+   "'RGSS eval-мост: open_timeout 2 сохранён');"
+  ],
+  [
+   "tests/perf-hooks-087.test.js",
+   236,
+   "assert.ok(!/execFileSync\\s*\\(/.test(auto), 'NW автозапуск: без execFileSync (не блокирует страницу)');"
+  ],
+  [
+   "tests/qa3-089.test.js",
+   81,
+   "vm.createContext(sb);"
+  ],
+  [
+   "tests/qa3-089.test.js",
+   82,
+   "vm.runInContext(i18n, sb);"
+  ],
+  [
+   "tests/release-085.test.js",
+   21,
+   "const { EvalMvQueue } = require('../server/evalmv');"
+  ],
+  [
+   "tests/release-085.test.js",
+   68,
+   "assert.strictEqual(require('../server/evalmv').DEFAULTS.ttlMs, 60000, 'ttl по умолчанию');"
+  ],
+  [
+   "tests/renpy-vars.test.js",
+   244,
+   "assert.ok(hook.includes('eval(raw, ns)') && hook.includes('renpy.store'), 'eval значения и store');"
+  ],
+  [
+   "tests/restore-086.test.js",
+   19,
+   "const { EvalMvQueue } = require('../server/evalmv');"
+  ],
+  [
+   "tests/restore-086.test.js",
+   130,
+   "if ((m = /\"id\":(\\d+),\"v\":(true|false|\\d+|\"(?:[^\"\\\\]|\\\\.)*\")/.exec(c.code)) && /gv\\.setValue/.test(c.code)) {"
+  ],
+  [
+   "tests/restore-086.test.js",
+   141,
+   "} else if ((m = /\"id\":(\\d+),\"v\":(true|false)/.exec(c.code)) && /gs\\.setValue/.test(c.code)) {"
+  ],
+  [
+   "tests/restore-086.test.js",
+   149,
+   "} else if ((m = /\"v\":(\\d+)/.exec(c.code)) && /_gold\\s*=/.test(c.code)) {"
+  ],
+  [
+   "tests/restore-086.test.js",
+   152,
+   "} else if ((m = /\"kind\":\"(item|weapon|armor)\",\"id\":(\\d+),\"n\":(\\d+)/.exec(c.code))) {"
+  ],
+  [
+   "tests/rgss2-scripts-091.test.js",
+   48,
+   "['eval(\"def #{m}_se= (*args); @#{m}_se = set_sound_effect (*args); end\")',"
+  ],
+  [
+   "tests/rgss2-scripts-091.test.js",
+   49,
+   "'eval(\"def #{m}_se=(*args); @#{m}_se = set_sound_effect(*args); end\")'],"
+  ],
+  [
+   "tests/run-all.js",
+   7,
+   "const { spawnSync } = require('child_process');"
+  ],
+  [
+   "tests/run-all.js",
+   23,
+   "const r = spawnSync(process.execPath, [path.join(dir, f)], { encoding: 'utf8', timeout: 60000, env: env });"
+  ],
+  [
+   "tests/server-090.test.js",
+   103,
+   "const m = /JSON\\.parse\\((\"(?:[^\"\\\\]|\\\\.)*\")\\)/.exec(c.code);"
+  ],
+  [
+   "tests/server-090.test.js",
+   106,
+   "const am = /var A = (\\{[\\s\\S]*?\\});/.exec(c.code);"
+  ],
+  [
+   "tests/server-090.test.js",
+   114,
+   "const am = /var A = (\\{[\\s\\S]*?\\});/.exec(c.code);"
+  ],
+  [
+   "tests/server-090.test.js",
+   148,
+   "r = await req('POST', '/api/mv/eval', { gameExe: g1.exe, code: '1+1' });"
+  ],
+  [
+   "tests/server-090.test.js",
+   149,
+   "assert.strictEqual(r.code, 400, 'mv/eval без confirm -> 400');"
+  ],
+  [
+   "tests/ue.test.js",
+   10,
+   "const { spawnSync } = require('child_process');"
+  ],
+  [
+   "tests/ue.test.js",
+   466,
+   "const r = spawnSync(process.execPath, [path.join(OT, 'server', 'ue.js'), 'list', p], { encoding: 'utf8' });"
+  ],
+  [
+   "tests/ue.test.js",
+   470,
+   "const r2 = spawnSync(process.execPath, [path.join(OT, 'server', 'ue.js'), 'get', p, 'Game/a.txt'], { encoding: 'utf8' });"
+  ],
+  [
+   "tests/ui-app-090.test.js",
+   42,
+   "return vm.runInNewContext(code, Object.assign({}, ctx || {}));"
+  ],
+  [
+   "tests/ui-app-090.test.js",
+   259,
+   "'/api/mv/eval', '/api/renpy/vars/set', '/api/collections/apply', '/api/glossary/import', '/api/trs/import',"
+  ],
+  [
+   "tests/varjson-090.test.js",
+   337,
+   "vm.createContext(ctx);"
+  ],
+  [
+   "tests/varjson-090.test.js",
+   338,
+   "vm.runInContext('var window = globalThis;', ctx);"
+  ],
+  [
+   "tests/varjson-090.test.js",
+   341,
+   "function evalCtx(ctx, code) {"
+  ],
+  [
+   "tests/varjson-090.test.js",
+   343,
+   "return vm.runInContext("
+  ],
+  [
+   "tests/varjson-090.test.js",
+   344,
+   "'(function () { var fn = new Function(\"$gameVariables,$gamePlayer,$gameParty,$gameMap,$gameTemp\", __otCode);' +"
+  ],
+  [
+   "tests/varjson-090.test.js",
+   354,
+   "return plain(evalCtx(ctx, actCode(name, args)));"
+  ],
+  [
+   "tests/varjson-090.test.js",
+   363,
+   "assert.strictEqual(typeof new Function('$gameVariables,$gamePlayer,$gameParty,$gameMap,$gameTemp', code), 'function', 'код компилируется');"
+  ],
+  [
+   "tests/varjson-090.test.js",
+   448,
+   "const snap = plain(evalCtx(ctx, snapshotCode()));"
+  ],
+  [
+   "tools/build-il2cpp-hook.js",
+   18,
+   "const { spawnSync } = require('child_process');"
+  ],
+  [
+   "tools/build-il2cpp-hook.js",
+   28,
+   "const ver = spawnSync('dotnet', ['--version'], { encoding: 'utf8' });"
+  ],
+  [
+   "tools/build-il2cpp-hook.js",
+   34,
+   "const build = spawnSync('dotnet', ['build', 'OtHook.csproj', '-c', 'Release', '--nologo', '-v', 'minimal'], {"
+  ],
+  [
+   "tools/build-rgss-launcher.js",
+   14,
+   "const { spawnSync } = require('child_process');"
+  ],
+  [
+   "tools/build-rgss-launcher.js",
+   80,
+   "const r = spawnSync(csc, ['/nologo', '/optimize+', '/target:winexe', '/out:' + EXE, CS], { encoding: 'utf8' });"
+  ],
+  [
+   "tools/build-unity-hook.js",
+   15,
+   "const { spawnSync } = require('child_process');"
+  ],
+  [
+   "tools/build-unity-hook.js",
+   46,
+   "const r = spawnSync(CSC, args, { encoding: 'utf8' });"
+  ],
+  [
+   "tools/build-unity-legacy-loader.js",
+   18,
+   "const { spawnSync } = require('child_process');"
+  ],
+  [
+   "tools/build-unity-legacy-loader.js",
+   49,
+   "const r = spawnSync(CSC, args, { encoding: 'utf8' });"
+  ],
+  [
+   "tools/build-unity-patcher.js",
+   14,
+   "const { spawnSync } = require('child_process');"
+  ],
+  [
+   "tools/build-unity-patcher.js",
+   42,
+   "const r = spawnSync(CSC, args, { encoding: 'utf8' });"
+  ],
+  [
+   "tools/compat-check.js",
+   69,
+   "const m = /^--([a-z-]+)=(.*)$/i.exec(a);"
+  ],
+  [
+   "tools/launch-hidden.js",
+   5,
+   "const cp = require('child_process');"
+  ],
+  [
+   "tools/launch-hidden.js",
+   10,
+   "const child = cp.spawn(process.execPath, [idx, '--launch=' + gameExe], {"
+  ],
+  [
+   "tools/translate-all.js",
+   11,
+   "const cp = require('child_process');"
+  ],
+  [
+   "tools/translate-all.js",
+   22,
+   "const m = /^--([a-z0-9-]+)(?:=(.*))?$/i.exec(a);"
+  ],
+  [
+   "tools/translate-all.js",
+   105,
+   "srv = cp.spawn(process.execPath, ['server/index.js', '--no-browser', `--port=${PORT}`], { cwd: ROOT, stdio: 'ignore' });"
+  ],
+  [
+   "tools/verify-artifacts.js",
+   42,
+   "const cp = require('child_process');"
+  ],
+  [
+   "tools/verify-artifacts.js",
+   50,
+   "const m = /^--([a-z0-9-]+)(?:=(.*))?$/i.exec(a);"
+  ],
+  [
+   "tools/verify-artifacts.js",
+   111,
+   "try { cp.execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', timeout: 10000 }); } catch (e) { /* уже мёртв */ }"
+  ],
+  [
+   "tools/verify-artifacts.js",
+   612,
+   "_srv = cp.spawn(process.execPath, ['server/index.js', '--no-browser', '--port=' + port], { cwd: OT, stdio: 'ignore' });"
+  ],
+  [
+   "server/gameinspector/conditions.js",
+   284,
+   "function evalSelfSwitch(c, live) {"
+  ],
+  [
+   "server/gameinspector/conditions.js",
+   297,
+   "function evalCount(kind, c, live) {"
+  ],
+  [
+   "server/gameinspector/conditions.js",
+   314,
+   "function evalCondition(cond, live) {"
+  ],
+  [
+   "server/gameinspector/conditions.js",
+   318,
+   "if (c.type === 'self_switch') return evalSelfSwitch(c, live);"
+  ],
+  [
+   "server/gameinspector/conditions.js",
+   338,
+   "case 'item': return evalCount('items', c, live);"
+  ],
+  [
+   "server/gameinspector/conditions.js",
+   339,
+   "case 'weapon': return evalCount('weapons', c, live);"
+  ],
+  [
+   "server/gameinspector/conditions.js",
+   340,
+   "case 'armor': return evalCount('armors', c, live);"
+  ],
+  [
+   "server/gameinspector/conditions.js",
+   391,
+   "const r = evalCondition(c, live);"
+  ],
+  [
+   "server/gameinspector/conditions.js",
+   541,
+   "const add = (fields, evalFn) => {"
+  ],
+  [
+   "server/gameinspector/conditions.js",
+   546,
+   "if (typeof evalFn === 'function') {"
+  ],
+  [
+   "server/gameinspector/conditions.js",
+   547,
+   "const r = evalFn(c);"
+  ],
+  [
+   "server/gameinspector/conditions.js",
+   551,
+   "const r = evalCondition(c, live);"
+  ],
+  [
+   "server/gameinspector/conditions.js",
+   642,
+   "const r = evalCondition(c, o.live || null);"
+  ],
+  [
+   "server/gameinspector/conditions.js",
+   872,
+   "evalCondition, refreshCondition, compare,"
+  ],
+  [
+   "server/gameinspector/index.js",
+   338,
+   "eval: async (code, ms) => {"
+  ],
+  [
+   "server/gameinspector/index.js",
+   340,
+   "if (typeof D.evalCode !== 'function') return { ok: false, error: 'evalCode не настроен', status: 'unsupported' };"
+  ],
+  [
+   "server/gameinspector/index.js",
+   342,
+   "const r = await D.evalCode(exe, code, ms || 8000);"
+  ],
+  [
+   "server/gameinspector/mvdata.js",
+   153,
+   "const m = MAP_FILE_RE.exec(f);"
+  ],
+  [
+   "server/gameinspector/preview.js",
+   332,
+   "else if (c) met = conditionsLib.evalCondition(c, live).met;"
+  ],
+  [
+   "server/gameinspector/adapters/mv.js",
+   220,
+   "try { r = await ctx.eval(code, 8000); } catch (e) { r = { ok: false, error: str(e && e.message || e) }; }"
+  ],
+  [
+   "server/gameinspector/adapters/mv.js",
+   1012,
+   "const ev = conditionsLib.evalCondition(c, live);"
+  ],
+  [
+   "server/gameinspector/adapters/mv.js",
+   1363,
+   "const ev = conditionsLib.evalCondition(c, live);"
+  ],
+  [
+   "server/gameinspector/adapters/nwjs.js",
+   23,
+   "'Нет живого снимка, eval-моста и переменных — инспектор и действия недоступны.'"
+  ],
+  [
+   "server/gameinspector/adapters/rgss.js",
+   71,
+   "try { r = await ctx.eval(code, 8000); } catch (e) { r = { ok: false, error: str(e && e.message || e) }; }"
+  ],
+  [
+   "server/gameinspector/adapters/rgss.js",
+   1444,
+   "const ev = conditionsLib.evalCondition(c, live);"
+  ],
+  [
+   "hooks/mv/ot_hook.js",
+   256,
+   "try { cpM = require('child_process'); } catch (eCp) { return; }"
+  ],
+  [
+   "hooks/mv/ot_hook.js",
+   259,
+   "var out = cpM.execFileSync(nodeBin, ['-e', OT_PING_SRC, BRIDGE + '/api/hook/ping'],"
+  ],
+  [
+   "hooks/mv/ot_hook.js",
+   269,
+   "var mPort = /:(\\d+)/.exec(BRIDGE);"
+  ],
+  [
+   "hooks/mv/ot_hook.js",
+   272,
+   "var ch = cpM.spawn(nodeBin, [idxJs, '--port=' + portStr, '--no-browser'],"
+  ],
+  [
+   "hooks/mv/ot_hook.js",
+   279,
+   "try { cpM.execFileSync(nodeBin, ['-e', 'setTimeout(function(){},400)'], { timeout: 2000, windowsHide: true }); } catch (eW) { break; }"
+  ],
+  [
+   "hooks/mv/ot_hook.js",
+   819,
+   "try { (0, eval)(cmds[i]); ok++; } catch (e) { bootLog('cheat cmd error: ' + cmds[i] + ' -> ' + e); }"
+  ],
+  [
+   "hooks/mv/ot_hook.js",
+   840,
+   "function evalGlobalVar(name) {"
+  ],
+  [
+   "hooks/mv/ot_hook.js",
+   841,
+   "try { return (0, eval)(name); } catch (e) { return undefined; }"
+  ],
+  [
+   "hooks/mv/ot_hook.js",
+   843,
+   "function evalJsonSafe(v) {"
+  ],
+  [
+   "hooks/mv/ot_hook.js",
+   856,
+   "for (var i = 0; i < EVAL_NAMES.length; i++) vals.push(evalGlobalVar(EVAL_NAMES[i]));"
+  ],
+  [
+   "hooks/mv/ot_hook.js",
+   858,
+   "var fn = new Function(EVAL_NAMES.join(','), String(code == null ? '' : code));"
+  ],
+  [
+   "hooks/mv/ot_hook.js",
+   860,
+   "return { ok: true, result: evalJsonSafe(res) };"
+  ],
+  [
+   "hooks/mv/ot_hook.js",
+   865,
+   "var evalGuardLogged = false;"
+  ],
+  [
+   "hooks/mv/ot_hook.js",
+   904,
+   "if (!evalGuardLogged && !window.$gameVariables && !window.$gameParty && !window.$gamePlayer) {"
+  ],
+  [
+   "hooks/mv/ot_hook.js",
+   905,
+   "evalGuardLogged = true;"
+  ],
+  [
+   "hooks/mv/ot_hook.js",
+   906,
+   "try { bootLog('eval: игровые объекты ещё не созданы (ждём Scene_Boot)'); } catch (e) { /* нет bootLog */ }"
+  ],
+  [
+   "hooks/mv/ot_hook.js",
+   992,
+   "var out = require('child_process').execFileSync("
+  ],
+  [
+   "hooks/nw/ot_hook.js",
+   83,
+   "try { cpM = require('child_process'); fsM = require('fs'); pathM = require('path'); } catch (e) { return; }"
+  ],
+  [
+   "hooks/nw/ot_hook.js",
+   132,
+   "var mm = /:(\\d+)/.exec(BRIDGE); var ps = mm ? mm[1] : '37883';"
+  ],
+  [
+   "hooks/nw/ot_hook.js",
+   133,
+   "var ch = cpM.spawn(nodeBin, [idx, '--port=' + ps, '--no-browser'], { cwd: cfg.otDir, detached: true, stdio: 'ignore', windowsHide: true });"
+  ]
+ ],
+ "endpoints": {
+  "/api/game/translate": [
+   "server/index.js",
+   "server/ue4ss.js"
+  ],
+  "/api/game/commands": [
+   "server/index.js"
+  ],
+  "/api/game/commands/result": [
+   "server/index.js"
+  ],
+  "/api/game/font": [
+   "server/index.js"
+  ],
+  "/api/hook/hello": [
+   "server/index.js"
+  ],
+  "/api/hook/ready": [
+   "server/index.js"
+  ],
+  "/api/hook/ping": [
+   "server/index.js"
+  ],
+  "/api/mapper": [
+   "server/index.js"
+  ],
+  "/api/overlay/push": [
+   "server/index.js"
+  ],
+  "/api/overlay/toggle": [
+   "server/index.js"
+  ],
+  "/api/renpy/commands": [
+   "server/index.js"
+  ],
+  "/api/renpy/commands/result": [
+   "server/index.js"
+  ],
+  "/api/renpy/vars/snapshot": [
+   "server/index.js"
+  ],
+  "/api/krkr/translate": [
+   "server/index.js"
+  ],
+  "/api/wolf/translate": [
+   "server/index.js"
+  ],
+  "/api/ue/translate": [
+   "server/index.js"
+  ],
+  "/api/overlay": [
+   "server/index.js"
+  ],
+  "/api/inspector": [
+   "server/index.js"
+  ],
+  "/api/cheat": [
+   "server/index.js"
+  ],
+  "/api/cheats": [
+   "server/index.js"
+  ],
+  "/api/fm": [
+   "server/index.js"
+  ],
+  "/api/saves": [
+   "server/index.js"
+  ],
+  "/api/maps": [
+   "server/index.js"
+  ],
+  "/api/ui/": [
+   "server/index.js"
+  ],
+  "/api/ui/hello": [
+   "server/index.js"
+  ],
+  "/api/ui/ping": [
+   "server/index.js"
+  ],
+  "/api/ui/bye": [
+   "server/index.js"
+  ],
+  "/api/server/restart": [
+   "server/index.js"
+  ],
+  "/api/config": [
+   "server/index.js"
+  ],
+  "/api/library": [
+   "server/index.js"
+  ],
+  "/api/library/locate": [
+   "server/index.js"
+  ],
+  "/api/dialog/pick-exe": [
+   "server/index.js"
+  ],
+  "/api/library/remove": [
+   "server/index.js"
+  ],
+  "/api/library/update": [
+   "server/index.js"
+  ],
+  "/api/library/cover": [
+   "server/index.js"
+  ],
+  "/api/cover/search": [
+   "server/index.js"
+  ],
+  "/api/library/cover-url": [
+   "server/index.js"
+  ],
+  "/api/cover": [
+   "server/index.js"
+  ],
+  "/api/bgm/list": [
+   "server/index.js"
+  ],
+  "/api/bgm/file": [
+   "server/index.js"
+  ],
+  "/api/bgm/upload": [
+   "server/index.js"
+  ],
+  "/api/bgm/user": [
+   "server/index.js"
+  ],
+  "/api/godot/build": [
+   "server/index.js"
+  ],
+  "/api/launch": [
+   "server/index.js",
+   "server/launch.js"
+  ],
+  "/api/batch/start": [
+   "server/index.js"
+  ],
+  "/api/batch/status": [
+   "server/index.js"
+  ],
+  "/api/batch/stop": [
+   "server/index.js"
+  ],
+  "/api/batch/clear": [
+   "server/index.js"
+  ],
+  "/api/autotr/status": [
+   "server/index.js"
+  ],
+  "/api/autotr/stop": [
+   "server/index.js"
+  ],
+  "/api/autotr/start": [
+   "server/index.js"
+  ],
+  "/api/session": [
+   "server/index.js"
+  ],
+  "/api/overlay/last": [
+   "server/index.js"
+  ],
+  "/api/overlay/clear": [
+   "server/index.js"
+  ],
+  "/api/overlay/state": [
+   "server/index.js"
+  ],
+  "/api/overlay/geometry": [
+   "server/index.js"
+  ],
+  "/api/overlay/settings": [
+   "server/index.js"
+  ],
+  "/api/overlay/topmost": [
+   "server/index.js"
+  ],
+  "/api/fs/drives": [
+   "server/index.js"
+  ],
+  "/api/fs/list": [
+   "server/index.js"
+  ],
+  "/api/ui-version": [
+   "server/index.js"
+  ],
+  "/api/trs/import": [
+   "server/index.js"
+  ],
+  "/api/trs/export": [
+   "server/index.js"
+  ],
+  "/api/trs/list": [
+   "server/index.js"
+  ],
+  "/api/trs/set": [
+   "server/index.js"
+  ],
+  "/api/trs/clear": [
+   "server/index.js"
+  ],
+  "/api/game/export-text": [
+   "server/index.js"
+  ],
+  "/api/glossary": [
+   "server/index.js"
+  ],
+  "/api/glossary/remove": [
+   "server/index.js"
+  ],
+  "/api/glossary/batch": [
+   "server/index.js"
+  ],
+  "/api/glossary/export": [
+   "server/index.js"
+  ],
+  "/api/glossary/import": [
+   "server/index.js"
+  ],
+  "/api/collections": [
+   "server/index.js"
+  ],
+  "/api/collections/import": [
+   "server/index.js"
+  ],
+  "/api/collections/export": [
+   "server/index.js"
+  ],
+  "/api/collections/apply": [
+   "server/index.js"
+  ],
+  "/api/collections/analyze": [
+   "server/index.js"
+  ],
+  "/api/collections/": [
+   "server/index.js"
+  ],
+  "/api/engines/test": [
+   "server/index.js"
+  ],
+  "/api/cheats/presets": [
+   "server/index.js"
+  ],
+  "/api/cheats/apply": [
+   "server/index.js"
+  ],
+  "/api/cheats/clear": [
+   "server/index.js"
+  ],
+  "/api/cheats/active": [
+   "server/index.js"
+  ],
+  "/api/cheat/presets": [
+   "server/index.js"
+  ],
+  "/api/cheat/presets/delete": [
+   "server/index.js"
+  ],
+  "/api/cheat/presets/copy": [
+   "server/index.js"
+  ],
+  "/api/cheat/presets/export": [
+   "server/index.js"
+  ],
+  "/api/cheat/presets/import": [
+   "server/index.js"
+  ],
+  "/api/cheat/presets/apply": [
+   "server/index.js"
+  ],
+  "/api/cheat/live": [
+   "server/index.js"
+  ],
+  "/api/cheat/state": [
+   "server/index.js"
+  ],
+  "/api/cheat/act": [
+   "server/index.js"
+  ],
+  "/api/cheat/locks": [
+   "server/index.js"
+  ],
+  "/api/cheat/locks/save": [
+   "server/index.js"
+  ],
+  "/api/cheat/history": [
+   "server/index.js"
+  ],
+  "/api/cheat/history/clear": [
+   "server/index.js"
+  ],
+  "/api/cheat/snapshot": [
+   "server/index.js"
+  ],
+  "/api/cheat/snapshot/get": [
+   "server/index.js"
+  ],
+  "/api/cheat/snapshot/delete": [
+   "server/index.js"
+  ],
+  "/api/cheat/snapshot/restore": [
+   "server/index.js"
+  ],
+  "/api/cheat/snapshot/restore/status": [
+   "server/index.js"
+  ],
+  "/api/cheat/snapshot/restore/cancel": [
+   "server/index.js"
+  ],
+  "/api/cheat/snapshot/export": [
+   "server/index.js"
+  ],
+  "/api/cheat/snapshot/import": [
+   "server/index.js"
+  ],
+  "/api/cheat/snapshot/diff": [
+   "server/index.js"
+  ],
+  "/api/inspector/": [
+   "server/index.js"
+  ],
+  "/api/inspector/caps": [
+   "server/index.js"
+  ],
+  "/api/inspector/list": [
+   "server/index.js"
+  ],
+  "/api/inspector/entity": [
+   "server/index.js"
+  ],
+  "/api/inspector/relations": [
+   "server/index.js"
+  ],
+  "/api/inspector/graph": [
+   "server/index.js"
+  ],
+  "/api/inspector/why": [
+   "server/index.js"
+  ],
+  "/api/inspector/why-map": [
+   "server/index.js"
+  ],
+  "/api/inspector/preview": [
+   "server/index.js"
+  ],
+  "/api/inspector/check": [
+   "server/index.js"
+  ],
+  "/api/inspector/activate": [
+   "server/index.js"
+  ],
+  "/api/inspector/run-event": [
+   "server/index.js"
+  ],
+  "/api/inspector/preset": [
+   "server/index.js"
+  ],
+  "/api/inspector/var-json": [
+   "server/index.js"
+  ],
+  "/api/inspector/var-json/preview": [
+   "server/index.js"
+  ],
+  "/api/inspector/var-json/apply": [
+   "server/index.js"
+  ],
+  "/api/inspector/var-json/rollback": [
+   "server/index.js"
+  ],
+  "/api/inspector/asset": [
+   "server/index.js"
+  ],
+  "/api/varloc": [
+   "server/index.js"
+  ],
+  "/api/varloc/batch": [
+   "server/index.js"
+  ],
+  "/api/varloc/translate": [
+   "server/index.js"
+  ],
+  "/api/varloc/set": [
+   "server/index.js"
+  ],
+  "/api/varloc/reset": [
+   "server/index.js"
+  ],
+  "/api/varloc/export": [
+   "server/index.js"
+  ],
+  "/api/varloc/import": [
+   "server/index.js"
+  ],
+  "/api/mv/presets": [
+   "server/index.js"
+  ],
+  "/api/mv/eval": [
+   "server/index.js"
+  ],
+  "/api/mv/result": [
+   "server/index.js"
+  ],
+  "/api/ai/ask": [
+   "server/index.js"
+  ],
+  "/api/themes": [
+   "server/index.js"
+  ],
+  "/api/themes/": [
+   "server/index.js"
+  ],
+  "/api/ai/palette": [
+   "server/index.js"
+  ],
+  "/api/fonts": [
+   "server/index.js"
+  ],
+  "/api/backgrounds": [
+   "server/index.js"
+  ],
+  "/api/backgrounds/upload": [
+   "server/index.js"
+  ],
+  "/api/backgrounds/remove": [
+   "server/index.js"
+  ],
+  "/api/backgrounds/file": [
+   "server/index.js"
+  ],
+  "/api/error-report/compile": [
+   "server/index.js"
+  ],
+  "/api/error-report/save": [
+   "server/index.js"
+  ],
+  "/api/renpy/vars/set": [
+   "server/index.js"
+  ],
+  "/api/renpy/vars/get": [
+   "server/index.js"
+  ],
+  "/api/renpy/vars": [
+   "server/index.js"
+  ],
+  "/api/fm/list": [
+   "server/index.js"
+  ],
+  "/api/fm/read": [
+   "server/index.js"
+  ],
+  "/api/fm/download": [
+   "server/index.js"
+  ],
+  "/api/fm/write": [
+   "server/index.js"
+  ],
+  "/api/fm/rename": [
+   "server/index.js"
+  ],
+  "/api/fm/mkdir": [
+   "server/index.js"
+  ],
+  "/api/fm/delete": [
+   "server/index.js"
+  ],
+  "/api/fm/copy": [
+   "server/index.js"
+  ],
+  "/api/fm/restore-backup": [
+   "server/index.js"
+  ],
+  "/api/fm/restore-trash": [
+   "server/index.js"
+  ],
+  "/api/fm/backups": [
+   "server/index.js"
+  ],
+  "/api/fm/search": [
+   "server/index.js"
+  ],
+  "/api/fm/archives": [
+   "server/index.js"
+  ],
+  "/api/fm/archive/list": [
+   "server/index.js"
+  ],
+  "/api/fm/archive/read": [
+   "server/index.js"
+  ],
+  "/api/fm/hash": [
+   "server/index.js"
+  ],
+  "/api/fm/verify": [
+   "server/index.js"
+  ],
+  "/api/fm/compare": [
+   "server/index.js"
+  ],
+  "/api/fm/journal": [
+   "server/index.js"
+  ],
+  "/api/fm/restore-batch": [
+   "server/index.js"
+  ],
+  "/api/fm/archive/search": [
+   "server/index.js"
+  ],
+  "/api/fm/archive/diag": [
+   "server/index.js"
+  ],
+  "/api/fm/archive/verify": [
+   "server/index.js"
+  ],
+  "/api/security/status": [
+   "server/index.js"
+  ],
+  "/api/security/events": [
+   "server/index.js"
+  ],
+  "/api/hooks/status": [
+   "server/index.js"
+  ],
+  "/api/hooks/remove": [
+   "server/index.js"
+  ],
+  "/api/engine/detect": [
+   "server/index.js"
+  ],
+  "/api/library/cover/": [
+   "server/library.js"
+  ],
+  "/api/compat/readiness": [
+   "server/routes/compat.js"
+  ],
+  "/api/compat/check": [
+   "server/routes/compat.js"
+  ],
+  "/api/compat/preflight": [
+   "server/routes/compat.js"
+  ],
+  "/api/compat/matrix": [
+   "server/routes/compat.js"
+  ],
+  "/api/harvest/preview": [
+   "server/routes/compat.js"
+  ],
+  "/api/events/code": [
+   "server/routes/events.js"
+  ],
+  "/api/events/context": [
+   "server/routes/events.js"
+  ],
+  "/api/maps/": [
+   "server/routes/mapeditor.js"
+  ],
+  "/api/maps/list": [
+   "server/routes/mapeditor.js"
+  ],
+  "/api/maps/read": [
+   "server/routes/mapeditor.js"
+  ],
+  "/api/maps/patch": [
+   "server/routes/mapeditor.js"
+  ],
+  "/api/maps/live-acts": [
+   "server/routes/mapeditor.js"
+  ],
+  "/api/msglog": [
+   "server/routes/msglog.js"
+  ],
+  "/api/msglog/stats": [
+   "server/routes/msglog.js"
+  ],
+  "/api/msglog/context": [
+   "server/routes/msglog.js"
+  ],
+  "/api/msglog/clear": [
+   "server/routes/msglog.js"
+  ],
+  "/api/saves/": [
+   "server/routes/saves.js"
+  ],
+  "/api/saves/list": [
+   "server/routes/saves.js"
+  ],
+  "/api/saves/read": [
+   "server/routes/saves.js"
+  ],
+  "/api/saves/backups": [
+   "server/routes/saves.js"
+  ],
+  "/api/saves/write": [
+   "server/routes/saves.js"
+  ],
+  "/api/saves/restore": [
+   "server/routes/saves.js"
+  ],
+  "/api/trs/fingerprint": [
+   "server/routes/trs.js"
+  ],
+  "/api/trs/invalidate": [
+   "server/routes/trs.js"
+  ]
+ },
+ "big": [
+  [
+   "public/app.js",
+   8410
+  ],
+  [
+   "server/index.js",
+   5780
+  ],
+  [
+   "public/inspector.js",
+   3872
+  ],
+  [
+   "server/cheatrgss.js",
+   3492
+  ],
+  [
+   "server/cheatmv.js",
+   2871
+  ],
+  [
+   "server/launch.js",
+   2602
+  ],
+  [
+   "hooks/mv/ot_hook.js",
+   2160
+  ],
+  [
+   "server/fm.js",
+   2042
+  ],
+  [
+   "server/saveeditor.js",
+   2011
+  ],
+  [
+   "tests/gameinspector-087.test.js",
+   1932
+  ],
+  [
+   "server/gameinspector/adapters/mv.js",
+   1920
+  ],
+  [
+   "server/textharvest.js",
+   1898
+  ],
+  [
+   "hooks/rgss/ot_hook.rb",
+   1872
+  ],
+  [
+   "hooks/unity/OtHookCore.cs",
+   1810
+  ],
+  [
+   "tests/inspector-matrix-087.test.js",
+   1778
+  ],
+  [
+   "hooks/unity/il2cpp/OtHook.cs",
+   1585
+  ],
+  [
+   "server/mapeditor.js",
+   1570
+  ],
+  [
+   "server/gameinspector/adapters/rgss.js",
+   1473
+  ],
+  [
+   "hooks/renpy/ot_hook.rpy",
+   1362
+  ],
+  [
+   "server/godottext.js",
+   1323
+  ]
+ ]
+}

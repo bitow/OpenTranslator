@@ -1,4 +1,4 @@
-# Architecture (0.92)
+# Architecture (0.93)
 
 ```mermaid
 flowchart LR
@@ -33,7 +33,7 @@ flowchart LR
 | `public/inspector.js`, `public/graph.js` | MCenter inspector module (`window.OTInspector`) and SVG dependency graph (`window.OTGraph`) |
 | `public/i18n.js`, `ui.js`, `overlay.html` | dictionary en/ru/ja/zh/hi, UI helpers, overlay window |
 | `hooks/` | in-game hooks per engine (MV/MZ, RGSS, Ren'Py, NW.js, Unity, UE4SS, ...) |
-| `tests/` | standalone tests, no framework (120 suites in 0.92) |
+| `tests/` | standalone tests, no framework (121 suites in 0.93) |
 
 ## Access rules
 
@@ -138,3 +138,15 @@ Modules and UI:
 - RGSS: `hooks/rgss/ot_hook.rb` wraps `Window_Base#draw_text` / `draw_text_ex` (cache hit → translated string; miss → background queue) and marks `GENERIC_DIRTY` on translation; `Window_Base#update` refreshes windows that have `refresh` (throttled), covering quest logs, skills, status, save/load and settings windows.
 - MV/MZ: `hooks/mv/ot_hook.js` calls `scheduleSceneRefresh()` after a translation arrives to re-render scene windows drawing via `Bitmap.drawText` without `refresh`.
 - Ren'Py: `config.replace_text` enqueues untranslated screen text and restarts the interaction when the answer arrives.
+
+## 0.93 audit hardening (changes over 0.92)
+
+- **HTTP perimeter:** bridge requests with `Origin: null`, foreign localhost origin or browser `Sec-Fetch-Site: cross-site|same-site` require a valid `X-OT-Hook` (+ nonce/ts for 0.90+ hooks) and do not use the legacy no-token path; other routes are closed for them. `chrome-extension://` stays a game context.
+- **Confirmation plans:** `planId` is mandatory and single-use for `POST /api/cheat/snapshot/restore`, `POST /api/cheat/presets/apply` and `POST /api/inspector/activate` (bound to op/exe/payload/target, TTL 60 s). `server/gameinspector` no longer has a no-plan activation path; the UI obtains plans via dry-run (`public/app.js`, `public/inspector.js`).
+- **Eval Bridge:** `config.devMode` (default `false`) gates `POST /api/mv/eval`; attempts are written to the security journal; the UI has an explicit toggle and warning (execution is not sandboxed).
+- **Data integrity:** `server/cheathist.js` uses strict game IDs (`Number.isSafeInteger`, 1..1_000_000), strict counts, boolean parsing, preserves null variables, recognizes explicit vs foreign self-switch shapes, reports `truncated`/`omitted` and partial restores; RGSS snapshots carry `truncated`; `server/index.js` classifies act results (`classifyActResult`).
+- **Scheduler:** `server/sched.js` supports `maxQueue` (default 2000, 429 rejection), `dedupeKey` and cancellation.
+- **TRS cache:** `trs.invalidate` flushes pending writes, then drops the in-memory buffer after removing entries.
+- **File manager:** atomic write uses `fsync` before `rename`.
+- **UI:** CSP allows loopback ports and Steam CDN images; data panels carry `data-i18n-skip`; save editor/map editor/events fixes.
+- New test suite `tests/audit-093.test.js` covers these contracts.

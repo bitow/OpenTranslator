@@ -2,6 +2,31 @@
 
 [Русская версия](CHANGELOG.ru.md)
 
+## 0.93
+
+Release date: 2 January 2027. Audit and security-hardening release. Full report: [docs/FINAL_AUDIT_REPORT.md](docs/FINAL_AUDIT_REPORT.md); release report: [docs/REPORT-093.md](docs/REPORT-093.md); security report: [docs/SECURITY-REPORT-093.md](docs/SECURITY-REPORT-093.md); compatibility matrix: [docs/COMPATIBILITY-093.md](docs/COMPATIBILITY-093.md); test report: [docs/TEST-REPORT-093.md](docs/TEST-REPORT-093.md); audit source reports: [docs/audit-093/](docs/audit-093/).
+
+### Security
+
+- Bridge endpoints with `Origin: null`, a foreign localhost port or a browser cross-site context now require a valid `X-OT-Hook` token (no legacy fallback); other API routes are closed for such requests. `chrome-extension://` (NW.js) remains a game bridge context.
+- Confirmation plans: snapshot restore, preset apply and inspector activation require a mandatory one-time `planId` bound to operation, game, payload/target and a 60-second TTL; UI obtains it through dry-run confirmation.
+- Eval Bridge (`/api/mv/eval`) is disabled by default and requires an explicit Developer Mode (`config.devMode`, checkbox in the MV cheats panel); attempts are journaled and the UI warns that code runs without a sandbox.
+- `/api/inspector/var-json/rollback` requires confirmation; save editor endpoints refuse the application data/repository directory; cover download does not follow redirects; `/api/hook/ready` records `verified` only with a valid token.
+- File manager atomic writes now `fsync` data before `rename`.
+
+### Fixed
+
+- Snapshots and restore: strict positive integer game IDs and item counts, null variables preserved, string switch values `"false"/"0"` parsed as off, foreign self-switch shapes no longer clear all self-switches, truncated snapshots and partial restores are reported honestly (`truncated`/`omitted`, `partial:true`, `ok:false`), RGSS snapshots flag truncation, game action errors (`{ok:false}`, `"error:…"`, `"not supported"`) are not counted as applied, restore verification lists self-switch mismatches, missing gold is not compared as zero.
+- Translation: request timeout is separated from user cancellation (retry/fallback works); automatic background translation no longer marks the job completed on timeout/AbortError; the game language is not pinned forever from one short line; Google batch validates response length; translation cache invalidation clears the in-memory buffer.
+- Scheduler: `maxQueue` limit (default 2000, fast 429 rejection), queued-task deduplication and cancellation.
+- Game runtime: RGSS generic text windows refresh once per translation generation (0.25 s throttle) instead of a permanent redraw loop.
+- Frontend: CSP allows loopback ports and Steam CDN covers; data panels are excluded from interface translation; save editor, map editor page selection, events map switch, and honest save/translate/name-localization statuses fixed.
+
+### Changed
+
+- Version 0.93 in `package.json`, server/hook version and hook sources (MV, NW, RGSS, Ren'Py, Unity Mono/IL2CPP), UI header and documentation.
+- Tests: 121 suites passed; new `tests/audit-093.test.js`; existing suites updated for the new security contracts.
+
 ## 0.92
 
 Release date: 2 January 2027. Full release report: [docs/REPORT-092.md](docs/REPORT-092.md); engine matrix: [docs/COMPATIBILITY-092.md](docs/COMPATIBILITY-092.md); test protocol: [docs/TEST-REPORT-092.md](docs/TEST-REPORT-092.md); cumulative live results 0.89–0.92: [docs/TEST-HISTORY-089-092.md](docs/TEST-HISTORY-089-092.md); inspiration and third-party licenses: [docs/INSPIRATION-AND-THIRD-PARTY.md](docs/INSPIRATION-AND-THIRD-PARTY.md).
