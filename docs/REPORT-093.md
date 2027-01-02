@@ -56,7 +56,9 @@ Date: 2 January 2027. Previous release: 0.92. 0.93 is an audit, security-hardeni
 - Automated suites: **121 passed, 0 failed** (`node tests/run-all.js`), including new `tests/audit-093.test.js`.
 - Performance micro-benchmarks 0.92 vs 0.93 (7000-entry state): see [FINAL_AUDIT_REPORT.md](FINAL_AUDIT_REPORT.md) §8.
 - Live game launches: **not performed in 0.93** (audit release); compatibility matrix carries 0.92 live results with this limitation stated.
-- Release package `OpenTranslator-0.93.zip`, checksum, Defender scan, CI and GitHub release — recorded in the final hand-off after packaging; see also [TEST-REPORT-093.md](TEST-REPORT-093.md), [SECURITY-REPORT-093.md](SECURITY-REPORT-093.md), [COMPATIBILITY-093.md](COMPATIBILITY-093.md).
+- Release package: `OpenTranslator-0.93.zip` — 1557 files; `node tools/check-release.js OpenTranslator-0.93.zip --ver=0.93` — «ИТОГ: пакет полный» (обязательные компоненты на месте, package.json 0.93). SHA-256 и размер публикуются в ассете `OpenTranslator-0.93.zip.sha256` и в описании релиза (внутрь архива хеш не вкладывается).
+- Clean package check: archive unpacked outside the repository; no `data/`, no `.git`, no `runtime/mkxp-z/mkxp.json`, no save-like files, 0 personal/game path hits; `node tests/run-all.js` in the unpacked copy — **121 passed, 0 failed**. Windows Defender (`MpCmdRun -Scan -ScanType 3`) — угроз не найдено.
+- CI and the published GitHub release (`v0.93`, assets zip + sha256) are verified after publication in the release hand-off; see also [TEST-REPORT-093.md](TEST-REPORT-093.md), [SECURITY-REPORT-093.md](SECURITY-REPORT-093.md), [COMPATIBILITY-093.md](COMPATIBILITY-093.md).
 
 ## 4. Known limitations / next release
 

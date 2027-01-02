@@ -4,7 +4,7 @@ Date: 2 January 2027. Environment: Windows 11, Node v24.19.0, tests via `node te
 
 ## 1. Automated suites
 
-Result: **121 passed, 0 failed**.
+Result: **121 passed, 0 failed** (~92 s on Windows 11 / Node 24.19.0).
 
 New in 0.93:
 
