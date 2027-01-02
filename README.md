@@ -1,7 +1,6 @@
 # OpenTranslator
 
 [![Version](https://img.shields.io/badge/version-0.93-blue)](CHANGELOG.md)
-[![Latest release](https://img.shields.io/github/v/release/bitow/OpenTranslator?display_name=tag)](https://github.com/bitow/OpenTranslator/releases/latest)
 [![License](https://img.shields.io/github/license/bitow/OpenTranslator)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows-0078D6)](#installation)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D18-339933?logo=node.js&logoColor=white)](https://nodejs.org)
