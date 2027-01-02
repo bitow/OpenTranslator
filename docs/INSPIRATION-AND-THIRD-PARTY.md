@@ -26,7 +26,7 @@ These components are **not** part of the MIT-licensed source tree; they are ship
 | **AssetRipper.Primitives** | in MelonLoader bundle | **GPL-3.0** | `…/Documentation/LICENSE-GPL-3.0.txt` | https://github.com/AssetRipper/AssetRipper |
 | AsmResolver, AssetsTools.NET, Iced, HarmonyX, MonoMod, Mono.Cecil, Newtonsoft.Json, Tomlet, WebSocketDotNet, bHapticsLib, TerraFX.Interop.Windows, Microsoft .NET / Extensions libraries | in MelonLoader bundle | MIT | see `hooks/unity/melonloader/MelonLoader/Documentation/THIRD-PARTY.md` | links in that file |
 | **UE4SS** | `hooks/ue/ue4ss/` | **MIT** | `hooks/ue/ue4ss/ue4ss/LICENSE` | https://github.com/UE4SS-RE/RE-UE4SS |
-| **lz-string algorithm** (port in `server/lzstring.js`, save files) | source tree | MIT (© pieroxy) | `LICENSE-lz-string.txt` + notice below | https://github.com/pieroxy/lz-string |
+| **lz-string algorithm** (port in `server/lzstring.js`, save files) | source tree | MIT (© pieroxy) | `docs/licenses/LICENSE-lz-string.txt` + notice below | https://github.com/pieroxy/lz-string |
 
 Notes:
 - GPL/LGPL components are distributed unmodified as separate executable/library files; their source is available at the links above. OpenTranslator's own source remains MIT.

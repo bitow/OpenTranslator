@@ -10,7 +10,7 @@ These components are not part of the MIT-licensed source. They are not stored in
 | UnityDoorstop (BepInEx `winhttp*.dll`) | `hooks/unity/bepinex` | LGPL-2.1 (`LICENSE-UnityDoorstop.txt`) | https://github.com/NeighTools/UnityDoorstop |
 | MelonLoader 0.7.5 | `hooks/unity/melonloader` | Apache-2.0 (`MelonLoader/Documentation/LICENSE.md`) | https://github.com/LavaGang/MelonLoader |
 | UE4SS | `hooks/ue/ue4ss` | MIT (`ue4ss/LICENSE`) | https://github.com/UE4SS-RE/RE-UE4SS |
-| lz-string algorithm (port in `server/lzstring.js`) | source tree | MIT (`LICENSE-lz-string.txt`) | https://github.com/pieroxy/lz-string |
+| lz-string algorithm (port in `server/lzstring.js`) | source tree | MIT (`docs/licenses/LICENSE-lz-string.txt`) | https://github.com/pieroxy/lz-string |
 
 Dependencies bundled inside those distributions keep their own licenses; details are in `hooks/unity/bepinex/THIRD-PARTY.md` and `hooks/unity/melonloader/MelonLoader/Documentation/THIRD-PARTY.md`:
 
@@ -21,4 +21,4 @@ Components built from this repository: `runtime/rgss-launcher/ot_rgss_launcher.e
 
 Unity engine assemblies (`hooks/unity/refs`) are proprietary. They are needed only to build the Unity hooks and **must not be redistributed**; take them from your own Unity installation. They are not included in release packages.
 
-The lz-string port (`server/lzstring.js`) is MIT-licensed: Copyright (c) 2013 Pieroxy <pieroxy@pieroxy.net>, full text in `LICENSE-lz-string.txt` (https://github.com/pieroxy/lz-string/blob/master/LICENSE.md). Full notes on inspiration and on every third-party license (including bundled components) are in `docs/INSPIRATION-AND-THIRD-PARTY.md`.
+The lz-string port (`server/lzstring.js`) is MIT-licensed: Copyright (c) 2013 Pieroxy <pieroxy@pieroxy.net>, full text in `docs/licenses/LICENSE-lz-string.txt` (https://github.com/pieroxy/lz-string/blob/master/LICENSE.md). Full notes on inspiration and on every third-party license (including bundled components) are in `docs/INSPIRATION-AND-THIRD-PARTY.md`.
